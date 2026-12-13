@@ -584,7 +584,7 @@ class PlayEnqueueMixin:
         try:
             embed.set_author(
                 name="⠂" + fix_characters(tracks.name, 35),
-                url=tracks.url,
+                url=tracks.url or None,
                 icon_url=music_source_image(tracks.tracks[0].info["sourceName"]),
             )
         except KeyError:

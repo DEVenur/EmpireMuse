@@ -30,11 +30,12 @@ import os
 import re
 from collections import OrderedDict
 from typing import Any, Callable, Dict, Optional, Union
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from cachetools import TTLCache
 from rapidfuzz import fuzz
 
+from empiremuse.rules.spotify_links import ALBUM, ARTIST, PLAYLIST, parse_link
 from empiremuse.rules.title_match import search_text, title_matches
 from empiremuse.utils.safe_error import HTTPStatusError, safe_error
 from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
@@ -45,9 +46,10 @@ from .websocket import WebSocket
 
 __log__ = logging.getLogger(__name__)
 
-yt_playlist_regex = re.compile(r"[?&]list=([^&]+)")
+YOUTUBE_HOSTS = frozenset(
+    {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"}
+)
 yt_video_regex = re.compile(r"(?:v=|/)([0-9A-Za-z_-]{11})(?:[&?]|$)")
-spotify_regex = re.compile("https://open.spotify.com?.+(album|playlist|artist)/([a-zA-Z0-9]+)")
 deezer_regex = re.compile(
     r"(https?://)?(www\.)?deezer\.com/(?P<countrycode>[a-zA-Z]{2}/)?(?P<type>album|playlist|artist|profile)/(?P<identifier>[0-9]+)"
 )
@@ -59,6 +61,18 @@ exclude_tags = ["remix", "edit", "extend", "compilation", "mashup", "mixed"]
 CHECKED_TRACKS_MAX = 2048
 CHECKED_TRACKS_TTL_S = 600
 TRUSTED_TRACKS_MAX = 256
+
+
+def youtube_list_id(query: str) -> Optional[str]:
+    """O id da playlist (``list``, uma só) de um link do YouTube, ou ``None``."""
+    try:
+        parts = urlsplit(query)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or parts.netloc.lower() not in YOUTUBE_HOSTS:
+        return None
+    ids = [value for key, value in parse_qsl(parts.query) if key == "list"]
+    return ids[0] if len(ids) == 1 else None
 
 
 def take_trusted_local(kwargs: dict) -> bool:
@@ -446,8 +460,14 @@ class Node:
         ytid = None
         playlist_id = None
 
-        if yt_id := (yt_playlist_regex.search(query)):
-            yt_id = yt_id.group(1)
+        sp_link = parse_link(query)
+
+        if sp_link:
+            # a chave do cache, o pedido ao nó e o link da playlist saem do mesmo leitor
+            query = sp_link.url
+            cache_key = f"spotify:{sp_link.kind}:{sp_link.id}" if sp_link.kind in (ALBUM, PLAYLIST, ARTIST) else None
+
+        elif yt_id := youtube_list_id(query):
             playlist_id = yt_id
             if yt_id.startswith("RD"):
                 cache_key = None
@@ -457,10 +477,6 @@ class Node:
                 ytid = yt_video_regex.search(query).group(1)
             except Exception:
                 pass
-
-        elif sp_match := spotify_regex.match(query):
-            url_type, url_id = sp_match.groups()
-            cache_key = f"spotify:{url_type}:{url_id}"
 
         elif dz_match := deezer_regex.match(query):
             url_type, url_id = dz_match.groups()[-2:]
@@ -613,6 +629,10 @@ class Node:
                         new_data["pluginInfo"]["albumUrl"] = query
                 except KeyError:
                     pass
+
+            if not sp_link and any(track["info"].get("sourceName") == "spotify" for track in tracks):
+                query = ""  # sem um link lido por ``parse_link``, a playlist do Spotify aparece só com o nome
+
             return playlist_cls(
                 data=new_data, url=query, encoded_name=encoded_name, pluginInfo=new_data.pop("pluginInfo", {}), **kwargs
             )
