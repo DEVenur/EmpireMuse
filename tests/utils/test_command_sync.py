@@ -325,6 +325,14 @@ async def test_any_doubt_keeps_the_marker_and_is_reported(marker, caplog, http, 
     assert [r.levelname for r in caplog.records if reason in r.getMessage()] == ["ERROR"]
 
 
+def test_the_entry_point_name_is_shown_without_controls_or_backticks():
+    """O nome é de quem configura a Activity e vai para o log e para um bloco de código na resposta ao dono."""
+    with pytest.raises(command_sync.SyncError) as caught:
+        command_sync.check_answer([{"type": 4, "name": "La```un\x1b[31m\u202ech\n@"}], [])
+
+    assert "tipo 4 La'''un[31mch @)" in str(caught.value)
+
+
 @pytest.mark.asyncio
 async def test_two_syncs_at_once_send_one_update(marker):
     bot = SyncBot(FakeHTTP())
@@ -403,6 +411,22 @@ async def test_closing_the_bot_cancels_a_startup_sync_that_waits_for_discord(mar
 
     assert task.cancelled()
     closed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_close_called_from_the_sync_task_does_not_cancel_itself():
+    """Sem a exceção para a tarefa atual, o ``close`` cancelaria e esperaria a si mesmo, e o bot nunca fecharia."""
+    closed = AsyncMock()
+    bot = MagicMock(spec=BotCore, _clear_commands_task=None)
+
+    with patch.object(commands.AutoShardedBot, "close", closed):
+        bot._command_sync_task = asyncio.create_task(BotCore.close(bot))
+        for _ in range(5):  # passos contados do laço: sem a proteção, esperar a tarefa aqui travaria a suíte
+            await asyncio.sleep(0)
+
+    closed.assert_awaited_once()
+    assert bot._command_sync_task.done() and not bot._command_sync_task.cancelled()
 
 
 @pytest.mark.asyncio

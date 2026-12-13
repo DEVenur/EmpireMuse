@@ -1792,7 +1792,8 @@ class BotCore(commands.AutoShardedBot):
             logger.exception("Falha ao sincronizar os comandos do bot %s", self.identifier)
 
     async def close(self) -> None:
-        tasks = [task for task in (self._command_sync_task, self._clear_commands_task) if task is not None]
+        own = (None, asyncio.current_task())  # chamado de dentro de uma delas, não cancela nem espera a si mesmo
+        tasks = [task for task in (self._command_sync_task, self._clear_commands_task) if task not in own]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

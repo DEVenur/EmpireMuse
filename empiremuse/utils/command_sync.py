@@ -6,6 +6,7 @@ isso a leitura, o envio e a conferência usam o JSON cru, e o arquivo de marca s
 
 As decisões (primeira metade) não fazem E/S. O ``http`` do disnake já espera o ``Retry-After`` do 429 e não repete os outros 4xx. Não há
 prazo em volta das chamadas de propósito: cancelar o disnake durante a espera de um 429 global deixaria todo o HTTP do bot parado.
+Só o ``BotCore.close`` pode cancelar, porque nada usa o HTTP daquele bot depois dele.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import disnake
 from disnake.app_commands import ApplicationCommand, application_command_factory
 
 from empiremuse import paths
+from empiremuse.rules.text import plain_snippet
 from empiremuse.serialization.files import write_private_atomic
 
 if TYPE_CHECKING:
@@ -44,6 +46,7 @@ DROPPED_FIELDS = frozenset(
 )
 MAX_LISTED = 5  # itens citados numa mensagem de falha
 MAX_FAILURE_CHARS = 300
+MAX_NAME_CHARS = 32  # o teto do Discord para o nome de um comando
 
 
 class SyncError(Exception):
@@ -108,7 +111,9 @@ def check_answer(sent: Iterable[Payload], answer: object) -> list[Payload]:
     published = check_published(answer)
     expected, received = (Counter((command_type(c), c.get("name")) for c in commands) for commands in (sent, published))
     if expected != received:
-        missing = [f"tipo {kind} {name}" for kind, name in (expected - received).elements()]
+        missing = [
+            f"tipo {kind} {plain_snippet(name, MAX_NAME_CHARS)}" for kind, name in (expected - received).elements()
+        ]
         detail = f"faltam: {_listed(missing)}" if missing else f"{(received - expected).total()} a mais"
         raise SyncError(f"a resposta do Discord não traz os mesmos comandos enviados ({detail})")
     return published
