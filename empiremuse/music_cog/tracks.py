@@ -225,7 +225,14 @@ class TracksMixin:
 
         if (short := short_link(query)) and self.bot.pool.spotify:
             # aberto antes de perguntar ao nó: assim a playlist tem sempre o próprio link
-            query = (await self.bot.pool.spotify.open_short_link(short)).url
+            try:
+                query = (await self.bot.pool.spotify.open_short_link(short)).url
+            except GenericError:
+                if not any(
+                    n.is_available and n.available and "spotify" in n.info.get("sourceManagers", [])
+                    for n in (bot or self.bot).music.nodes.values()
+                ):
+                    raise
 
         exceptions = set()
 

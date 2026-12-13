@@ -19,7 +19,7 @@ from empiremuse.music_cog import play_resolve
 from empiremuse.music_cog.play_resolve import PlayResolveMixin
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, MIB, HostRule, parse_cover_hosts
 from empiremuse.utils.music.audio_sources import spotify_profile as module
-from empiremuse.utils.music.audio_sources.spotify import PUBLIC_USER_AGENT, SpotifyClient
+from empiremuse.utils.music.audio_sources.spotify import PUBLIC_USER_AGENT, SHORT_LINKS_AT_ONCE, SpotifyClient
 from empiremuse.utils.music.audio_sources.spotify_profile import (
     MAX_PLAYLISTS,
     Profile,
@@ -454,6 +454,41 @@ async def test_a_short_link_opens_and_the_shown_link_is_built_from_the_id(monkey
     spotify.short_link_location.assert_awaited_once_with(yarl.URL("https://spotify.link/abc?x=1"))
     spotify.get_playlist_info.assert_awaited_once_with(pid(1))
     assert result.url == f"https://open.spotify.com/playlist/{pid(1)}" and len(result.tracks) == 2
+
+
+@pytest.mark.critical
+@pytest.mark.asyncio
+async def test_short_links_open_a_few_at_a_time_and_the_destination_is_remembered(monkeypatch, tmp_path):
+    spotify, open_now, most = client(monkeypatch, tmp_path), 0, 0
+
+    async def location(url):
+        nonlocal open_now, most
+        open_now += 1
+        most = max(most, open_now)
+        await asyncio.sleep(0)
+        open_now -= 1
+        return f"https://open.spotify.com/playlist/{pid(1)}"
+
+    spotify.short_link_location = AsyncMock(side_effect=location)
+    links = [f"https://spotify.link/{n}" for n in range(8)]
+    first = await asyncio.gather(*map(spotify.open_short_link, links))
+    assert most == SHORT_LINKS_AT_ONCE and spotify.short_link_location.await_count == 8
+    assert await asyncio.gather(*map(spotify.open_short_link, links)) == first
+    assert spotify.short_link_location.await_count == 8
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_an_album_does_not_change_the_stored_answer(monkeypatch, tmp_path):
+    spotify, bot = client(monkeypatch, tmp_path), fake_bot()
+    items = [{k: v for k, v in album_track(n).items() if k != "album"} for n in (1, 2)]
+    album = album_track(1)["album"] | {"tracks": {"items": items, "total": 2}}
+    spotify.get_album_info = AsyncMock(return_value=album)
+    before = json.dumps(album)
+    for _ in range(2):
+        result = await spotify.get_tracks(bot, 1, f"https://open.spotify.com/album/{pid(1)}")
+        assert [t.info["extra"]["album"]["name"] for t in result.tracks] == ["A", "A"]
+    assert json.dumps(album) == before and spotify.get_album_info.await_count == 1
 
 
 @pytest.mark.asyncio

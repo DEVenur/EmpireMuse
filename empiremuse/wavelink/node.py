@@ -49,6 +49,7 @@ __log__ = logging.getLogger(__name__)
 exclude_tags = ["remix", "edit", "extend", "compilation", "mashup", "mixed"]
 
 
+PLAYLIST_CACHE_PREFIX = "v2:"  # muda com o que é guardado: uma entrada de outro formato não é lida e vence sozinha
 CHECKED_TRACKS_MAX = 2048
 CHECKED_TRACKS_TTL_S = 600
 TRUSTED_TRACKS_MAX = 256
@@ -439,10 +440,13 @@ class Node:
         link = read_node_link(query)
         if link:
             query = link.url
-        cache_key = link.cache_key if link else None
+        cache_key = f"{PLAYLIST_CACHE_PREFIX}{link.cache_key}" if link and link.cache_key else None
         ytid = link.video if link else ""
 
-        if not (data := self._client.bot.pool.playlist_cache.get(cache_key)):
+        stored = self._client.bot.pool.playlist_cache.get(cache_key)
+        if stored:
+            data = json.loads(stored)
+        else:
             base_uri = f"{self.rest_uri}/v4" if self.version == 4 else self.rest_uri
 
             for attempt in range(2):
@@ -563,8 +567,9 @@ class Node:
 
                     index = positions[-1]
 
-                if sources == {link.source}:
-                    cache[cache_key] = data
+                if not stored and sources == {link.source}:
+                    # em texto e antes de virar faixas: cada leitura monta a própria cópia
+                    cache[cache_key] = json.dumps(data)
 
                 if index > 0:
                     new_data["tracks"] = tracks[index:] + tracks[:index]

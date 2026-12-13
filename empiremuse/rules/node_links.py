@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from typing import NamedTuple, Optional
-from urllib.parse import SplitResult, parse_qsl
+from urllib.parse import SplitResult, parse_qsl, unquote
 
 from empiremuse.rules.spotify_links import ALBUM, ARTIST, OPEN_HOST, PLAYLIST, SHORT_HOST, parse_link
 from empiremuse.rules.urls import split_link
@@ -36,6 +36,7 @@ SOURCE_HOSTS = {
 }
 
 _YOUTUBE_VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")
+_YOUTUBE_VIDEO_PATHS = frozenset({"shorts", "live", "embed"})  # ``/shorts/<id>``: o mesmo que ``/watch?v=<id>``
 _YOUTUBE_LIST = re.compile(r"[A-Za-z0-9_-]{2,64}")
 _DEEZER_KINDS = frozenset({PLAYLIST, ALBUM, ARTIST})
 _DEEZER_LOCALE = re.compile(r"[A-Za-z]{2}")
@@ -79,7 +80,9 @@ def _youtube(parts: SplitResult) -> Optional[NodeLink]:
 
     if host in YOUTUBE_SHORT_HOSTS:
         videos = segments
-    elif segments == ["playlist"]:
+    elif len(segments) == 2 and segments[0] in _YOUTUBE_VIDEO_PATHS and segments[1] != "videoseries":
+        videos = segments[1:]
+    elif segments in (["playlist"], ["embed", "videoseries"]):
         return NodeLink(YOUTUBE, youtube_playlist_url(playlist, site), key, playlist)
     elif segments != ["watch"]:
         return None
@@ -100,7 +103,7 @@ def _deezer(parts: SplitResult) -> Optional[NodeLink]:
 
 def _soundcloud(parts: SplitResult) -> Optional[NodeLink]:
     segments = _segments(parts)
-    if len(segments) != 3 or segments[1] != "sets":
+    if len(segments) != 3 or segments[1] != "sets" or "secret_token" in unquote(parts.query):
         return None
     user, _, name = segments
     if not _SOUNDCLOUD_SLUG.fullmatch(user) or not _SOUNDCLOUD_SLUG.fullmatch(name):

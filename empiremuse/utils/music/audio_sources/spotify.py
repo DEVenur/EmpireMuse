@@ -15,6 +15,7 @@ from typing import Callable, Optional, TYPE_CHECKING, Union
 from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession
+from cachetools import TTLCache
 from rapidfuzz import fuzz
 
 from empiremuse import paths
@@ -40,6 +41,9 @@ SPOTIFY_CACHE_MODE = 0o600
 logger = logging.getLogger(__name__)
 
 PLAYLIST_PAGE_SIZE = 100
+
+SHORT_LINKS_AT_ONCE = 3
+SHORT_LINKS_MAX, SHORT_LINKS_TTL_S = 500, 600
 
 # O que sai para as páginas públicas do Spotify: genérico e verdadeiro (nem navegador, nem nome do projeto, nem contato).
 PUBLIC_USER_AGENT = "python-aiohttp"
@@ -101,6 +105,8 @@ class SpotifyClient:
         self.short_link_location = CoverFetcher(  # trocado nos testes
             HostRule(False, frozenset({SHORT_HOST}), frozenset()), accept="text/html", user_agent=PUBLIC_USER_AGENT
         ).location
+        self._short_links: TTLCache = TTLCache(maxsize=SHORT_LINKS_MAX, ttl=SHORT_LINKS_TTL_S)
+        self._short_links_gate = asyncio.Semaphore(SHORT_LINKS_AT_ONCE)
         self.type = "api"
         self.token_refresh = False
         self.playlist_extra_page_limit = playlist_extra_page_limit
@@ -352,14 +358,17 @@ class SpotifyClient:
 
     async def open_short_link(self, short: str) -> SpotifyLink:
         """Para onde o link curto aponta: um pedido só, e o destino tem de ser uma mídia de ``open.spotify.com``."""
-        link = None
+        if (link := self._short_links.get(short)) is not None:
+            return link
         try:
             if (url := cover_url(short)) is not None:
-                link = parse_link(await self.short_link_location(url))
+                async with self._short_links_gate:
+                    link = parse_link(await self.short_link_location(url))
         except (CoverError, ClientError, OSError) as e:  # ``TimeoutError`` é um ``OSError``
             logger.warning("Spotify: link curto não resolvido (%s).", getattr(e, "code", type(e).__name__))
         if link is None or link.kind not in MEDIA_KINDS:
             raise GenericError("**Falha ao obter resultado para o link informado...**")
+        self._short_links[short] = link
         return link
 
     async def get_tracks(
@@ -561,10 +570,7 @@ class SpotifyClient:
             data["playlistInfo"]["name"] = result["name"]
             data["playlistInfo"]["is_album"] = True
 
-            for t in result["tracks"]["items"]:
-                t["album"] = result
-
-            tracks_data = result["tracks"]["items"]
+            tracks_data = [{**t, "album": result} for t in result["tracks"]["items"]]  # o que está no cache não muda
 
         elif url_type == "artist":
             cache_key = f"partial:spotify:{url_type}:{url_id}"
