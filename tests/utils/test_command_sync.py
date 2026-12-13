@@ -5,13 +5,14 @@ import asyncio
 import copy
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import disnake
 import pytest
 from disnake.ext import commands
 
 from empiremuse.cogs import legacy_cmds
+from empiremuse.utils import command_sync
 from empiremuse.utils.client import BotCore
 
 pytestmark = pytest.mark.critical
@@ -29,6 +30,10 @@ ENTRY_POINT = {
     "handler": 2,
     "integration_types": [0],
     "contexts": [0, 1, 2],
+    "default_member_permissions": None,
+    "default_permission": True,
+    "dm_permission": True,
+    "nsfw": False,
 }
 OLD_MARKER = [{"type": 1, "name": "antigo", "description": "Antigo", "options": []}]
 
@@ -69,16 +74,20 @@ class FakeHTTP:
         return self.answer(stored) if self.answer else stored
 
     async def get_global_commands(self, application_id, *, with_localizations=True):
+        await asyncio.sleep(0)  # como a rede: cede a vez, então sem a trava duas sincronizações se cruzam
         assert (application_id, with_localizations) == (APP_ID, True)
         return self._read(None)
 
     async def bulk_upsert_global_commands(self, application_id, payload):
+        await asyncio.sleep(0)
         return self._write(None, payload)
 
     async def get_guild_commands(self, application_id, guild_id, *, with_localizations=True):
+        await asyncio.sleep(0)
         return self._read(guild_id)
 
     async def bulk_upsert_guild_commands(self, application_id, guild_id, payload):
+        await asyncio.sleep(0)
         return self._write(guild_id, payload)
 
 
@@ -88,6 +97,8 @@ class SyncBot(commands.InteractionBot):
     sync_app_commands = BotCore.sync_app_commands
     clear_remote_commands = BotCore.clear_remote_commands
     _clear_remote_commands = BotCore._clear_remote_commands
+    start_command_sync = BotCore.start_command_sync
+    _sync_commands_at_startup = BotCore._sync_commands_at_startup
     is_reserve = False
     identifier = "TOKEN"
     user = SimpleNamespace(id=USER_ID)
@@ -97,7 +108,7 @@ class SyncBot(commands.InteractionBot):
         super().__init__(command_sync_flags=commands.CommandSyncFlags.none(), test_guilds=test_guilds)
         self.http = self._connection.http = http
         self._connection.application_id = APP_ID
-        self._clear_commands_task = None
+        self._command_sync_task = self._clear_commands_task = None
         self.pool = SimpleNamespace(wait_main_outcome=self.wait_until_ready)
 
         @self.slash_command(name="play", description="Tocar")
@@ -122,6 +133,10 @@ class SyncBot(commands.InteractionBot):
 
 @pytest.fixture
 def marker(tmp_path, monkeypatch):
+    async def inline(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(command_sync.asyncio, "to_thread", inline)  # sem threads: a ordem dos passos é sempre a mesma
     monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
     path = tmp_path / ".app_commands_sync_data" / f"{USER_ID}.json"
     path.parent.mkdir()
@@ -177,8 +192,18 @@ async def test_the_entry_point_is_sent_back_and_the_successful_answer_with_it_is
     [(scope, payload)] = bot.http.puts
     assert scope is None
     assert [c for c in payload if c["type"] == 4] == [
-        {k: v for k, v in ENTRY_POINT.items() if k not in ("id", "application_id", "version")}
-    ]
+        {
+            "type": 4,
+            "name": "Launch",
+            "name_localizations": {"pt-BR": "Abrir"},
+            "description": "",
+            "handler": 2,
+            "integration_types": [0],
+            "contexts": [0, 1, 2],
+            "default_member_permissions": None,
+            "nsfw": False,
+        }
+    ]  # sem os campos do Discord nem os obsoletos que ``contexts`` substitui
     assert identities(bot.http.published[None]) == [*OWN, (4, "Launch")]
     assert set(json.loads(marker.read_text(encoding="utf-8"))) == {"hash", "synced_at"}
     assert bot.get_global_command_named("play").id  # as menções </play:id> seguem funcionando
@@ -199,17 +224,64 @@ async def test_equal_commands_send_nothing(marker, extra):
 
 
 @pytest.mark.asyncio
-async def test_a_changed_and_a_removed_command_are_one_update(marker):
+@pytest.mark.parametrize("change", ["description", "removed"])
+async def test_a_different_published_list_is_one_update(marker, change):
     bot = SyncBot(FakeHTTP())
     published = published_by(bot, ENTRY_POINT)
-    published[0]["description"] = "Texto antigo"
-    published.append({**published[1], "id": "777", "name": "sumiu"})
+    play = next(command for command in published if command["name"] == "play")
+    if change == "description":
+        play["description"] = "Texto antigo"  # os mesmos nomes: só o conteúdo difere
+    else:
+        published.append({**play, "id": "777", "name": "sumiu"})
     bot.http.published[None] = published
 
     assert await bot.sync_app_commands(force=True) == []
 
     assert len(bot.http.puts) == 1
     assert identities(bot.http.published[None]) == [*OWN, (4, "Launch")]
+    assert "Tocar" in [command.get("description") for command in bot.http.published[None]]
+
+
+@pytest.mark.asyncio
+async def test_a_published_command_without_type_is_a_slash_command(marker):
+    """``type`` é opcional na API e o padrão é 1."""
+    bot = SyncBot(FakeHTTP())
+    bot.http.published[None] = published_by(bot)
+    for command in bot.http.published[None]:
+        if command["type"] == 1:
+            del command["type"]
+
+    assert await bot.sync_app_commands(force=True) == []
+
+    assert bot.http.puts == []
+
+
+@pytest.mark.asyncio
+async def test_the_current_translations_are_sent(marker):
+    """O disnake traduz ao registrar o comando; o que vale é o catálogo do momento do envio."""
+    bot = SyncBot(FakeHTTP())
+
+    @bot.slash_command(name=disnake.Localized("queue", key="CHAVE"), description="Fila")
+    async def queue(inter):
+        pass
+
+    bot.i18n = SimpleNamespace(get={"CHAVE": {"pt-BR": "tocar"}}.get)
+
+    assert await bot.sync_app_commands(force=True) == []
+
+    [(_, payload)] = bot.http.puts
+    assert [c["name_localizations"] for c in payload if c["name"] == "queue"] == [{"pt-BR": "tocar"}]
+
+
+@pytest.mark.asyncio
+async def test_a_marker_that_cannot_be_written_does_not_stop_the_bot(marker, monkeypatch, caplog):
+    monkeypatch.setattr(command_sync, "write_private_atomic", MagicMock(side_effect=OSError("disco cheio")))
+    bot = SyncBot(FakeHTTP())
+
+    assert await bot.sync_app_commands(force=True) == []
+
+    assert json.loads(marker.read_text(encoding="utf-8")) == OLD_MARKER
+    assert "Falha ao gravar os dados da sincronização" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -217,12 +289,30 @@ async def test_a_changed_and_a_removed_command_are_one_update(marker):
     ("http", "puts", "reason"),
     [
         (lambda: FakeHTTP([{**ENTRY_POINT, "type": 5}]), 0, "tipo desconhecido na aplicação (5)"),
+        (lambda: FakeHTTP([{**ENTRY_POINT, "type": "@everyone"}]), 0, "tipo desconhecido na aplicação (inválido)"),
+        (
+            lambda: FakeHTTP([{**ENTRY_POINT, "type": kind} for kind in range(10, 90)]),
+            0,
+            "(10, 11, 12, 13, 14 e mais 75)",
+        ),
         (lambda: FakeHTTP(get_error=http_error(503, 0)), 0, "HTTP 503"),
         (lambda: FakeHTTP(put_error=http_error(400, 50240)), 1, "código 50240"),
-        (lambda: FakeHTTP([ENTRY_POINT], answer=lambda sent: sent[:-1]), 1, "não traz os mesmos comandos"),
+        (lambda: FakeHTTP(put_error=http_error(400, "@everyone")), 1, "HTTP 400, código inválido"),
+        (lambda: FakeHTTP([ENTRY_POINT], answer=lambda sent: sent[:-1]), 1, "enviados (faltam: tipo 4 Launch)"),
+        (lambda: FakeHTTP(answer=lambda sent: [*sent, {**sent[0], "name": "x"}]), 1, "enviados (1 a mais)"),
         (lambda: FakeHTTP(answer=lambda sent: {"message": "?"}), 1, "não é uma lista"),
     ],
-    ids=["unknown_type", "read_failed", "refused", "entry_point_missing", "bad_answer"],
+    ids=[
+        "unknown_type",
+        "type_not_a_number",
+        "many_unknown_types",
+        "read_failed",
+        "refused",
+        "code_not_a_number",
+        "entry_point_missing",
+        "one_too_many",
+        "bad_answer",
+    ],
 )
 async def test_any_doubt_keeps_the_marker_and_is_reported(marker, caplog, http, puts, reason):
     bot = SyncBot(http())
@@ -255,6 +345,75 @@ async def test_test_guilds_get_the_commands_and_one_failure_does_not_stop_the_ot
     assert [scope for scope, _ in bot.http.puts] == [2]  # só o tipo 4 nos globais: nada a apagar
     assert identities(bot.http.published[2]) == OWN
     assert json.loads(marker.read_text(encoding="utf-8")) == OLD_MARKER
+
+    bot.http.published[1] = []
+    assert await bot.sync_app_commands(force=True) == []
+    assert [scope for scope, _ in bot.http.puts] == [2, 1]  # o servidor 2 já está igual: não envia de novo
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("cause", ["refused", "bad_answer", "second_guild_fails"])
+async def test_the_cleared_marker_is_gone_once_the_bot_publishes_so_a_later_reserve_clears_again(marker, cause):
+    """O bug: principal que falhou depois de publicar ficava com a marca de "limpa"; virando reserva, nunca mais era limpo."""
+    marker.write_text("[]", encoding="utf-8")
+    broken = {"refused": {"put_error": http_error(400, 50035)}, "bad_answer": {"answer": lambda sent: []}}
+    bot = SyncBot(FakeHTTP(**broken.get(cause, {})), test_guilds=[1, 2] if cause == "second_guild_fails" else None)
+    if cause == "second_guild_fails":
+        bot.http.published[2] = [{**ENTRY_POINT, "type": 9}]
+
+    assert len(await bot.sync_app_commands(force=True)) == 1
+
+    assert not marker.exists()
+    bot.http.put_error = bot.http.answer = None
+    bot.http.published[2] = []
+    await bot.clear_remote_commands()
+    assert not any(bot.http.published.values())
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_sent_when_the_cleared_marker_cannot_be_deleted(marker, monkeypatch):
+    marker.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(type(marker), "unlink", MagicMock(side_effect=PermissionError("só leitura")))
+    bot = SyncBot(FakeHTTP())
+
+    [failure] = await bot.sync_app_commands(force=True)
+
+    assert "PermissionError" in failure
+    assert bot.http.puts == []
+
+
+@pytest.mark.asyncio
+async def test_closing_the_bot_cancels_a_startup_sync_that_waits_for_discord(marker):
+    bot = SyncBot(FakeHTTP())
+    waiting = asyncio.Event()
+
+    async def rate_limited(application_id):  # um 429 longo
+        waiting.set()
+        await asyncio.Event().wait()
+
+    bot.http.get_global_commands = rate_limited
+    closed = AsyncMock()
+
+    bot.start_command_sync()
+    await waiting.wait()
+    task = bot._command_sync_task
+    with patch.object(commands.AutoShardedBot, "close", closed):
+        await BotCore.close(MagicMock(spec=BotCore, _command_sync_task=task, _clear_commands_task=None))
+
+    assert task.cancelled()
+    closed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_exception_in_the_startup_sync_is_logged(marker, caplog):
+    bot = SyncBot(FakeHTTP())
+    bot.sync_app_commands = AsyncMock(side_effect=RuntimeError("falhou"))
+
+    bot.start_command_sync()
+    await bot._command_sync_task
+
+    assert "Falha ao sincronizar os comandos do bot TOKEN" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -313,6 +472,15 @@ async def test_reserve_with_the_old_empty_marker_calls_nothing(marker):
     assert marker.read_text(encoding="utf-8") == "[]"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [b"{quebrado", b"\xff", b'[{"type": 1}, {"type": "x"}]', b"[" * 200_000, b"7", b'{"hash": 7}'],
+    ids=["json", "utf8", "mixed_types", "too_deep", "number", "hash_not_text"],
+)
+def test_a_corrupt_marker_is_unreadable_and_never_an_error(raw):
+    assert command_sync.decode_marker(raw) is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cause", ["main_down", "refused"])
 async def test_reserve_keeps_its_commands_when_it_cannot_do_it_safely_and_retries_next_boot(marker, cause):
@@ -332,10 +500,16 @@ async def test_the_owner_reload_answers_why_the_commands_were_not_updated(monkey
     bot = MagicMock(extensions={})
     bot.pool.get_all_bots.return_value = [bot]
     bot.load_modules.return_value = {"loaded": ["misc"], "reloaded": [], "failed": []}
-    bot.sync_app_commands = AsyncMock(return_value=["comandos globais: o Discord respondeu HTTP 400, código 50240"])
+    ctx = MagicMock(spec=disnake.MessageInteraction)
+    ctx.response.defer = AsyncMock()
 
-    answer = await legacy_cmds.Owner.reload.callback(
-        SimpleNamespace(bot=bot), MagicMock(spec=disnake.MessageInteraction)
-    )
+    async def sync(force):
+        ctx.response.defer.assert_awaited_once()  # o botão do painel expira em 3 s: adiado antes de falar com o Discord
+        return [f"comandos do servidor {i}: código 50240" for i in range(50)]
 
-    assert "código 50240" in answer
+    bot.sync_app_commands = sync
+
+    answer = await legacy_cmds.Owner.reload.callback(SimpleNamespace(bot=bot), ctx)
+
+    assert "não confirmada" in answer and "código 50240" in answer
+    assert "e mais 45" in answer and "servidor 5:" not in answer

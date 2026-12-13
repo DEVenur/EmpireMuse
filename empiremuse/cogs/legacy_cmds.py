@@ -53,6 +53,7 @@ from empiremuse.updater.state import UpdateRequest, clear_pending, read_pending
 from empiremuse.updater.views import ConfirmView
 from empiremuse.utils import branding
 from empiremuse.utils.client import BotCore
+from empiremuse.utils.command_sync import summarize_failures
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.erasure_views import OwnerRequestView
 from empiremuse.utils.music.checks import check_voice, check_requester_channel, can_connect
@@ -456,6 +457,9 @@ class Owner(commands.Cog):
         alt_name="Carregar/Recarregar os módulos.",
     )
     async def reload(self, ctx: Union[CustomContext, disnake.MessageInteraction], *modules):
+        if not isinstance(ctx, CustomContext):
+            await ctx.response.defer()  # a sincronização passa de 3 s; o botão do painel expiraria antes da resposta
+
         modules = [f"{m.lower()}.py" for m in modules]
 
         modules_list = set()
@@ -505,8 +509,8 @@ class Owner(commands.Cog):
 
         if sync_failures:
             txt += (
-                f"**Comandos de barra não atualizados no Discord:** ```\n{chr(10).join(sync_failures)}```\n"
-                "Os comandos publicados antes continuam valendo. Detalhes no log; tente recarregar de novo mais tarde.\n"
+                f"**Atualização dos comandos de barra não confirmada:** ```\n{summarize_failures(sync_failures)}```\n"
+                "Detalhes no log; tente recarregar de novo mais tarde.\n"
             )
 
         if not txt:

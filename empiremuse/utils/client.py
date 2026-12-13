@@ -1523,7 +1523,7 @@ class BotPool:
                     bot.sync_command_cooldowns()
 
                     if bot.config["AUTO_SYNC_COMMANDS"]:
-                        await bot.sync_app_commands(force=True)
+                        bot.start_command_sync()
 
                     bot.add_view(PanelView(bot))
 
@@ -1648,6 +1648,7 @@ class BotCore(commands.AutoShardedBot):
         self.music: wavelink.Client = music_mode(self)
         self.interaction_id: Optional[int] = None
         self.wavelink_node_reconnect_tasks = {}
+        self._command_sync_task: Optional[asyncio.Task] = None
         self._clear_commands_task: Optional[asyncio.Task] = None
 
         self.env_owner_ids.update(parse_owner_ids(self.config["OWNER_IDS"]))
@@ -1780,8 +1781,28 @@ class BotCore(commands.AutoShardedBot):
         except Exception:
             logger.exception("Falha ao remover os comandos de barra da reserva %s", self.identifier)
 
+    def start_command_sync(self) -> None:
+        """Na subida a sincronização roda em tarefa de fundo: um 429 longo do Discord nunca segura o bot pronto."""
+        self._command_sync_task = self.loop.create_task(self._sync_commands_at_startup())
+
+    async def _sync_commands_at_startup(self) -> None:
+        try:
+            await self.sync_app_commands(force=True)
+        except Exception:
+            logger.exception("Falha ao sincronizar os comandos do bot %s", self.identifier)
+
+    async def close(self) -> None:
+        tasks = [task for task in (self._command_sync_task, self._clear_commands_task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await super().close()
+
     async def sync_app_commands(self, force=False) -> list[str]:
-        """Publica os comandos do principal; devolve os motivos das falhas (vazio = deu certo ou não havia o que fazer)."""
+        """Publica os comandos do principal; devolve os motivos das falhas (vazio = deu certo ou não havia o que fazer).
+
+        Na reserva só agenda a limpeza e devolve vazio: o resultado dela sai apenas no log.
+        """
         await self.wait_until_ready()
 
         if self.is_reserve:  # só o principal sincroniza comandos; a reserva fica sem nenhum no Discord

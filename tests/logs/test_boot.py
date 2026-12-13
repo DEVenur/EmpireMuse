@@ -12,11 +12,13 @@ import json
 import logging
 import re
 import threading
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from disnake.ext import commands
 
 from empiremuse import paths
 from empiremuse.logs.boot import BootReport, check_new_version
@@ -589,6 +591,27 @@ class TestInitialSetup:
         assert any("RuntimeError" in texto and ".py" in texto for texto in avisos)
         assert any("configuração inicial" in texto.lower() for texto in avisos)
         assert not any("detalhe-interno" in texto for texto in avisos), "a mensagem da exceção só vale no DEBUG"
+
+    def test_the_bot_is_ready_without_waiting_for_the_command_sync(self, fabrica, monkeypatch):
+        """Um 429 longo do Discord na sincronização não segura o bot pronto, os comandos nem o painel do dono."""
+        botcore = client.BotCore
+        pool, bot, corrotinas = montar_pool_com_bot(fabrica, monkeypatch)
+        bot.config["AUTO_SYNC_COMMANDS"] = True
+        bot.start_command_sync = partial(botcore.start_command_sync, bot)
+        criados = []
+        monkeypatch.setattr(client, "BotCore", lambda **kwargs: criados.append(kwargs) or bot)
+        pool.setup()
+
+        async def subir():
+            bot._sync_commands_at_startup = AsyncMock(side_effect=asyncio.Event().wait)
+            bot.loop.create_task.side_effect = asyncio.ensure_future
+            await asyncio.wait_for(corrotinas[0], 5)
+            return not bot._command_sync_task.done()
+
+        assert asyncio.run(subir()), "a sincronização ainda espera o Discord"
+        assert bot.bot_ready is True and bot.add_view.call_count == 1
+        # quem sincroniza é o utils/command_sync: o disnake nunca pode escrever por conta própria
+        assert criados[0]["command_sync_flags"] == commands.CommandSyncFlags.none()
 
     def test_the_initial_setup_still_finishes_after_a_cog_failure(self, fabrica, monkeypatch):
         pool, bot, corrotinas = montar_pool_com_bot(fabrica, monkeypatch, carregador=carregador_que_falha())

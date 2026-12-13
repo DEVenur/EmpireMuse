@@ -38,7 +38,12 @@ Scope = int | None  # id do servidor de teste; ``None`` = comandos globais
 
 OWN_TYPES = frozenset({1, 2, 3})  # barra, usuário e mensagem: os que o bot publica
 ENTRY_POINT_TYPE = 4  # só o Discord e uma ação própria do dono mexem nele
-READ_ONLY_FIELDS = frozenset({"id", "application_id", "guild_id", "version", "name_localized", "description_localized"})
+# Não voltam no PUT: o que só o Discord escreve e o ``default_permission``, obsoleto.
+DROPPED_FIELDS = frozenset(
+    {"id", "application_id", "guild_id", "version", "name_localized", "description_localized", "default_permission"}
+)
+MAX_LISTED = 5  # itens citados numa mensagem de falha
+MAX_FAILURE_CHARS = 300
 
 
 class SyncError(Exception):
@@ -52,19 +57,31 @@ def command_type(command: Mapping[str, Any]) -> int:
     return command.get("type", 1)  # o campo é opcional na API e o padrão é 1
 
 
+def _listed(items: Sequence[str]) -> str:
+    """Os primeiros itens, para uma mensagem que nunca cresce com o que o Discord respondeu."""
+    rest = len(items) - MAX_LISTED
+    return ", ".join(items[:MAX_LISTED]) + (f" e mais {rest}" if rest > 0 else "")
+
+
 def check_published(raw: object) -> list[Payload]:
     """A lista recebida do Discord, se só tem tipos conhecidos; senão ``SyncError``: um PUT apagaria o que não sabemos preservar."""
     if not isinstance(raw, list) or not all(isinstance(command, dict) for command in raw):
         raise SyncError("o Discord respondeu algo que não é uma lista de comandos")
-    unknown = {command_type(command) for command in raw} - OWN_TYPES - {ENTRY_POINT_TYPE}
+    types = [command_type(command) for command in raw]
+    unknown = [kind for kind in types if type(kind) is not int or kind not in OWN_TYPES | {ENTRY_POINT_TYPE}]
     if unknown:
-        raise SyncError(f"há comando de tipo desconhecido na aplicação ({', '.join(sorted(map(str, unknown)))})")
+        numbers = sorted({kind for kind in unknown if type(kind) is int})  # só número vai para a mensagem
+        raise SyncError(f"há comando de tipo desconhecido na aplicação ({_listed([*map(str, numbers)]) or 'inválido'})")
     return raw
 
 
 def parse_own(published: Iterable[Payload]) -> list[APIApplicationCommand]:
     """Os comandos publicados dos tipos que o disnake conhece, no formato dele."""
-    return [application_command_factory(command) for command in published if command_type(command) in OWN_TYPES]
+    return [
+        application_command_factory({**command, "type": command_type(command)})  # sem o campo, o disnake recusaria
+        for command in published
+        if command_type(command) in OWN_TYPES
+    ]
 
 
 def changed_names(desired: Iterable[ApplicationCommand], published: Iterable[Payload]) -> list[str]:
@@ -74,22 +91,26 @@ def changed_names(desired: Iterable[ApplicationCommand], published: Iterable[Pay
     return sorted(key[1] for key in wanted.keys() | current.keys() if wanted.get(key) != current.get(key))
 
 
+def entry_point_payload(command: Payload) -> Payload:
+    """O comando de entrada como veio, sem ``DROPPED_FIELDS`` e sem o ``dm_permission`` (obsoleto) quando ``contexts`` já diz onde vale."""
+    dropped = DROPPED_FIELDS if command.get("contexts") is None else DROPPED_FIELDS | {"dm_permission"}
+    return {field: value for field, value in command.items() if field not in dropped}
+
+
 def build_payload(desired: Iterable[ApplicationCommand], published: Iterable[Payload]) -> list[Payload]:
-    """O corpo do PUT: os nossos comandos mais cada comando de entrada como veio, sem os campos que só o Discord escreve."""
-    entry_points = [
-        {field: value for field, value in command.items() if field not in READ_ONLY_FIELDS}
-        for command in published
-        if command_type(command) == ENTRY_POINT_TYPE
-    ]
+    """O corpo do PUT: os nossos comandos mais cada comando de entrada."""
+    entry_points = [entry_point_payload(command) for command in published if command_type(command) == ENTRY_POINT_TYPE]
     return [*(dict(command.to_dict()) for command in desired), *entry_points]
 
 
 def check_answer(sent: Iterable[Payload], answer: object) -> list[Payload]:
     """A resposta do PUT, se traz os mesmos nomes e tipos enviados (o de entrada incluído); senão ``SyncError``."""
     published = check_published(answer)
-    identities = [Counter((command_type(c), c.get("name")) for c in commands) for commands in (sent, published)]
-    if identities[0] != identities[1]:
-        raise SyncError("a resposta do Discord não traz os mesmos comandos enviados")
+    expected, received = (Counter((command_type(c), c.get("name")) for c in commands) for commands in (sent, published))
+    if expected != received:
+        missing = [f"tipo {kind} {name}" for kind, name in (expected - received).elements()]
+        detail = f"faltam: {_listed(missing)}" if missing else f"{(received - expected).total()} a mais"
+        raise SyncError(f"a resposta do Discord não traz os mesmos comandos enviados ({detail})")
     return published
 
 
@@ -106,10 +127,10 @@ def decode_marker(raw: bytes) -> str | None:
     """O hash da última sincronização conferida. Lê também o formato antigo (a lista dos comandos); ilegível = ``None``."""
     try:
         marker = json.loads(raw)
-    except ValueError:
+        if isinstance(marker, list) and all(isinstance(command, dict) for command in marker):
+            return commands_hash(marker)
+    except ValueError, TypeError, RecursionError:  # não é JSON, tipos misturados ou aninhado demais
         return None
-    if isinstance(marker, list) and all(isinstance(command, dict) for command in marker):
-        return commands_hash(marker)
     digest = marker.get("hash") if isinstance(marker, dict) else None
     return digest if isinstance(digest, str) else None
 
@@ -117,10 +138,17 @@ def decode_marker(raw: bytes) -> str | None:
 def describe_failure(error: Exception) -> str:
     """Motivo curto, sem o corpo da resposta."""
     if isinstance(error, SyncError):
-        return str(error)
+        return str(error)[:MAX_FAILURE_CHARS]
     if isinstance(error, disnake.HTTPException):
-        return f"o Discord respondeu HTTP {error.status}, código {error.code}"
+        code = error.code if type(error.code) is int else "inválido"
+        return f"o Discord respondeu HTTP {error.status}, código {code}"
     return f"erro inesperado: {type(error).__name__}"
+
+
+def summarize_failures(failures: Sequence[str]) -> str:
+    """Uma falha por linha para a resposta ao dono, com teto."""
+    rest = len(failures) - MAX_LISTED
+    return "\n".join([*failures[:MAX_LISTED], *([f"e mais {rest}"] if rest > 0 else [])])
 
 
 # ---------------------------------------------------------------------- Discord e arquivo de marca
@@ -130,13 +158,29 @@ def marker_path(bot: BotCore) -> Path:
     return paths.RUNTIME_DIR / ".app_commands_sync_data" / f"{bot.user.id}.json"
 
 
-async def already_cleared(bot: BotCore) -> bool:
-    """A marca diz que esta aplicação já ficou sem comandos nossos."""
+async def _marked_cleared(bot: BotCore) -> bool:
     try:
         raw = await asyncio.to_thread(marker_path(bot).read_bytes)
-    except OSError:
+    except FileNotFoundError:
         return False
     return decode_marker(raw) == commands_hash([])
+
+
+async def already_cleared(bot: BotCore) -> bool:
+    """A marca diz que esta aplicação já ficou sem comandos nossos; ilegível = não sabemos, então limpa de novo."""
+    try:
+        return await _marked_cleared(bot)
+    except OSError:
+        return False
+
+
+async def _forget_cleared(bot: BotCore) -> None:
+    """Apaga a marca de "limpa" antes de publicar: se a sincronização falhar no meio e o bot virar reserva, ele limpa de novo."""
+    try:
+        if await _marked_cleared(bot):
+            await asyncio.to_thread(marker_path(bot).unlink)
+    except OSError as error:
+        raise SyncError(f"a marca antiga não pôde ser apagada ({type(error).__name__}); nada foi enviado") from error
 
 
 def _cache(bot: BotCore, scope: Scope, published: Iterable[Payload]) -> None:
@@ -182,11 +226,18 @@ async def _sync_scope(bot: BotCore, scope: Scope, desired: Sequence[ApplicationC
 async def sync_commands(bot: BotCore, scopes: Mapping[Scope, Sequence[ApplicationCommand]]) -> list[str]:
     """Deixa cada escopo só com os comandos dados (e o de entrada, se houver) e grava a marca se todos deram certo.
 
-    Devolve os motivos das falhas. Com falha, a marca antiga fica, o bot segue no ar e a próxima subida (ou o ``recarregar``) tenta de
-    novo. A trava é a do próprio disnake: uma sincronização por vez e nunca junto com a leitura que ele faz ao conectar.
+    Devolve os motivos das falhas. Com falha, a marca antiga fica (menos a de "limpa", que já não vale quando há o que publicar), o
+    bot segue no ar e a próxima subida (ou o ``recarregar``) tenta de novo. A trava é a do próprio disnake: uma sincronização por vez e
+    nunca junto com a leitura que ele faz ao conectar.
     """
     failures: list[str] = []
     async with bot._sync_queued:
+        if any(scopes.values()):
+            try:
+                await _forget_cleared(bot)
+            except SyncError as error:
+                logger.error("Bot %s: comandos não sincronizados: %s", bot.identifier, error, exc_info=error)
+                return [describe_failure(error)]
         for scope, desired in scopes.items():
             try:
                 await _sync_scope(bot, scope, desired)
