@@ -134,7 +134,7 @@ Para manter a raiz do repositório limpa durante o desenvolvimento local sem pre
 Na primeira execução:
 
 - os comandos de barra são sincronizados com o Discord (`AUTO_SYNC_COMMANDS`, padrão `true`) e o estado
-  fica em `.app_commands_sync_data/` sob o diretório de dados — a sincronização é pulada se nada mudou (`BotCore.sync_app_commands` em `empiremuse/utils/client.py`);
+  fica em `.app_commands_sync_data/` sob o diretório de dados — o bot compara com o que está publicado e só envia se algo mudou; o comando de entrada da Activity (tipo 4) é sempre preservado e a marca só é gravada depois de o Discord confirmar (`empiremuse/utils/command_sync.py`);
 - sem `MONGO`, a pasta `local_database/` é criada no diretório de dados (`empiremuse/utils/db.py`);
 - com `RUN_RPC_SERVER=true`, a página de status responde em `http://localhost:<PORT>/`.
 

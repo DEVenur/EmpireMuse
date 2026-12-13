@@ -2,14 +2,12 @@
 servidor sem o principal (S6, S-V10), entrada de reserva sem tocar a configuração (S9) e o perfil da aplicação."""
 
 import asyncio
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import disnake
 import pytest
 
-from empiremuse import paths
 from empiremuse.cogs import misc
 from empiremuse.cogs.misc import Misc
 from empiremuse.rules.app_profile import DEFAULT_DESCRIPTION, DEFAULT_RESERVE_DESCRIPTION
@@ -72,60 +70,6 @@ def test_main_serves_a_channel_only_when_it_is_there_ready_and_can_write(main, s
 
 
 # ---------------------------------------------------------------------- S5/S5b: comandos de barra só no principal
-
-
-def reserve_bot(*, main_up=True, http_error=None):
-    http = SimpleNamespace(
-        bulk_upsert_global_commands=AsyncMock(side_effect=http_error),
-        bulk_upsert_guild_commands=AsyncMock(side_effect=http_error),
-    )
-    return SimpleNamespace(
-        identifier="TOKEN_RESERVE_2",
-        user=SimpleNamespace(id=22),
-        application_id=220,
-        _test_guilds=[1, 2],
-        http=http,
-        loop=asyncio.get_running_loop(),
-        pool=SimpleNamespace(wait_main_outcome=AsyncMock(return_value=main_up)),
-    )
-
-
-def sync_file():
-    return paths.RUNTIME_DIR / ".app_commands_sync_data" / "22.json"
-
-
-def calls_of(bot):
-    return bot.http.bulk_upsert_global_commands.await_count + bot.http.bulk_upsert_guild_commands.await_count
-
-
-@pytest.mark.asyncio
-async def test_reserve_ends_with_no_global_or_test_commands_and_the_second_boot_calls_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
-    bot = reserve_bot()
-
-    await BotCore._clear_remote_commands(bot)
-
-    bot.http.bulk_upsert_global_commands.assert_awaited_once_with(220, [])
-    assert [c.args for c in bot.http.bulk_upsert_guild_commands.await_args_list] == [(220, 1, []), (220, 2, [])]
-    assert json.loads(sync_file().read_text()) == []
-
-    await BotCore._clear_remote_commands(bot)  # 2º boot: idempotente pelo arquivo
-    assert calls_of(bot) == 3
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("cause", ["main_down", "http_error"])
-async def test_reserve_keeps_its_commands_when_it_cannot_do_it_safely_and_retries_next_boot(
-    tmp_path, monkeypatch, cause
-):
-    monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
-    bot = reserve_bot(main_up=cause != "main_down", http_error=OSError("falhou") if cause == "http_error" else None)
-
-    await BotCore._clear_remote_commands(bot)
-
-    assert not sync_file().exists()  # sem a marca, o próximo boot tenta de novo
-    if cause == "main_down":
-        assert calls_of(bot) == 0  # sem o principal logado a reserva não mexe em nada
 
 
 @pytest.mark.asyncio

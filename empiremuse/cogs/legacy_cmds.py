@@ -484,6 +484,7 @@ class Owner(commands.Cog):
         #        pass
 
         data = {}
+        sync_failures = []
 
         if isinstance(ctx, CustomContext):
             await ctx.trigger_typing()
@@ -492,7 +493,7 @@ class Owner(commands.Cog):
             data = bot.load_modules(modules)
             bot.sync_command_cooldowns(force=True)
             if not data["failed"]:
-                await bot.sync_app_commands(force=True)
+                sync_failures += await bot.sync_app_commands(force=True)
 
         txt = ""
 
@@ -501,6 +502,12 @@ class Owner(commands.Cog):
 
         if data["failed"]:
             txt += f"**Módulos que falharam:** ```ansi\n[0;31m{' [0;37m| [0;31m'.join(data['failed'])}```\n"
+
+        if sync_failures:
+            txt += (
+                f"**Comandos de barra não atualizados no Discord:** ```\n{chr(10).join(sync_failures)}```\n"
+                "Os comandos publicados antes continuam valendo. Detalhes no log; tente recarregar de novo mais tarde.\n"
+            )
 
         if not txt:
             raise GenericError("**Nenhum módulo encontrado...**")
