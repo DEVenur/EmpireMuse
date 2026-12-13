@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import re
 from typing import NamedTuple, Optional
-from urllib.parse import SplitResult, quote, unquote, urlsplit
+from urllib.parse import quote, unquote
 
 from empiremuse.rules.text import has_control_or_format
+from empiremuse.rules.urls import split_link
 
 OPEN_HOST = "open.spotify.com"
 SHORT_HOST = "spotify.link"
@@ -18,13 +19,10 @@ SHORT_HOST = "spotify.link"
 ALBUM, PLAYLIST, ARTIST, TRACK, USER = "album", "playlist", "artist", "track", "user"
 MEDIA_KINDS = frozenset({ALBUM, PLAYLIST, ARTIST, TRACK})
 
-LINK_MAX = 2048
 USER_ID_MAX = 64
 
 _MEDIA_ID = re.compile(r"[A-Za-z0-9]{1,64}")
 _LOCALE = re.compile(r"intl-[a-z]{2}(?:-(?:[a-z]{2}|[0-9]{3}))?", re.IGNORECASE)
-_GLUED = "<>(),.;!*"  # a pontuação do texto em volta, que o ``URL_REG`` leva junto com o link
-_BAD_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
 
 
 class SpotifyLink(NamedTuple):
@@ -34,7 +32,7 @@ class SpotifyLink(NamedTuple):
     @property
     def url(self) -> str:
         segment = quote(self.id, safe="")
-        if segment.endswith("."):  # no fim do link o ponto seria lido como pontuação (``_GLUED``)
+        if segment.endswith("."):  # no fim do link o ponto seria lido como pontuação (``split_link``)
             segment = f"{segment[:-1]}%2E"
         return f"https://{OPEN_HOST}/{self.kind}/{segment}"
 
@@ -49,22 +47,6 @@ def valid_user_id(value: object) -> bool:
     )
 
 
-def _split(raw: object, host: str) -> Optional[SplitResult]:
-    """As partes do link (até o primeiro espaço, sem a pontuação colada no fim) se ele é ``https`` e a autoridade é exatamente ``host``."""
-    if not isinstance(raw, str) or not (words := raw.split(None, 1)):
-        return None
-    link = words[0].rstrip(_GLUED)
-    if len(link) > LINK_MAX or _BAD_CHARS.search(link):
-        return None
-    try:
-        parts = urlsplit(link)
-    except ValueError:
-        return None
-    if parts.scheme != "https" or not parts.netloc.isascii() or parts.netloc.lower() != host:
-        return None
-    return parts
-
-
 def _user(segment: str) -> Optional[SpotifyLink]:
     try:
         user_id = unquote(segment, errors="strict")
@@ -75,7 +57,7 @@ def _user(segment: str) -> Optional[SpotifyLink]:
 
 def parse_link(raw: object) -> Optional[SpotifyLink]:
     """Álbum, playlist, artista, faixa ou perfil de ``open.spotify.com``; ``None`` para todo o resto."""
-    parts = _split(raw, OPEN_HOST)
+    parts = split_link(raw, ("https",), (OPEN_HOST,))
     if parts is None:
         return None
     segments = parts.path.split("/")[1:]
@@ -95,7 +77,7 @@ def parse_link(raw: object) -> Optional[SpotifyLink]:
 
 def short_link(raw: object) -> Optional[str]:
     """O link curto de ``spotify.link`` pronto para a requisição (host fixo, caminho e consulta dele), ou ``None``."""
-    parts = _split(raw, SHORT_HOST)
+    parts = split_link(raw, ("https",), (SHORT_HOST,))
     if parts is None or not parts.path.strip("/"):
         return None
     return f"https://{SHORT_HOST}{parts.path}" + (f"?{parts.query}" if parts.query else "")

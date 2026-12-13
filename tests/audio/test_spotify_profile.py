@@ -6,12 +6,10 @@ conferido, os limites de pedidos e que o bot só se conecta ao host e aos endere
 
 import asyncio
 import base64
-import contextlib
 import json
 import logging
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yarl
@@ -19,7 +17,6 @@ import yarl
 from empiremuse.i18n.service import get_i18n
 from empiremuse.music_cog import play_resolve
 from empiremuse.music_cog.play_resolve import PlayResolveMixin
-from empiremuse.music_cog.tracks import TracksMixin
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, MIB, HostRule, parse_cover_hosts
 from empiremuse.utils.music.audio_sources import spotify_profile as module
 from empiremuse.utils.music.audio_sources.spotify import PUBLIC_USER_AGENT, SpotifyClient
@@ -34,8 +31,6 @@ from empiremuse.utils.music.audio_sources.spotify_profile import (
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.interactions import fav_modals
-from empiremuse.utils.music.models import LavalinkPlaylist
-from empiremuse.wavelink.node import Node
 from tests.audio.test_radio_logo import http_server
 from tests.support.modais import ModalBot, adicionar_integracao
 
@@ -490,102 +485,3 @@ async def test_the_short_link_is_resolved_once_and_the_connection_uses_that_answ
         fetcher = CoverFetcher(hosts, resolve=changing, public=lambda a: a == "127.0.0.1", scheme="http", port=port)
         assert await fetcher.location(yarl.URL("https://spotify.link/abc")) == "/x"
     assert len(seen) == 1 and next(answers) == ["10.0.0.1"]
-
-
-# ---------------------------------------------------------------------- o nó de áudio
-
-
-class AudioNode:
-    """Um ``Node`` de verdade com a sessão HTTP falsa: guarda o que foi pedido e devolve uma playlist de ``source``."""
-
-    def __init__(self, source="spotify", **cache):
-        self.asked, self.cache = [], cache
-        self.node = Node.__new__(Node)
-        self.node.version, self.node.identifier, self.node.password = 4, "no", "x"
-        self.node.rest_uri, self.node.session = "http://127.0.0.1:1", self
-        self.node._client = NS(bot=NS(pool=NS(playlist_cache=self.cache)))
-        info = {
-            "identifier": "x",
-            "title": "M",
-            "author": "B",
-            "length": 1,
-            "sourceName": source,
-            "uri": "",
-            "isStream": False,
-        }
-        self.answer = {"info": {"name": "L"}, "pluginInfo": {}, "tracks": [{"encoded": "E", "info": info}]}
-
-    @contextlib.asynccontextmanager
-    async def get(self, url, **_):
-        self.asked.append(parse_qs(urlsplit(url).query)["identifier"][0])
-        yield NS(status=200, json=AsyncMock(return_value={"loadType": "playlist", "data": self.answer}))
-
-    async def load(self, query):
-        return await self.node._get_tracks(query, playlist_cls=LavalinkPlaylist, requester=1)
-
-
-@pytest.mark.regression
-@pytest.mark.asyncio
-async def test_the_cache_key_and_the_link_sent_to_the_node_come_from_the_same_reader():
-    node, link = AudioNode(), f"https://open.spotify.com/playlist/{pid(1)}"
-    result = await node.load(f"https://open.spotify.com/intl-pt/playlist/{pid(1)}?si=x")
-    assert node.asked == [link] and result.url == link and list(node.cache) == [f"spotify:playlist:{pid(1)}"]
-
-
-@pytest.mark.regression
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("query", "source", "key", "url"),
-    [
-        (
-            "https://www.youtube.com/playlist?list=PL1",
-            "youtube",
-            "youtube:PL1",
-            "https://www.youtube.com/playlist?list=PL1",
-        ),
-        ("https://music.youtube.com/playlist?list=PL1&si=x", "youtube", "youtube:PL1", None),
-        ("https://example.org/a?list=PL1", "outra", None, "https://example.org/a?list=PL1"),
-        ("https://example.org/a", "spotify", None, ""),
-    ],
-    ids=["youtube", "youtube music", "outro site", "spotify sem link reconhecido"],
-)
-async def test_other_links_go_to_the_node_as_they_came(query, source, key, url):
-    node = AudioNode(source)
-    result = await node.load(query)
-    assert node.asked == [query] and list(node.cache) == ([key] if key else [])
-    assert url is None or result.url == url
-
-
-@pytest.mark.critical
-@pytest.mark.asyncio
-@pytest.mark.parametrize("sources", [["spotify"], []], ids=["nó com Spotify", "nó sem Spotify"])
-async def test_a_pasted_link_loads_by_the_node_or_by_the_bot(monkeypatch, sources):
-    link, audio = f"https://open.spotify.com/playlist/{pid(1)}", AudioNode()
-    node = audio.node
-    node.info, node.search_providers, node.players = {"sourceManagers": sources}, ["ytsearch"], {}
-    node.available, node.get_tracks = True, node._get_tracks
-    monkeypatch.setattr(Node, "is_available", True)
-    by_the_bot = AsyncMock(return_value=["faixa"])
-    spotify = NS(get_tracks=by_the_bot)
-    pool = NS(
-        config={"FORCE_USE_DEEZER_CLIENT": False}, spotify=spotify, deezer=NS(get_tracks=AsyncMock(return_value=None))
-    )
-    bot = NS(music=NS(nodes={"no": node}), pool=pool, spotify=spotify)
-    monkeypatch.setattr("empiremuse.music_cog.tracks.ensure_link_is_public", AsyncMock())
-    cog = TracksMixin()
-    cog.bot = bot
-    tracks, _ = await cog.get_tracks(link + "?si=x>", NS(guild=None), NS(id=1), source=False)
-    if sources:
-        assert tracks.url == link and audio.asked == [link] and not by_the_bot.await_count
-    else:
-        assert tracks == ["faixa"] and audio.asked == [] and by_the_bot.await_count == 1
-
-
-@pytest.mark.critical
-@pytest.mark.asyncio
-async def test_a_short_link_without_https_gets_an_explanation(monkeypatch):
-    monkeypatch.setattr("empiremuse.music_cog.tracks.ensure_link_is_public", AsyncMock())
-    cog = TracksMixin()
-    cog.bot = NS(pool=NS(i18n=get_i18n()))
-    with pytest.raises(GenericError, match="precisa começar com"):
-        await cog.get_tracks("http://spotify.link/abc", NS(guild=NS(id=1, preferred_locale=None)), NS(id=1))

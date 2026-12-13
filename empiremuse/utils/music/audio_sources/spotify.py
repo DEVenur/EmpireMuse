@@ -350,7 +350,7 @@ class SpotifyClient:
                 "SPOTIFY_CLIENT_SECRET).**"
             ) from None
 
-    async def _open_short_link(self, short: str) -> SpotifyLink:
+    async def open_short_link(self, short: str) -> SpotifyLink:
         """Para onde o link curto aponta: um pedido só, e o destino tem de ser uma mídia de ``open.spotify.com``."""
         link = None
         try:
@@ -365,7 +365,7 @@ class SpotifyClient:
     async def get_tracks(
         self, bot: BotCore, requester: int, query: str, search: bool = True, check_title: float = None
     ):
-        link = await self._open_short_link(short) if (short := short_link(query)) else parse_link(query)
+        link = await self.open_short_link(short) if (short := short_link(query)) else parse_link(query)
         if link is not None and link.kind not in MEDIA_KINDS:
             link = None
 

@@ -30,12 +30,12 @@ import os
 import re
 from collections import OrderedDict
 from typing import Any, Callable, Dict, Optional, Union
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import quote
 
 from cachetools import TTLCache
 from rapidfuzz import fuzz
 
-from empiremuse.rules.spotify_links import ALBUM, ARTIST, PLAYLIST, parse_link
+from empiremuse.rules.node_links import read_node_link, shown_url
 from empiremuse.rules.title_match import search_text, title_matches
 from empiremuse.utils.safe_error import HTTPStatusError, safe_error
 from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
@@ -46,33 +46,12 @@ from .websocket import WebSocket
 
 __log__ = logging.getLogger(__name__)
 
-YOUTUBE_HOSTS = frozenset(
-    {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"}
-)
-yt_video_regex = re.compile(r"(?:v=|/)([0-9A-Za-z_-]{11})(?:[&?]|$)")
-deezer_regex = re.compile(
-    r"(https?://)?(www\.)?deezer\.com/(?P<countrycode>[a-zA-Z]{2}/)?(?P<type>album|playlist|artist|profile)/(?P<identifier>[0-9]+)"
-)
-soundcloud_regex = re.compile(r"https://soundcloud\.com/([^/]+)/sets/([^/]+)")
-
 exclude_tags = ["remix", "edit", "extend", "compilation", "mashup", "mixed"]
 
 
 CHECKED_TRACKS_MAX = 2048
 CHECKED_TRACKS_TTL_S = 600
 TRUSTED_TRACKS_MAX = 256
-
-
-def youtube_list_id(query: str) -> Optional[str]:
-    """O id da playlist (``list``, uma só) de um link do YouTube, ou ``None``."""
-    try:
-        parts = urlsplit(query)
-    except ValueError:
-        return None
-    if parts.scheme not in ("http", "https") or parts.netloc.lower() not in YOUTUBE_HOSTS:
-        return None
-    ids = [value for key, value in parse_qsl(parts.query) if key == "list"]
-    return ids[0] if len(ids) == 1 else None
 
 
 def take_trusted_local(kwargs: dict) -> bool:
@@ -457,37 +436,11 @@ class Node:
         """
         backoff = ExponentialBackoff(base=1)
 
-        ytid = None
-        playlist_id = None
-
-        sp_link = parse_link(query)
-
-        if sp_link:
-            # a chave do cache, o pedido ao nó e o link da playlist saem do mesmo leitor
-            query = sp_link.url
-            cache_key = f"spotify:{sp_link.kind}:{sp_link.id}" if sp_link.kind in (ALBUM, PLAYLIST, ARTIST) else None
-
-        elif yt_id := youtube_list_id(query):
-            playlist_id = yt_id
-            if yt_id.startswith("RD"):
-                cache_key = None
-            else:
-                cache_key = f"youtube:{yt_id}"
-            try:
-                ytid = yt_video_regex.search(query).group(1)
-            except Exception:
-                pass
-
-        elif dz_match := deezer_regex.match(query):
-            url_type, url_id = dz_match.groups()[-2:]
-            cache_key = f"deezer:{url_type}:{url_id}"
-
-        elif sc_match := soundcloud_regex.match(query):
-            user_name, playlist_id = sc_match.groups()
-            cache_key = f"soundcloud:{user_name}:{playlist_id}"
-
-        else:
-            cache_key = None
+        link = read_node_link(query)
+        if link:
+            query = link.url
+        cache_key = link.cache_key if link else None
+        ytid = link.video if link else ""
 
         if not (data := self._client.bot.pool.playlist_cache.get(cache_key)):
             base_uri = f"{self.rest_uri}/v4" if self.version == 4 else self.rest_uri
@@ -561,7 +514,7 @@ class Node:
                         query=f"https://www.youtube.com/watch?v={ytid}", retry_on_failure=retry_on_failure, **kwargs
                     )
 
-                if e.message.endswith("This video cannot be loaded.") and playlist_id:
+                if e.message.endswith("This video cannot be loaded."):
                     return await self.get_tracks(
                         query=f"https://www.youtube.com/watch?v={ytid}", retry_on_failure=retry_on_failure, **kwargs
                     )
@@ -590,33 +543,31 @@ class Node:
 
             playlist_cls = kwargs.pop("playlist_cls", TrackPlaylist)
 
-            if cache_key:
-                if not ytid:
-                    self._client.bot.pool.playlist_cache[cache_key] = data
+            sources = {track["info"].get("sourceName") for track in tracks}
+            cache = self._client.bot.pool.playlist_cache
 
-                else:
-                    index = None
+            if link and cache_key:
+                index = 0
 
-                    for n, t in enumerate(new_data["tracks"]):
-                        if t["info"]["identifier"] == ytid:
-                            index = n
+                if ytid:
+                    positions = [n for n, t in enumerate(tracks) if t["info"]["identifier"] == ytid]
 
-                    if index is None:
-                        try:
-                            del self._client.bot.pool.playlist_cache[cache_key]
-                        except KeyError:
-                            pass
+                    if not positions:
+                        cache.pop(cache_key, None)
                         return await self.get_tracks(
-                            query=f"https://www.youtube.com/playlist?list={playlist_id}",
+                            query=link.playlist_url,
                             retry_on_failure=retry_on_failure,
                             playlist_cls=playlist_cls,
                             **kwargs,
                         )
 
-                    self._client.bot.pool.playlist_cache[cache_key] = data
+                    index = positions[-1]
 
-                    if index > 0:
-                        new_data["tracks"] = new_data["tracks"][index:] + new_data["tracks"][:index]
+                if sources == {link.source}:
+                    cache[cache_key] = data
+
+                if index > 0:
+                    new_data["tracks"] = tracks[index:] + tracks[:index]
 
             if query.startswith("https://music.youtube.com/"):
                 query = query.replace("https://www.youtube.com/", "https://music.youtube.com/")
@@ -630,8 +581,8 @@ class Node:
                 except KeyError:
                     pass
 
-            if not sp_link and any(track["info"].get("sourceName") == "spotify" for track in tracks):
-                query = ""  # sem um link lido por ``parse_link``, a playlist do Spotify aparece só com o nome
+            if not link:
+                query = shown_url(query, sources)
 
             return playlist_cls(
                 data=new_data, url=query, encoded_name=encoded_name, pluginInfo=new_data.pop("pluginInfo", {}), **kwargs

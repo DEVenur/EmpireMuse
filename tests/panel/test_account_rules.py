@@ -28,7 +28,7 @@ class TestIntegrationsRules:
         }
         spotify = ModalBot()
 
-        async def perfil_do_spotify(user_id):
+        async def perfil_do_spotify(user_id, person):
             return Profile(Status.LISTED, "Bia", f"{URL_BASE}/bia.png", (ProfilePlaylist("p" * 22, "Uma"),))
 
         spotify.spotify = object()

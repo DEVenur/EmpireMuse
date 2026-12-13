@@ -223,6 +223,10 @@ class TracksMixin:
         if http_short_link(query):
             raise GenericError(await guild_text(self.bot, getattr(ctx, "guild", None), "spotify.short_link.https"))
 
+        if (short := short_link(query)) and self.bot.pool.spotify:
+            # aberto antes de perguntar ao nó: assim a playlist tem sempre o próprio link
+            query = (await self.bot.pool.spotify.open_short_link(short)).url
+
         exceptions = set()
 
         if mix:

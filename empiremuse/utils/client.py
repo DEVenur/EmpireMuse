@@ -939,8 +939,9 @@ class BotPool:
 
         for info in data:
             if playlist := info.pop("playlist", None):
+                key = (playlist["url"], playlist["name"])  # sem link, só o nome separa uma playlist da outra
                 try:
-                    playlist = playlists[playlist["url"]]
+                    playlist = playlists[key]
                 except KeyError:
                     playlist_cls = LavalinkPlaylist(
                         {
@@ -950,7 +951,7 @@ class BotPool:
                         },
                         url=playlist["url"],
                     )
-                    playlists[playlist["url"]] = playlist_cls
+                    playlists[key] = playlist_cls
                     playlist = playlist_cls
 
             if info["sourceName"] not in native_sources:
