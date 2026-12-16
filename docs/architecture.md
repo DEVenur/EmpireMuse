@@ -456,8 +456,8 @@ O pacote `empiremuse/serialization/` centraliza a validação de esquema, codifi
 - No armazenamento local em disco (`local_database/`): diretórios dedicados `saved_queues_json/users/<id do usuário>.json` e `player_sessions_json/<id do bot>/<id do servidor>.json` (com a respectiva cópia de segurança `.json.bak`), ambos com escrita atômica e permissão restrita `0600` (`write_private_atomic`);
 - No MongoDB: coleção `player_sessions_json` sob o banco do bot;
 
-Outros arquivos locais: `.app_commands_sync_data/<id>.json` (hash dos comandos já sincronizados,
-`BotCore.sync_app_commands` em `empiremuse/utils/client.py`), `auto_lavalink.ini` em `RUNTIME_DIR` e o cache de token do Spotify em
+Outros arquivos locais: `.app_commands_sync_data/<id>.json` (hash e hora da última sincronização de comandos confirmada pelo Discord,
+`empiremuse/utils/command_sync.py`), `auto_lavalink.ini` em `RUNTIME_DIR` e o cache de token do Spotify em
 `RUNTIME_DIR / ".spotify_cache.json"` (respeitando `EMPIREMUSE_HOME`, com permissão restrita `0600` e gravação atômica; `spotify_cache_path()` em `empiremuse/utils/music/audio_sources/spotify.py`).
 
 ## 9. Integrações externas

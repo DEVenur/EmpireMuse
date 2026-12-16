@@ -63,7 +63,7 @@ from empiremuse.rules.skins import JUKEBOX_IDS, SKIN_ALIASES, resolve_skin_alias
 from empiremuse.updater.notice import on_pool_ready
 from empiremuse.updater.state import read_pending
 from empiremuse.i18n import get_i18n
-from empiremuse.utils import branding
+from empiremuse.utils import branding, command_sync
 from empiremuse.version import image_version
 from empiremuse.utils.safe_error import HTTPStatusError, safe_error
 from empiremuse.utils.db import MongoDatabase, LocalDatabase, get_prefix, DBModel, global_db_models
@@ -102,7 +102,7 @@ from empiremuse.utils.music.models import (
     CustomYTDL,
 )
 from empiremuse.utils.music.remote_lavalink_serverlist import get_lavalink_servers
-from empiremuse.utils.others import CustomContext, sort_dict_recursively
+from empiremuse.utils.others import CustomContext
 from empiremuse.utils.owner_panel import PanelView
 from empiremuse.web_app import WSClient, start
 
@@ -243,13 +243,6 @@ class BotPool:
     version_check_task: Optional[asyncio.Task] = None
     playlist_icons_task: Optional[asyncio.Task] = None
     helper_watch_tasks: tuple[asyncio.Task, ...] | set[asyncio.Task] = ()
-    command_sync_config = commands.CommandSyncFlags(
-        allow_command_deletion=True,
-        sync_commands=True,
-        sync_commands_debug=True,
-        sync_global_commands=True,
-        sync_guild_commands=True,
-    )
 
     add_fav_embed_cooldown = commands.CooldownMapping.from_cooldown(rate=1, per=15, type=commands.BucketType.user)
 
@@ -1364,7 +1357,7 @@ class BotPool:
                 intents=intents,
                 identifier=bot_name,
                 test_guilds=test_guilds,
-                command_sync_flags=commands.CommandSyncFlags.none(),
+                command_sync_flags=commands.CommandSyncFlags.none(),  # quem sincroniza é o utils/command_sync
                 embed_color=self.config["EMBED_COLOR"],
                 default_prefix=self.config["DEFAULT_PREFIX"],
                 pool=self,
@@ -1530,7 +1523,7 @@ class BotPool:
                     bot.sync_command_cooldowns()
 
                     if bot.config["AUTO_SYNC_COMMANDS"]:
-                        await bot.sync_app_commands(force=True)
+                        bot.start_command_sync()
 
                     bot.add_view(PanelView(bot))
 
@@ -1655,6 +1648,7 @@ class BotCore(commands.AutoShardedBot):
         self.music: wavelink.Client = music_mode(self)
         self.interaction_id: Optional[int] = None
         self.wavelink_node_reconnect_tasks = {}
+        self._command_sync_task: Optional[asyncio.Task] = None
         self._clear_commands_task: Optional[asyncio.Task] = None
 
         self.env_owner_ids.update(parse_owner_ids(self.config["OWNER_IDS"]))
@@ -1764,9 +1758,10 @@ class BotCore(commands.AutoShardedBot):
         return await super().is_owner(user)
 
     async def _clear_remote_commands(self) -> None:
-        """Reserva: apaga do Discord os comandos globais (e os de ``TEST_GUILDS_*``) da aplicação, uma vez (marca ``[]`` no arquivo de sync).
+        """Reserva: tira do Discord os comandos globais (e os de ``TEST_GUILDS_*``) da aplicação, uma vez (a marca fica no arquivo de sync).
 
-        Só com o principal logado: sem ele a reserva não mexe em nada (fica com o que tinha). Falha vira aviso e repete no próximo boot.
+        Só com o principal logado: sem ele a reserva não mexe em nada (fica com o que tinha). O comando de entrada da Activity, se
+        houver, continua. Falha vira erro no log e repete no próximo boot.
         """
         if not await self.pool.wait_main_outcome():
             logger.error(
@@ -1775,38 +1770,10 @@ class BotCore(commands.AutoShardedBot):
             )
             return
 
-        sync_file = paths.RUNTIME_DIR / ".app_commands_sync_data" / f"{self.user.id}.json"
-        try:
-            with open(sync_file) as f:
-                if await self.loop.run_in_executor(None, lambda: json.load(f)) == []:
-                    return
-        except FileNotFoundError, ValueError:
-            pass
-
-        try:
-            await self.http.bulk_upsert_global_commands(self.application_id, [])
-            for guild_id in self._test_guilds or ():
-                await self.http.bulk_upsert_guild_commands(self.application_id, guild_id, [])
-        except Exception as exc:  # noqa: BLE001 - vira aviso; o próximo boot tenta de novo
-            logger.warning(
-                "Reserva %s: comandos de barra da aplicação %s não removidos (%s)",
-                self.identifier,
-                self.application_id,
-                type(exc).__name__,
-            )
+        if await command_sync.already_cleared(self):
             return
 
-        logger.warning(
-            "Reserva %s: comandos de barra removidos da aplicação %s (eles ficam no principal)",
-            self.identifier,
-            self.application_id,
-        )
-        try:
-            sync_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(sync_file, "w", encoding="utf-8") as f:
-                await self.loop.run_in_executor(None, lambda: json.dump([], f))
-        except Exception:
-            logger.exception("Falha ao gravar os dados da sincronização dos comandos")
+        await command_sync.sync_commands(self, {scope: [] for scope in (None, *(self._test_guilds or ()))})
 
     async def clear_remote_commands(self) -> None:
         try:
@@ -1814,50 +1781,42 @@ class BotCore(commands.AutoShardedBot):
         except Exception:
             logger.exception("Falha ao remover os comandos de barra da reserva %s", self.identifier)
 
-    async def sync_app_commands(self, force=False):
+    def start_command_sync(self) -> None:
+        """Na subida a sincronização roda em tarefa de fundo: um 429 longo do Discord nunca segura o bot pronto."""
+        self._command_sync_task = self.loop.create_task(self._sync_commands_at_startup())
+
+    async def _sync_commands_at_startup(self) -> None:
+        try:
+            await self.sync_app_commands(force=True)
+        except Exception:
+            logger.exception("Falha ao sincronizar os comandos do bot %s", self.identifier)
+
+    async def close(self) -> None:
+        own = (None, asyncio.current_task())  # chamado de dentro de uma delas, não cancela nem espera a si mesmo
+        tasks = [task for task in (self._command_sync_task, self._clear_commands_task) if task not in own]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await super().close()
+
+    async def sync_app_commands(self, force=False) -> list[str]:
+        """Publica os comandos do principal; devolve os motivos das falhas (vazio = deu certo ou não havia o que fazer).
+
+        Na reserva só agenda a limpeza e devolve vazio: o resultado dela sai apenas no log.
+        """
         await self.wait_until_ready()
 
         if self.is_reserve:  # só o principal sincroniza comandos; a reserva fica sem nenhum no Discord
             if self._clear_commands_task is None or self._clear_commands_task.done():
                 # em tarefa de fundo: esperar o principal logar nunca atrasa a reserva ficar pronta
                 self._clear_commands_task = self.loop.create_task(self.clear_remote_commands())
-            return
+            return []
 
         if not self.command_sync_flags.sync_commands and not force:
-            return
+            return []
 
-        current_cmds = sorted(
-            [sort_dict_recursively(cmd.body.to_dict()) for cmd in self.application_commands], key=lambda k: k["name"]
-        )
-
-        sync_dir = paths.RUNTIME_DIR / ".app_commands_sync_data"
-        try:
-            with open(sync_dir / f"{self.user.id}.json") as f:
-                synced_cmds = await self.loop.run_in_executor(None, lambda: json.load(f))
-        except FileNotFoundError:
-            synced_cmds = None
-
-        if current_cmds == synced_cmds:
-            if current_cmds:
-                logger.debug("%s - Os comandos já estão sincronizados.", self.user)
-            return
-
-        self._command_sync_flags = self.pool.command_sync_config
-        await self._sync_application_commands()
-        self._command_sync_flags = commands.CommandSyncFlags.none()
-
-        try:
-            if not sync_dir.is_dir():
-                sync_dir.mkdir(parents=True, exist_ok=True)
-
-            with open(sync_dir / f"{self.user.id}.json", "w", encoding="utf-8") as f:
-                await self.loop.run_in_executor(None, lambda: json.dump(current_cmds, f, indent=4))
-
-            with open(sync_dir / f"{self.user.id}-old.json", "w", encoding="utf-8") as f:
-                await self.loop.run_in_executor(None, lambda: json.dump(synced_cmds, f, indent=4))
-
-        except Exception:
-            logger.exception("Falha ao gravar os dados da sincronização dos comandos")
+        global_cmds, guild_cmds = self._ordered_unsynced_commands(self._test_guilds)
+        return await command_sync.sync_commands(self, {None: global_cmds, **guild_cmds})
 
     def sync_command_cooldowns(self, force=False):
         for b in self.pool.get_all_bots():
