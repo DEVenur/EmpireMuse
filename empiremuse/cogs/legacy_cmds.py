@@ -53,6 +53,7 @@ from empiremuse.updater.state import UpdateRequest, clear_pending, read_pending
 from empiremuse.updater.views import ConfirmView
 from empiremuse.utils import branding
 from empiremuse.utils.client import BotCore
+from empiremuse.utils.command_sync import summarize_failures
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.erasure_views import OwnerRequestView
 from empiremuse.utils.music.checks import check_voice, check_requester_channel, can_connect
@@ -456,6 +457,9 @@ class Owner(commands.Cog):
         alt_name="Carregar/Recarregar os módulos.",
     )
     async def reload(self, ctx: Union[CustomContext, disnake.MessageInteraction], *modules):
+        if not isinstance(ctx, CustomContext):
+            await ctx.response.defer()  # a sincronização passa de 3 s; o botão do painel expiraria antes da resposta
+
         modules = [f"{m.lower()}.py" for m in modules]
 
         modules_list = set()
@@ -484,6 +488,7 @@ class Owner(commands.Cog):
         #        pass
 
         data = {}
+        sync_failures = []
 
         if isinstance(ctx, CustomContext):
             await ctx.trigger_typing()
@@ -492,7 +497,7 @@ class Owner(commands.Cog):
             data = bot.load_modules(modules)
             bot.sync_command_cooldowns(force=True)
             if not data["failed"]:
-                await bot.sync_app_commands(force=True)
+                sync_failures += await bot.sync_app_commands(force=True)
 
         txt = ""
 
@@ -501,6 +506,12 @@ class Owner(commands.Cog):
 
         if data["failed"]:
             txt += f"**Módulos que falharam:** ```ansi\n[0;31m{' [0;37m| [0;31m'.join(data['failed'])}```\n"
+
+        if sync_failures:
+            txt += (
+                f"**Atualização dos comandos de barra não confirmada:** ```\n{summarize_failures(sync_failures)}```\n"
+                "Detalhes no log; tente recarregar de novo mais tarde.\n"
+            )
 
         if not txt:
             raise GenericError("**Nenhum módulo encontrado...**")
