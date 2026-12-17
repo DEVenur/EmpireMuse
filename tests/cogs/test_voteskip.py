@@ -285,6 +285,25 @@ async def test_a_song_that_ends_while_its_vote_is_answered_does_not_start_again(
 
 @pytest.mark.regression
 @pytest.mark.asyncio
+async def test_a_vote_that_lost_its_quorum_during_the_answer_does_not_skip(monkeypatch):
+    call = Call(monkeypatch, people=4)
+    await call.vote(1)
+
+    async def recovers(*_, **__):  # durante a resposta: alguém que votou sai e volta, e a música recomeça
+        await call.change(1, leave=True)
+        await call.change(1, deaf=False)
+        await call.cog.skip_vote_on_start(call.player)
+
+    monkeypatch.setattr(Music, "interaction_message", recovers)
+    await call.vote(2)
+    assert call.player.nexts == 0 and len(call.player.votes.ballots) == 1
+    monkeypatch.setattr(Music, "interaction_message", call._say)
+    await call.vote(3)
+    assert call.player.nexts == 1 and call.player.current.unique_id == "b"
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
 async def test_the_answers_use_the_language_already_loaded(monkeypatch):
     call = Call(monkeypatch, people=4)
     call.bot.pool = NS(i18n=NS(for_guild=AsyncMock(side_effect=AssertionError("esperou o idioma no banco"))))
