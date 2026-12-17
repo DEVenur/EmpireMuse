@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 PLAYLIST_PAGE_SIZE = 100
 
 SHORT_LINKS_AT_ONCE = 3
+SHORT_LINK_WAIT_S = 10.0  # quanto um link curto espera a vez
 SHORT_LINKS_MAX, SHORT_LINKS_TTL_S = 500, 600
 
 # O que sai para as páginas públicas do Spotify: genérico e verdadeiro (nem navegador, nem nome do projeto, nem contato).
@@ -362,8 +363,12 @@ class SpotifyClient:
             return link
         try:
             if (url := cover_url(short)) is not None:
-                async with self._short_links_gate:
+                async with asyncio.timeout(SHORT_LINK_WAIT_S):
+                    await self._short_links_gate.acquire()
+                try:
                     link = parse_link(await self.short_link_location(url))
+                finally:
+                    self._short_links_gate.release()
         except (CoverError, ClientError, OSError) as e:  # ``TimeoutError`` é um ``OSError``
             logger.warning("Spotify: link curto não resolvido (%s).", getattr(e, "code", type(e).__name__))
         if link is None or link.kind not in MEDIA_KINDS:

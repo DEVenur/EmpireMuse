@@ -123,7 +123,12 @@ def parse_page(body: bytes, user_id: str, hosts: HostRule) -> Profile:
     items = _at(entry, "publicPlaylistsV2", "items")
     if not isinstance(items, list):
         raise CoverError("page")
-    found = {p.id: p for item in items[:MAX_PLAYLISTS] if (p := _playlist(item, hosts)) is not None}
+    found: dict[str, ProfilePlaylist] = {}
+    for item in items:  # as primeiras ``MAX_PLAYLISTS`` válidas e diferentes
+        if (playlist := _playlist(item, hosts)) is not None:
+            found.setdefault(playlist.id, playlist)
+            if len(found) == MAX_PLAYLISTS:
+                break
     if items and not found:
         raise CoverError("page")
     return Profile(
@@ -208,6 +213,9 @@ class SpotifyProfileReader:
         else:
             self._read[user_id] = profile
             return profile
+        finally:
+            # o pedido conta a partir de quando terminou, depois de ter saído (um por vez: é o último registrado)
+            self._started[-1] = (self._clock(), person)
         self._failed[user_id] = UNAVAILABLE
         return self._unavailable(reason)
 

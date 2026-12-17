@@ -76,6 +76,8 @@ class Call:
             self.channel.members.remove(member)
             member.voice = NS(channel=None, self_deaf=False, deaf=False)
         else:
+            if member not in self.channel.members:
+                self.channel.members.append(member)  # voltou para a call
             member.voice = NS(channel=self.channel, self_deaf=deaf, deaf=False)
         await self.cog.skip_vote_recount(member, before, member.voice)
 
@@ -202,13 +204,18 @@ async def test_with_the_bot_out_of_the_call_the_vote_is_refused_and_the_count_is
 
 @pytest.mark.regression
 @pytest.mark.asyncio
-async def test_who_leaves_and_returns_while_the_player_recovers_has_no_vote(monkeypatch):
+@pytest.mark.parametrize("away", ["song", "bot"], ids=["o player se recupera", "o bot reconecta"])
+async def test_who_leaves_and_returns_while_the_player_recovers_has_no_vote(monkeypatch, away):
     call = Call(monkeypatch, people=4)
     await call.vote(1)
-    voted, call.player.current = call.player.current, None
+    voted, voice = call.player.current, call.guild.me.voice
+    if away == "song":
+        call.player.current = None
+    else:
+        call.guild.me.voice = None
     await call.change(1, leave=True)
     await call.change(1, deaf=False)
-    call.player.current = voted
+    call.player.current, call.guild.me.voice = voted, voice
     await call.cog.skip_vote_on_start(call.player)
     await call.vote(2)
     assert call.player.nexts == 0 and "1 de 2" in call.said[-1]
@@ -249,17 +256,42 @@ async def test_a_vote_that_passes_while_the_player_fails_is_applied_when_the_son
 
 @pytest.mark.regression
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("now", "loop", "loops"), [("a", False, 0), ("outra", "current", 2)], ids=["a votada", "outra"]
-)
-async def test_a_song_voted_out_in_its_last_second_does_not_repeat(monkeypatch, now, loop, loops):
+async def test_a_song_voted_out_in_its_last_second_does_not_repeat(monkeypatch):
     current = song("a", loops=2)
     call = Call(monkeypatch, people=1, current=current, loop="current")
 
     async def ending(*_, **__):
         call.player.locked = True
-        call.player.current = current if now == "a" else song(now)
 
     monkeypatch.setattr(Music, "interaction_message", ending)
     await call.vote(1)
-    assert (call.player.loop, current.info["extra"]["track_loops"], call.player.nexts) == (loop, loops, 0)
+    assert (call.player.loop, current.info["extra"]["track_loops"], call.player.nexts) == (False, 0, 0)
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_song_that_ends_while_its_vote_is_answered_does_not_start_again(monkeypatch):
+    call = Call(monkeypatch, people=1, loop="current")
+
+    async def ends(*_, **__):
+        await call.player.track_end()  # o fim natural, com a repetição ligada quando o voto chegou
+        await call.player.process_next()
+
+    monkeypatch.setattr(Music, "interaction_message", ends)
+    await call.vote(1)
+    assert call.player.current.unique_id == "b" and call.player.nexts == 1
+    assert [t.unique_id for t in call.player.queue] == ["c"]
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_answers_use_the_language_already_loaded(monkeypatch):
+    call = Call(monkeypatch, people=4)
+    call.bot.pool = NS(i18n=NS(for_guild=AsyncMock(side_effect=AssertionError("esperou o idioma no banco"))))
+    await call.vote(1)
+    with pytest.raises(GenericError, match="já votou"):
+        await call.vote(1)
+    call.guild.me.voice = None
+    with pytest.raises(GenericError, match="reconectando"):
+        await call.vote(2)
+    assert "1 de 2" in call.said[-1]

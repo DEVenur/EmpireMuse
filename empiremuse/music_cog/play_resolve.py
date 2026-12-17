@@ -15,7 +15,7 @@ from empiremuse.utils.user_docs import change_user_doc, normalize_integration_li
 from empiremuse.utils.music.app_emojis import emoji as app_emoji
 from empiremuse.utils.music.audio_sources.deezer import deezer_regex
 from empiremuse.utils.music.audio_sources.spotify_profile import MESSAGE_KEYS, Status, profile_reader
-from empiremuse.utils.music.converters import YOUTUBE_VIDEO_REG, music_source_image, md_link
+from empiremuse.utils.music.converters import URL_REG, YOUTUBE_VIDEO_REG, music_source_image, md_link
 from empiremuse.utils.music.errors import (
     GenericError,
 )
@@ -121,7 +121,8 @@ class PlayResolveMixin:
         sc_match = req.sc_match
         selected_title = req.selected_title
 
-        if matches := parse_link(query):
+        # como no resto do /tocar: o link sem a pontuação em volta (``<link>``, ``(link)``)
+        if (found := URL_REG.search(query)) and (matches := parse_link(found.group())):
             if not self.bot.spotify:
                 raise GenericError("**O suporte ao spotify não está disponível no momento...**")
 

@@ -75,6 +75,11 @@ def recount(votes: SongVotes, track_id: str, eligible: frozenset[int]) -> SongVo
     return votes._replace(ballots=frozenset(ballot for ballot in votes.ballots if ballot.user_id in eligible))
 
 
+def drop(votes: SongVotes, voter: int) -> SongVotes:
+    """Os votos sem o de ``voter``."""
+    return votes._replace(ballots=frozenset(ballot for ballot in votes.ballots if ballot.user_id != voter))
+
+
 def tally(votes: SongVotes, action: Action, eligible: frozenset[int]) -> Tally:
     given = sum(ballot.action == action and ballot.user_id in eligible for ballot in votes.ballots)
     needed = votes_needed(len(eligible))

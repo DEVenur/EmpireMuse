@@ -9,7 +9,7 @@ from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.utils.music.live_mark import is_live
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.i18n import localized
-from empiremuse.rules.skip_vote import Action, Listener, SongVotes, cast, eligible_voters, recount, reopen, tally
+from empiremuse.rules.skip_vote import Action, Listener, SongVotes, cast, drop, eligible_voters, recount, reopen, tally
 from empiremuse.utils.music.checks import (
     check_voice,
     has_player,
@@ -50,6 +50,17 @@ def call_listeners(player: LavalinkPlayer) -> Optional[list[Listener]]:
     return [Listener(m.id, deafened=not voter_ok(m, player)) for m in channel.members if not m.bot]
 
 
+def leave_repeat(player: LavalinkPlayer, track_id: str) -> bool:
+    """A música votada não se repete mais (nem pela repetição do player, nem pelas voltas dela). ``False`` se ela já não é a atual."""
+    track = player.current
+    if track is None or track.unique_id != track_id or player.is_closing:
+        return False
+    if player.loop == "current":
+        player.loop = False
+    track.info["extra"]["track_loops"] = 0
+    return True
+
+
 async def skip_by_vote(player: LavalinkPlayer, track_id: str) -> None:
     """A votação passou: o efeito do ``/skip``, só se a música votada ainda é a atual.
 
@@ -57,15 +68,7 @@ async def skip_by_vote(player: LavalinkPlayer, track_id: str) -> None:
     ``skip_vote_on_start`` refaz a conta se a mesma música começar de novo."""
     if player.votes.track_id == track_id:
         player.votes = reopen(player.votes)
-    track = player.current
-    if track is None or track.unique_id != track_id or player.is_closing:
-        return
-
-    if player.loop == "current":
-        player.loop = False
-    track.info["extra"]["track_loops"] = 0
-
-    if player.locked:
+    if not leave_repeat(player, track_id) or player.locked:
         return
 
     player.votes = SongVotes()
@@ -419,36 +422,38 @@ class SkipMixin:
     async def voteskip(self, inter: disnake.ApplicationCommandInteraction):
         try:
             bot = inter.music_bot
-            guild = inter.music_guild
         except AttributeError:
             bot = inter.bot
-            guild = inter.guild
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
         track = player.current
         if track is None:
             raise NoSource()  # a música acabou entre a checagem e aqui
 
+        tr = player.tr  # o idioma do servidor já carregado: nada espera o banco antes da resposta
+
         listeners = call_listeners(player)
         if listeners is None:
-            raise GenericError(await guild_text(bot, guild, "legacy.skip.reconnecting"))
+            raise GenericError(tr("legacy.skip.reconnecting"))
 
         eligible = eligible_voters(listeners)
         result = cast(player.votes, track.unique_id, Action.SKIP, inter.author.id, eligible)
         player.votes = result.votes
 
         if result.over:
-            raise GenericError(await guild_text(bot, guild, "legacy.skip.vote_passed"))
+            raise GenericError(tr("legacy.skip.vote_passed"))
         if not result.allowed:
-            raise GenericError(await guild_text(bot, guild, "jukebox.radio.vote.not_eligible"))
+            raise GenericError(tr("jukebox.radio.vote.not_eligible"))
         if result.repeated and not result.passed:
-            raise GenericError(await guild_text(bot, guild, "legacy.skip.already_voted"))
+            raise GenericError(tr("legacy.skip.already_voted"))
+        if result.passed:
+            leave_repeat(player, track.unique_id)  # já decidido: se a música acabar durante a resposta, ela não volta
 
         try:
             count = {"votes": result.given, "needed": result.needed}
             txt = [
-                await guild_text(bot, guild, "legacy.skip.voted_log", **count),
-                await guild_text(bot, guild, "legacy.skip.voted", user=inter.author.mention, **count),
+                tr("legacy.skip.voted_log", **count),
+                tr("legacy.skip.voted", user=inter.author.mention, **count),
             ]
             await self.interaction_message(inter, txt, emoji="✋")
         finally:
@@ -462,8 +467,12 @@ class SkipMixin:
             return
 
         player = self.bot.music.players.get(member.guild.id)
-        if player is not None:
-            await recheck_votes(player)
+        if player is None:
+            return
+        if before.channel != after.channel or after.deaf or after.self_deaf:
+            # vale também com o bot fora da call, quando não há como recontar
+            player.votes = drop(player.votes, member.id)
+        await recheck_votes(player)
 
     @commands.Cog.listener("on_wavelink_track_start")
     async def skip_vote_on_start(self, player: LavalinkPlayer):

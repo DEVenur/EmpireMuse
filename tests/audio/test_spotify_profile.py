@@ -18,8 +18,9 @@ from empiremuse.i18n.service import get_i18n
 from empiremuse.music_cog import play_resolve
 from empiremuse.music_cog.play_resolve import PlayResolveMixin
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, MIB, HostRule, parse_cover_hosts
+from empiremuse.utils.music.audio_sources import spotify as spotify_module
 from empiremuse.utils.music.audio_sources import spotify_profile as module
-from empiremuse.utils.music.audio_sources.spotify import PUBLIC_USER_AGENT, SHORT_LINKS_AT_ONCE, SpotifyClient
+from empiremuse.utils.music.audio_sources.spotify import PUBLIC_USER_AGENT, SpotifyClient
 from empiremuse.utils.music.audio_sources.spotify_profile import (
     MAX_PLAYLISTS,
     Profile,
@@ -97,9 +98,17 @@ def reader(*answers):
 def test_the_page_lists_at_most_ten_playlists_with_links_built_by_the_bot():
     profile = parse_page(page([playlist(n) for n in range(12)]), "ana", HOSTS)
     assert (profile.status, profile.name, profile.avatar) == (Status.LISTED, "Ana", ART)
-    assert [p.id for p in profile.playlists] == [pid(n) for n in range(MAX_PLAYLISTS)]
+    assert [p.id for p in profile.playlists] == [pid(n) for n in range(10)]
     assert profile.playlists[0] == ProfilePlaylist(pid(0), "Lista 0", ART)
     assert profile.playlists[0].url == f"https://open.spotify.com/playlist/{pid(0)}"
+
+
+@pytest.mark.regression
+def test_the_ten_playlists_are_the_first_valid_and_distinct_ones():
+    items = (
+        [playlist(n, uri=None) for n in range(10)] + [playlist(0), playlist(0)] + [playlist(n) for n in range(1, 12)]
+    )
+    assert [p.id for p in parse_page(page(items), "ana", HOSTS).playlists] == [pid(n) for n in range(10)]
 
 
 def test_a_profile_without_playlists_is_empty():
@@ -264,10 +273,32 @@ async def test_at_most_twenty_requests_per_minute():
     profiles, site, clock = reader(CoverError("network"))
     for n in range(25):
         await profiles.read(f"pessoa{n}", n)
-    assert len(site.asked) == module.PER_MINUTE
+    assert len(site.asked) == 20
     clock.now += 60
     await profiles.read("outra", 99)
-    assert len(site.asked) == module.PER_MINUTE + 1
+    assert len(site.asked) == 21
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_minute_of_a_request_counts_from_when_it_ends():
+    clock, asked = Clock(), []
+
+    async def fetch(url):
+        asked.append(url)
+        if len(asked) == 1:
+            clock.now += 2  # a primeira demorou a sair
+        raise CoverError("network")
+
+    profiles = SpotifyProfileReader(HOSTS, fetch=fetch, clock=clock)
+    for n in range(20):
+        await profiles.read(f"pessoa{n}", n)
+    clock.now = 1060  # 60 s depois do começo da primeira, 58 s depois do fim dela
+    await profiles.read("outra", 99)
+    assert len(asked) == 20
+    clock.now = 1062
+    await profiles.read("outra", 99)
+    assert len(asked) == 21
 
 
 @pytest.mark.regression
@@ -285,28 +316,37 @@ async def test_one_person_has_four_requests_per_minute_and_the_others_keep_their
         "a",
     ):  # a repetida sai do cache e não conta; "e" e "f" passam do limite
         await profiles.read(user, 1)
-    assert len(site.asked) == module.PER_PERSON
+    assert len(site.asked) == 4
     await profiles.read("e", 2)  # a recusa a uma pessoa não vira a resposta das outras
-    assert len(site.asked) == module.PER_PERSON + 1
+    assert len(site.asked) == 5
     clock.now += 60
     await profiles.read("f", 1)
-    assert len(site.asked) == module.PER_PERSON + 2
+    assert len(site.asked) == 6
+
+
+async def until_asked(reads, asked):
+    """Espera o dublê receber o pedido; uma leitura que termina antes falha o teste com o que devolveu."""
+    waiting = asyncio.ensure_future(asked.wait())
+    done, _ = await asyncio.wait({waiting, *reads}, return_when=asyncio.FIRST_COMPLETED)
+    if waiting not in done:
+        waiting.cancel()
+        pytest.fail(f"a leitura terminou sem pedir a página: {[read.result() for read in done]}")
 
 
 @pytest.mark.regression
 @pytest.mark.asyncio
 async def test_one_person_reads_one_profile_at_a_time():
-    gate, asked = asyncio.Event(), []
+    gate, entered, asked = asyncio.Event(), asyncio.Event(), []
 
     async def slow(url):
         asked.append(url)
+        entered.set()
         await gate.wait()
         return page([])
 
     profiles = SpotifyProfileReader(HOSTS, fetch=slow, clock=Clock())
     first = asyncio.ensure_future(profiles.read("ana", 1))
-    while not asked:
-        await asyncio.sleep(0)
+    await until_asked([first], entered)
     assert (await profiles.read("bia", 1)).status is Status.UNAVAILABLE and len(asked) == 1
     gate.set()
     await first
@@ -316,25 +356,26 @@ async def test_one_person_reads_one_profile_at_a_time():
 
 @pytest.mark.asyncio
 async def test_one_request_at_a_time_and_who_waited_uses_the_same_answer(monkeypatch):
-    gate, running, peak, asked = asyncio.Event(), 0, 0, []
+    gate, entered, running, peak, asked = asyncio.Event(), asyncio.Event(), 0, 0, []
 
     async def slow(url):
         nonlocal running, peak
         asked.append(url)
         running += 1
         peak = max(peak, running)
+        entered.set()
         await gate.wait()
         running -= 1
         return page([playlist(1)])
 
     profiles = SpotifyProfileReader(HOSTS, fetch=slow, clock=Clock())
     reads = [asyncio.ensure_future(profiles.read(user, n)) for n, user in enumerate(("ana", "ana", "ana", "bia"))]
-    while not asked:
-        await asyncio.sleep(0)
+    await until_asked(reads, entered)
     monkeypatch.setattr(module, "QUEUE_WAIT_S", 0)
     assert (await profiles.read("carla", 9)).status is Status.UNAVAILABLE  # não esperou a vez
     gate.set()
-    await asyncio.gather(*reads)
+    *anas, _ = await asyncio.gather(*reads)  # a página falsa é só a do perfil "ana"
+    assert anas == [parse_page(page([playlist(1)]), "ana", HOSTS)] * 3
     assert peak == 1 and len(asked) == 2
 
 
@@ -360,10 +401,12 @@ async def resolve_profile(query):
 LISTED = Profile(Status.LISTED, "Ana", ART, (ProfilePlaylist(pid(1), "Uma"),))
 
 
+@pytest.mark.regression
 @pytest.mark.asyncio
-async def test_play_offers_the_listed_playlists(monkeypatch):
+@pytest.mark.parametrize("typed", ["{}", "<{}>", "({})"])
+async def test_play_offers_the_listed_playlists(monkeypatch, typed):
     read = stub_reader(monkeypatch, play_resolve, LISTED)
-    req = await resolve_profile("https://open.spotify.com/user/joao.silva?si=x")
+    req = await resolve_profile(typed.format("https://open.spotify.com/user/joao.silva?si=x"))
     read.assert_awaited_once_with("joao.silva", 7)
     assert req.info["entries"] == [{"title": "Uma", "url": f"https://open.spotify.com/playlist/{pid(1)}"}]
     assert req.matches and req.selected_title == "Ana"
@@ -459,22 +502,38 @@ async def test_a_short_link_opens_and_the_shown_link_is_built_from_the_id(monkey
 @pytest.mark.critical
 @pytest.mark.asyncio
 async def test_short_links_open_a_few_at_a_time_and_the_destination_is_remembered(monkeypatch, tmp_path):
-    spotify, open_now, most = client(monkeypatch, tmp_path), 0, 0
+    spotify, gate, three_in, open_now, most = client(monkeypatch, tmp_path), asyncio.Event(), asyncio.Event(), 0, 0
 
     async def location(url):
         nonlocal open_now, most
         open_now += 1
         most = max(most, open_now)
-        await asyncio.sleep(0)
+        if open_now == 3:
+            three_in.set()
+        await gate.wait()
         open_now -= 1
         return f"https://open.spotify.com/playlist/{pid(1)}"
 
     spotify.short_link_location = AsyncMock(side_effect=location)
     links = [f"https://spotify.link/{n}" for n in range(8)]
-    first = await asyncio.gather(*map(spotify.open_short_link, links))
-    assert most == SHORT_LINKS_AT_ONCE and spotify.short_link_location.await_count == 8
+    opening = asyncio.gather(*map(spotify.open_short_link, links))
+    await three_in.wait()  # as outras cinco já chegaram à vaga e esperam
+    assert open_now == 3 and spotify.short_link_location.await_count == 3
+    gate.set()
+    first = await opening
+    assert most == 3 and spotify.short_link_location.await_count == 8
     assert await asyncio.gather(*map(spotify.open_short_link, links)) == first
     assert spotify.short_link_location.await_count == 8
+
+
+@pytest.mark.asyncio
+async def test_a_short_link_that_waits_too_long_for_a_place_gets_the_usual_answer(monkeypatch, tmp_path):
+    spotify = client(monkeypatch, tmp_path, f"https://open.spotify.com/playlist/{pid(1)}")
+    monkeypatch.setattr(spotify_module, "SHORT_LINK_WAIT_S", 0)
+    spotify._short_links_gate = asyncio.Semaphore(0)  # as vagas estão ocupadas
+    with pytest.raises(GenericError, match="Falha ao obter resultado"):
+        await spotify.open_short_link("https://spotify.link/abc")
+    spotify.short_link_location.assert_not_awaited()
 
 
 @pytest.mark.regression
