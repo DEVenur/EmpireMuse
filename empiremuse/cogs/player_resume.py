@@ -185,6 +185,7 @@ class PlayerSession(commands.Cog):
             "position": player.position,
             "voice_channel": vc_id,
             "dj": player.dj,
+            "named_dj": player.named_dj,
             "player_creator": player.player_creator,
             "static": player.static,
             "paused": player.paused and not player.auto_pause,
@@ -730,6 +731,7 @@ class PlayerSession(commands.Cog):
                     player.start_timestamp = start_timestamp
 
                 player.dj = set(data["dj"])
+                player.named_dj = set(data.get("named_dj") or ())
                 player.loop = data["loop"]
 
                 player.volume = int(data["volume"])

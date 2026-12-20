@@ -252,6 +252,7 @@ _SESSION = Dict(
         "skin_static_chosen": optional(Bool()),
         "loop": _Defaulted(_Loop(), False),
         "dj": _Defaulted(_Dj(), []),
+        "named_dj": _Defaulted(_Dj(), []),  # sessão antiga: vazio, nunca copiado de ``dj``
         "custom_skin_data": _Defaulted(_SkinMap(), {}),
         "custom_skin_static_data": _Defaulted(_SkinMap(), {}),
         "text_channel_id": Optional(SNOWFLAKE, default=None),
@@ -290,8 +291,9 @@ def _prepare(data: Any) -> Any:
     if type(data) is not dict:
         return data
     prepared = dict(data)
-    if type(prepared.get("dj")) in (set, frozenset):
-        prepared["dj"] = sorted(prepared["dj"], key=lambda item: (type(item).__name__, item))
+    for name in ("dj", "named_dj"):
+        if type(prepared.get(name)) in (set, frozenset):
+            prepared[name] = sorted(prepared[name], key=lambda item: (type(item).__name__, item))
     if type(prepared.get("command_log_list")) is deque:
         prepared["command_log_list"] = list(prepared["command_log_list"])
     for name in LISTS:

@@ -1,0 +1,104 @@
+"""O que cada ação faz no player, já decidida e sob ``control_lock``. Só o serviço chama estas funções.
+
+``ui`` é opaco: só é repassado aos métodos do player que atualizam a mensagem do botão apertado; nunca decide nada.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from empiremuse.player.authority import EndAction
+from empiremuse.rules.skip_vote import SongVotes
+from empiremuse.utils.music.live_mark import is_live
+from empiremuse.utils.music.models.event_steps import store_network_resume_position
+
+
+async def end_song(player: Any, ui: Any = None) -> None:
+    """O efeito do ``/skip``: sem repetir a música nem as voltas dela."""
+    if player.loop == "current":
+        player.loop = False
+    track = player.current or player.last_track
+    if track is not None:
+        track.info["extra"]["track_loops"] = 0
+    await player.track_end(ignore_track_loop=True)
+    player.ignore_np_once = True
+    await player.process_next(inter=ui)
+
+
+async def go_back(player: Any, ui: Any = None) -> None:
+    """Volta para a música anterior; a atual vai para o começo da fila (a ao vivo nunca volta à fila)."""
+    try:
+        track = player.played.pop()
+    except IndexError:
+        track = player.queue.pop()
+    if not track and player.autoplay and player.queue_autoplay:
+        track = player.queue_autoplay.pop()
+    current = player.current
+    if current and not is_live(current):
+        if not current.autoplay:
+            player.queue.appendleft(current)
+        elif player.autoplay:
+            player.queue_autoplay.appendleft(current)
+    player.last_track = None
+    player.queue.appendleft(track)
+    if player.loop == "current":
+        player.loop = False
+    player.ignore_np_once = True
+    if not player.current:
+        await player.process_next(inter=ui)
+        return
+    player.is_previows_music = True
+    await player.track_end()
+    await player.process_next(inter=ui, force_np=True)
+
+
+async def restart(player: Any) -> None:
+    """Recomeça a música atual: pedido de uma pessoa, então as três contagens zeram."""
+    await player.seek(0)
+    current = player.current
+    player.votes = SongVotes(current.unique_id if current is not None else "")
+
+
+async def end_current(player: Any, action: EndAction, ui: Any = None) -> None:
+    """A única saída de uma pessoa (direta ou por votação) que termina a música ou o player."""
+    if action is EndAction.STOP:
+        await player.destroy(inter=ui)
+    elif action is EndAction.BACK:
+        await go_back(player, ui)
+    else:
+        await end_song(player, ui)
+
+
+def find_in_queue(player: Any, track_id: str) -> Optional[tuple[Any, int, bool]]:
+    """A música ``track_id`` na fila (ou nas sugestões do autoplay, se a fila está vazia): (música, posição, é do autoplay)."""
+    source, autoplay = (player.queue, False) if player.queue else (player.queue_autoplay, True)
+    for index, track in enumerate(source):
+        if track.unique_id == track_id:
+            return track, index, autoplay
+    return None
+
+
+async def jump(player: Any, found: tuple[Any, int, bool], play_only: bool, ui: Any = None) -> None:
+    """Pula para a música escolhida: as que vinham antes vão para o fim da fila (ou, com ``play_only``, ficam onde estão)."""
+    track, index, autoplay = found
+    queue = player.queue_autoplay if autoplay else player.queue
+    previous = player.last_track or player.current
+    if autoplay:
+        index += 1
+        queue.appendleft(previous)
+    else:
+        queue.append(previous)
+    player.last_track = None
+    if play_only:
+        del queue[index]
+        queue.appendleft(track)
+    elif index > 0:
+        queue.rotate(0 - index)
+    await end_song(player, ui)
+
+
+async def seek_to(player: Any, position_ms: int) -> None:
+    if not store_network_resume_position(player, position_ms):  # na pausa por rede não há faixa no nó
+        await player.seek(position_ms)
+    if player.paused:
+        await player.set_pause(False)

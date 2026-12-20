@@ -104,6 +104,8 @@ from empiremuse.utils.music.models import (
 from empiremuse.utils.music.remote_lavalink_serverlist import get_lavalink_servers
 from empiremuse.utils.others import CustomContext
 from empiremuse.utils.owner_panel import PanelView
+from empiremuse.player.call import clock as gateway_clock
+from empiremuse.player.service import PlayerControlService
 from empiremuse.web_app import WSClient, start
 
 logger = logging.getLogger(__name__)
@@ -226,6 +228,12 @@ def _is_missing_part_of(module_name: str, missing: object) -> bool:
     )
 
 
+def mark_gateway(bot: "BotCore", up: bool) -> None:
+    bot.gateway_up = up
+    if up:
+        bot.gateway_seen_at = gateway_clock()
+
+
 class BotPool:
     public_panel_url: str = ""  # preenchida por run_app somente depois de abrir os listeners
     killing_state = False
@@ -318,6 +326,7 @@ class BotPool:
         self.servers = ServerStore(self)
         self.jukebox_panel = JukeboxPanel(self)
         self.radio = RadioHub(self)
+        self.player_control = PlayerControlService(self)  # a única porta que decide as ações do player
         # servidor -> aviso de "sem o principal" já enviado; a validade de 24 h é o limitador único (um aviso por servidor no pool)
         self.join_notices = TTLCache(maxsize=5000, ttl=NOTICE_WINDOW_SECONDS)
         self.logs_task: Optional[asyncio.Task] = None
@@ -1506,7 +1515,16 @@ class BotPool:
 
             @bot.event
             async def on_ready():
+                mark_gateway(bot, True)
                 boot.step("Bot online", "ok", f"{bot.user} [{bot.user.id}]")
+
+            @bot.listen("on_resumed")
+            async def gateway_resumed():
+                mark_gateway(bot, True)
+
+            @bot.listen("on_disconnect")
+            async def gateway_lost():
+                mark_gateway(bot, False)
 
             async def initial_setup():
                 await bot.wait_until_ready()
@@ -1637,6 +1655,10 @@ class BotCore(commands.AutoShardedBot):
         self.identifier = kwargs.pop("identifier", "")
         self.appinfo: Optional[disnake.AppInfo] = None
         self.bot_ready = False
+        # ``bot_ready`` nunca volta a falso numa queda: ``gateway_up`` é falso no ``disconnect`` e verdadeiro só no ``ready`` ou
+        # ``resumed``. Com ele falso o cache de voz pode estar velho e nenhuma ação de player é aceita (PT-04).
+        self.gateway_up = False
+        self.gateway_seen_at = 0.0
         self.uptime = disnake.utils.utcnow()
         self.env_owner_ids = set()
         self.dm_cooldown = commands.CooldownMapping.from_cooldown(rate=2, per=30, type=commands.BucketType.member)
