@@ -61,16 +61,15 @@ def leave_repeat(player: LavalinkPlayer, track_id: str) -> bool:
     return True
 
 
-async def skip_by_vote(player: LavalinkPlayer, track_id: str, approved: Optional[SongVotes] = None) -> None:
+async def skip_by_vote(player: LavalinkPlayer, track_id: str, *, recount_first: bool = False) -> None:
     """A votação passou: o efeito do ``/skip``, só se a música votada ainda é a atual.
 
     Com o player ocupado (a música está terminando ou vai recomeçar depois de uma falha) só a repetição sai agora; os votos ficam, e
-    ``skip_vote_on_start`` refaz a conta se a mesma música começar de novo. ``approved`` é a votação que passou; se ela mudou desde então
-    (alguém saiu, a música recomeçou), vale a contagem de agora."""
-    changed = approved is not None and player.votes is not approved
+    ``skip_vote_on_start`` refaz a conta se a mesma música começar de novo. Com ``recount_first`` a conta é refeita com
+    quem está na call agora: entre o voto e aqui alguém pode ter saído ou a música pode ter recomeçado."""
     if player.votes.track_id == track_id:
         player.votes = reopen(player.votes)
-    if changed:
+    if recount_first:
         await recheck_votes(player)
         return
     if not leave_repeat(player, track_id) or player.locked:
@@ -463,7 +462,7 @@ class SkipMixin:
             await self.interaction_message(inter, txt, emoji="✋")
         finally:
             if result.passed:  # o voto já contou: uma resposta que falhou não segura a música
-                await skip_by_vote(player, track.unique_id, result.votes)
+                await skip_by_vote(player, track.unique_id, recount_first=True)
 
     @commands.Cog.listener("on_voice_state_update")
     async def skip_vote_recount(self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState):

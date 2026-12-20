@@ -296,10 +296,24 @@ async def test_a_vote_that_lost_its_quorum_during_the_answer_does_not_skip(monke
 
     monkeypatch.setattr(Music, "interaction_message", recovers)
     await call.vote(2)
-    assert call.player.nexts == 0 and len(call.player.votes.ballots) == 1
+    assert call.player.nexts == 0 and {b.user_id for b in call.player.votes.ballots} == {2}
     monkeypatch.setattr(Music, "interaction_message", call._say)
     await call.vote(3)
     assert call.player.nexts == 1 and call.player.current.unique_id == "b"
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_voter_who_left_during_the_answer_is_not_counted_before_the_call_event_arrives(monkeypatch):
+    call = Call(monkeypatch, people=4)
+    await call.vote(1)
+
+    async def leaves(*_, **__):  # a pessoa já saiu da call, mas o evento de voz ainda não foi tratado
+        call.channel.members.remove(call.people[1])
+
+    monkeypatch.setattr(Music, "interaction_message", leaves)
+    await call.vote(2)
+    assert call.player.nexts == 0 and {b.user_id for b in call.player.votes.ballots} == {2}
 
 
 @pytest.mark.regression
