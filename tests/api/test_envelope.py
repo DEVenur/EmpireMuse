@@ -100,6 +100,8 @@ class MetaHealthTest(ApiTestCase):
                 "player-playlists",
                 "linked-accounts",
                 "player-discover",
+                "player-similar",
+                "player-mixes",
             ],
         }
         assert SERVICE_KEY not in response.body.decode()
