@@ -21,7 +21,10 @@ from tests.api.support import CODE, VERIFIER, ApiTestCase, FakeClock, error_code
 
 pytestmark = pytest.mark.critical
 
-BOTH: set[str] = set()  # as rotas que aceitam as duas sessões: lista fixa, uma rota nova não entra sozinha
+BOTH = {
+    "/player",
+    "/player/stream",
+}  # as rotas que aceitam as duas sessões: lista fixa, uma rota nova não entra sozinha
 WITHOUT_SESSION = {"/meta", "/health", "/status"}  # só a chave de serviço (ou nada): não identificam ninguém
 OPTIONAL_SESSION = {"/sessions"}
 METHODS = ("get", "post", "put", "patch", "delete")

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Callable, Optional
 
 from empiremuse.api.idempotency import IdempotencyStore
 from empiremuse.api.keys import ServiceKeys
 from empiremuse.api.limits import ApiLimits
+from empiremuse.api.live import LiveLinks
 from empiremuse.api.settings import ExternalPanelSettings
 from empiremuse.panel.authz import GuildAuthorizer
 from empiremuse.panel.member_authz import MemberAuthorizer
@@ -47,6 +48,7 @@ class ApiContext:
     jukebox_service: JukeboxService  # preso à subchave ``jukebox`` (``api/signing.py``), nunca à ``cookie_secret``
     radio_setup_service: RadioSetupService  # preso à subchave ``radio_reset``
     member_authorizer: MemberAuthorizer  # T-660: a decisão de MEMBRO (cache e orçamento próprios; nunca a de gerente)
+    live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 
     def iso_at(self, store_instant: float) -> str:
         """Um instante do relógio do store (``SessionStore.now()``, epoch: a fonte única do C3) como data ISO 8601 em UTC

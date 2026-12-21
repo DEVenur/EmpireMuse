@@ -56,6 +56,7 @@ class ApiHandler(tornado.web.RequestHandler):
 
     auth = AUTH_KEY
     session_kinds = PANEL_ONLY  # quais sessões a rota aceita; a da Activity só na rota que a declara
+    own_limit: Optional[str] = None  # o balde por pessoa desta rota (``ApiLimits``), no lugar dos de leitura e da chave
     creates_sessions = False  # a rota gasta também o balde de criação de sessões
     revokes_before_ready = (
         False  # C5: o ``DELETE`` desta rota revoga o token mesmo antes do ``ready`` (só ``/session``)
@@ -86,6 +87,9 @@ class ApiHandler(tornado.web.RequestHandler):
             return
         if self.auth != AUTH_KEY:
             self._load_session(required=self.auth == AUTH_SESSION)
+        if self.own_limit is not None and self.session is not None:
+            self._spend(getattr(self.ctx.limits, self.own_limit), self.session.user.id)
+            return
         if self.session is not None:  # por usuário (não por sessão), antes do balde da chave
             limiter = self.ctx.limits.user_read if self.request.method in _READ_METHODS else self.ctx.limits.user_write
             self._spend(limiter, self.session.user.id)
