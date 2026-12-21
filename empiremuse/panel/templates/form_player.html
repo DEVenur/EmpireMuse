@@ -29,6 +29,11 @@
       <input type="checkbox" name="enable_restrict_mode" value="on"{% if valores.get("enable_restrict_mode") %} checked{% end %}>
       Modo restrito: só DJs e quem tem permissão podem usar os controles
     </label>
+    <input type="hidden" name="queue_approval" value="off">
+    <label>
+      <input type="checkbox" name="queue_approval" value="on"{% if valores.get("queue_approval") %} checked{% end %}>
+      DJ aprova as músicas: o pedido de quem não é DJ espera a resposta dele antes de entrar na fila
+    </label>
   </fieldset>
 
   <button type="submit">Salvar</button>

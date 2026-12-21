@@ -318,8 +318,22 @@ def empty_call(monkeypatch, *, refuses=None):
     monkeypatch.setattr(live_play, "local_node", lambda bot: "LOCAL")
     check = AsyncMock(side_effect=RadioRefused(refuses) if refuses else None)
     play = AsyncMock(return_value=("jukebox.radio.started", {"station": "Rádio Boa"}))
-    world.pool.radio.jukebox = NS(check_live=check, play_live=play, find_station=AsyncMock())
+    world.pool.radio.jukebox = NS(check_live=check, check_dj=AsyncMock(), play_live=play, find_station=AsyncMock())
     return world, play
+
+
+@pytest.mark.regression
+async def test_who_leaves_the_server_while_the_radio_is_checked_is_told_they_are_not_in_the_call(monkeypatch):
+    world, play = empty_call(monkeypatch)
+    world.pool.radio.jukebox.check_dj = AsyncMock(side_effect=lambda member, *_: member.id)
+
+    async def leaves(*_):
+        world.leave(1)
+        world.people.pop(1)
+
+    world.pool.radio.jukebox.check_live = leaves
+    assert kind(await world.service.radio_play(Actor(1, guild_id=1), UUID)) == "refused:not_in_voice"
+    assert world.created == [] and play.await_count == 0
 
 
 @pytest.mark.parametrize("actor", [Actor(1, guild_id=1), Actor(1)], ids=["guild", "voice_only"])

@@ -147,6 +147,7 @@ from empiremuse.music_cog.nodes import NodesMixin  # noqa: E402
 from empiremuse.music_cog.controller_dispatch import ControllerDispatchMixin  # noqa: E402
 from empiremuse.music_cog.panel_interactions import PanelInteractionsMixin  # noqa: E402
 from empiremuse.music_cog.player_controller import PlayerControllerMixin  # noqa: E402
+from empiremuse.music_cog.pending_requests import PendingRequestsMixin  # noqa: E402
 from empiremuse.music_cog.jukebox_messages import JukeboxMessagesMixin  # noqa: E402
 from empiremuse.music_cog.tracks import TracksMixin  # noqa: E402
 from empiremuse.music_cog.player_lifecycle import PlayerLifecycleMixin  # noqa: E402
@@ -160,6 +161,7 @@ class Music(
     PlayerControllerMixin,
     ControllerDispatchMixin,
     PanelInteractionsMixin,
+    PendingRequestsMixin,
     FavoritesMixin,
     NodesMixin,
     PlayerModesMixin,

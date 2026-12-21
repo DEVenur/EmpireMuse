@@ -28,7 +28,7 @@ def free_port() -> int:
 
 
 def new_pool():
-    pool = SimpleNamespace(bots=[], database=None)
+    pool = SimpleNamespace(bots=[], database=None, get_all_bots=lambda: [])
     pool.player_control = PlayerControlService(pool)
     return pool
 

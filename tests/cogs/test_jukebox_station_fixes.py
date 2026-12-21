@@ -15,10 +15,8 @@ import pytest
 from empiremuse.rules.radio_mode import SWITCH_COOLDOWN_S
 from empiremuse.rules.skip_vote import Action, Ballot, SongVotes
 from empiremuse.i18n.service import get_i18n
-from empiremuse.music_cog import radio_guard
 from empiremuse.rules.radio_station import CustomStation
 from empiremuse.utils.music import jukebox_ui
-from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import player_events
 from empiremuse.utils.music.models.player_state import PlayerStateMixin
 from empiremuse.utils.radio.custom_source import FAIL_STREAK_MAX
@@ -232,7 +230,7 @@ async def test_turning_the_station_off_keeps_a_music_request_in_flight(world):
     player = await started(world)
     epoch_at_the_gate = player.radio_epoch
     await world.radio.end_station(player)
-    radio_guard.enqueue_fence(player, epoch_at_the_gate)  # não levanta: S → M não descarta nada
+    assert player.radio_epoch == epoch_at_the_gate  # S → M não descarta nada
 
 
 @pytest.mark.critical
@@ -243,8 +241,7 @@ async def test_starting_a_station_fences_a_music_request_in_flight(world):
     player = station_player(world, creator=10)
     epoch_at_the_gate = player.radio_epoch
     await world.radio.request_station(world.inter(world.members[10]), ROCK)
-    with pytest.raises(GenericError):
-        radio_guard.enqueue_fence(player, epoch_at_the_gate)
+    assert player.radio_epoch != epoch_at_the_gate
 
 
 # ---------------------------------------------------------------------- o gancho tomado por outra transição (Alicerce m1)

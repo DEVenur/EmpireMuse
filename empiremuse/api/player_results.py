@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from empiremuse.api.errors import BOT_UNAVAILABLE, FORBIDDEN, ApiError
+from empiremuse.api.errors import BOT_UNAVAILABLE, FORBIDDEN, NOT_FOUND, ApiError
 from empiremuse.api.idempotency import Reply
 from empiremuse.player.results import Done, Refused, Result, Voted
 
@@ -38,6 +38,7 @@ STATUS: dict[str, int] = {
         409,
     ),
     FORBIDDEN: 403,
+    NOT_FOUND: 404,  # um pedido que não existe mais ou não é de quem pergunta
     **dict.fromkeys(("out_of_range", "url_refused", "no_results", "engine_unavailable"), 422),
     **dict.fromkeys(("stage_locked", "cooldown"), 429),
     **dict.fromkeys(("node_unavailable", BOT_UNAVAILABLE), 503),
@@ -91,8 +92,9 @@ def enqueue_reply(result: Result) -> Reply:
         raise refusal(result) if isinstance(result, Refused) else ApiError(500, BOT_UNAVAILABLE)
     fields = result.fields
     body: dict[str, Any] = {name: fields[name] for name in ("added", "skipped", "placed")}
-    body["pending"] = result.pending
-    if not result.pending:
+    # um pedido que espera o DJ não carrega nada: o que carrega é outra música do player
+    body["pending"] = result.pending and fields["placed"] != "request"
+    if not body["pending"]:
         body["queue_version"] = result.queue_version
-    body.update({name: fields[name] for name in ("position", "undo") if name in fields})
+    body.update({name: fields[name] for name in ("position", "undo", "request") if name in fields})
     return Reply(200, body)

@@ -23,8 +23,9 @@ from empiremuse.rules.radio_station import valid_custom_station_id, valid_genre_
 from empiremuse.rules.radio_stations import valid_uuid
 from empiremuse.utils.radio.user_favorites import valid_node
 
-BOOL, INT, INT_OR_NULL, TEXT, TEXT_OR_NULL, IDS, GENRES, JSON_DOC, LINES, NAMES = (
+BOOL, SWITCH, INT, INT_OR_NULL, TEXT, TEXT_OR_NULL, IDS, GENRES, JSON_DOC, LINES, NAMES = (
     "bool",
+    "switch",  # como ``bool``, mas o desligado também chega ao serviço: ele o distingue do campo que não veio
     "int",
     "int_or_null",
     "text",
@@ -131,6 +132,10 @@ def convert(kind: str, value: Any) -> list[str]:
         if not isinstance(value, bool):
             raise _Invalid
         return ["on"] if value else []
+    if kind == SWITCH:
+        if not isinstance(value, bool):
+            raise _Invalid
+        return ["on" if value else "off"]
     if value is None and kind in (INT_OR_NULL, TEXT_OR_NULL):
         return [""]
     converters = {
@@ -212,6 +217,7 @@ GUILD_FORM_SPECS: Mapping[str, Spec] = {
         "autoplay": required(BOOL),
         "check_other_bots_in_vc": required(BOOL),
         "enable_restrict_mode": required(BOOL),
+        "queue_approval": optional(SWITCH),  # sem ele o valor gravado fica: um painel de antes não o conhece
     },
     "dj": {"djroles": required(IDS)},
     "prefixo": {"prefix": required(TEXT)},
