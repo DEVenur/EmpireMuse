@@ -68,6 +68,28 @@ def live_track(n=0):
     return track
 
 
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_song_that_starts_while_the_last_one_stops_does_not_play_until_the_live_opens(world):
+    player = world.player(current="música")
+    stop, opened_over = player.stop, []
+
+    async def another_starts():
+        player.stop = stop
+        await stop()
+        player.current = "outra"
+
+    async def get_tracks(url, **kwargs):
+        opened_over.append(player.current)
+        return await type(world.node).get_tracks(world.node, url, **kwargs)
+
+    player.stop, world.node.get_tracks = another_starts, get_tracks
+    await world.radio.request_live(world.inter(world.members[10]), UUID)
+
+    assert player.radio_mode is not None and opened_over == [None]
+
+
 # ---------------------------------------------------------------------- MA1 / Minor 2: a marca sobrevive a ``radio_mode = None``
 
 
