@@ -229,9 +229,9 @@ class PlaylistPlayHandler(PlaylistsHandler):
         self.require_idempotency_key()
         self._spend(self.ctx.limits.player_queue, self.session.user.id)
 
-        await self.run_enqueue(body, lambda on_write: self._play(playlist_id, placement, on_write))
+        await self.run_enqueue(body, lambda touched: self._play(playlist_id, placement, touched))
 
-    async def _play(self, playlist_id: str, placement: Placement, on_write: Callable[[bool], None]) -> Result:
+    async def _play(self, playlist_id: str, placement: Placement, touched: list[bool]) -> Result:
         saved = (await self.ask(self.playlists.get(self.user_id, playlist_id))).items
         if not saved:
             return Refused("no_results")
@@ -247,7 +247,7 @@ class PlaylistPlayHandler(PlaylistsHandler):
         safe = [track for track in tracks if track.uri not in unsafe]
         if not safe:
             return Refused("url_refused")
-        result = await self.put_in_queue(self.actor(), safe, placement, on_write)
+        result = await self.put_in_queue(self.actor(), safe, placement, touched)
         if isinstance(result, Done):
             skipped = result.fields["skipped"] + len(saved) - len(safe)
             return replace(result, fields={**result.fields, "skipped": skipped})

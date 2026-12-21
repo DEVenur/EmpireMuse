@@ -101,28 +101,28 @@ class PlayerWriteHandler(DataHandler):
         if IDEMPOTENCY_HEADER not in self.request.headers:
             raise validation_failed("idempotency_key")
 
-    async def run_enqueue(self, body: Any, add: Callable[[Callable[[bool], None]], Awaitable[Result]]) -> None:
-        """Um pedido que põe música na fila. ``add`` recebe o ``on_write`` do ``put_in_queue``: o que parou depois dele não é feito de novo
-        pela mesma chave."""
+    async def run_enqueue(self, body: Any, add: Callable[[list[bool]], Awaitable[Result]]) -> None:
+        """Um pedido que põe música na fila. ``add`` recebe o ``touched`` do ``put_in_queue``: o que parou com a fila mudada não é feito
+        de novo pela mesma chave."""
         touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
 
         async def work() -> Reply:
-            return enqueue_reply(await add(touched.append))
+            return enqueue_reply(await add(touched))
 
         await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
 
     async def put_in_queue(
-        self, actor: Actor, tracks: list[Any], placement: Placement, on_write: Callable[[bool], None]
+        self, actor: Actor, tracks: list[Any], placement: Placement, touched: list[bool]
     ) -> Result:
-        """Pela porta única (``enqueue``), que decide tudo. ``on_write``: como no ``enqueue`` do serviço."""
+        """Pela porta única (``enqueue``), que decide tudo. ``touched`` recebe o que o ``on_write`` do serviço diz."""
         entered: list[Done] = []
 
         async def on_queue(_player: Any, result: Done) -> None:
             entered.append(result)
 
         try:
-            return await self.ctx.pool.player_control.enqueue(
-                actor, tracks, **asdict(placement), announce=on_queue, on_write=on_write
+            result: Result = await self.ctx.pool.player_control.enqueue(
+                actor, tracks, **asdict(placement), announce=on_queue, on_write=touched.append
             )
         except Exception as error:
             if not entered:
@@ -130,6 +130,10 @@ class PlayerWriteHandler(DataHandler):
             # a música já está na fila, com o bot na call: um erro aqui convidaria a pedir de novo
             logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
+        if isinstance(result, Refused) and result.fields.get("reason") == "join_failed" and touched[-1:] == [True]:
+            # o bot caiu, mas uma música do pedido já tocou ou outra pessoa a tirou: a recusa também convidaria a pedir de novo
+            return replace(entered[0], track_id=None, queue_version=None, pending=True)
+        return result
 
 
 class PlayerActionsHandler(PlayerWriteHandler):
@@ -168,12 +172,12 @@ class PlayerQueueHandler(PlayerWriteHandler):
         order = parse_enqueue(body)
         self.require_idempotency_key()
 
-        async def add(on_write: Callable[[bool], None]) -> Result:
+        async def add(touched: list[bool]) -> Result:
             actor = self.actor()
             tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
             if tracks is None:
                 raise not_found()
-            return await self.put_in_queue(actor, tracks, order.placement, on_write)
+            return await self.put_in_queue(actor, tracks, order.placement, touched)
 
         await self.run_enqueue(body, add)
 
