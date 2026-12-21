@@ -1,5 +1,6 @@
 """Uma estação de artistas: o Last.fm quando a lista dele é de agora, senão o Deezer. Sem rede: os dois ``fetch`` são dublês."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +9,7 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.utils.radio.artist_hits import ArtistHits
 from empiremuse.utils.radio.deezer_feed import DeezerFeed, DeezerUnavailable
 from empiremuse.utils.radio.lastfm_feed import LastFmFeed, LastFmUnavailable
-from empiremuse.utils.radio.track_feed import FRESH_S
+from empiremuse.utils.radio.track_feed import FRESH_S, FeedUnavailable, TrackFeed
 from tests.persistence.test_radio_store import FakeDb
 
 pytestmark = pytest.mark.critical
@@ -162,6 +163,45 @@ async def test_unknown_is_only_what_deezer_answered_it_does_not_have(world, last
     world.now += FRESH_S + 1
     world.deezer = dict.fromkeys(world.deezer, QUOTA)
     assert (await world.artists.artists_tracks(["Xyzzy", "joao gomes"])).unknown == ()  # a resposta de ontem não vale
+
+
+@pytest.mark.asyncio
+async def test_an_old_name_with_a_list_of_now_is_not_complete(world):
+    """A lista do artista é de agora (pedida pelo outro nome da dupla), mas o nome digitado veio da última resposta boa: tenta de novo em 10 min."""
+    world.deezer |= {
+        "search/Jorge e Mateus": people((1, "Jorge & Mateus", 6_617_738)),
+        "search/Jorge & Mateus": people((1, "Jorge & Mateus", 6_617_738)),
+        "artist/1/top": top(("Jorge & Mateus", "Hit")),
+    }
+    await world.artists.artists_tracks(["Jorge e Mateus"])
+    world.now += FRESH_S + 1
+    await world.artists.artists_tracks(["Jorge & Mateus"])
+    world.deezer["search/Jorge e Mateus"] = QUOTA
+
+    result = await world.artists.artists_tracks(["Jorge e Mateus"])
+
+    assert result.tracks == [Track("Jorge & Mateus", "Hit")] and result.complete is False
+
+
+@pytest.mark.asyncio
+async def test_a_failure_reaches_who_was_already_waiting_and_the_next_request_tries_again():
+    feed = TrackFeed(SimpleNamespace(database=FakeDb()))
+    gate, calls = asyncio.Event(), []
+
+    async def load():
+        calls.append(1)
+        await gate.wait()
+        raise FeedUnavailable
+
+    waiting = [asyncio.ensure_future(feed._rows("k", load)) for _ in range(2)]
+    await asyncio.sleep(0)
+    gate.set()
+    results = await asyncio.gather(*waiting, return_exceptions=True)
+
+    assert len(calls) == 1 and all(isinstance(r, FeedUnavailable) for r in results)
+    with pytest.raises(FeedUnavailable):
+        await feed._rows("k", load)
+    assert len(calls) == 2
 
 
 @pytest.mark.asyncio

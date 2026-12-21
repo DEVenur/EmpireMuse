@@ -53,11 +53,15 @@ BY_GENRE = {
 }
 _ALTERNATE = re.compile(
     _WORDS.format(
-        r"live|acoustic|ac[uú]stico|unplugged|demo|session|sessions|revisited|re-?recorded|alternate|version|vers[aã]o|mix|edit|extended|slowed"
+        r"live|ao vivo|en vivo|acoustic|ac[uú]stico|unplugged|demo|session|sessions|revisited|re-?recorded|alternate|version|vers[aã]o|mix|edit|extended|slowed"
     ),
     re.IGNORECASE,
 )
-_GROUPED = re.compile(r"\s*[(\[][^()\[\]]*[)\]]")
+# "(Part 2)" é outra música, não outra gravação: fica no título e na chave
+# ("part. Fulano" é a participação, no pt-BR)
+_PART_NUMBER = r"(?:\.?\s*\d+|\s+(?:[ivx]+|one|two|three|four|five))\s*[)\]]"
+_PART = r"(?:part|pt)" + _PART_NUMBER
+_GROUPED = re.compile(rf"\s*[(\[](?!\s*{_PART})[^()\[\]]*[)\]]", re.IGNORECASE)
 # " - Ao Vivo em Lisboa" é a gravação; " - PR Dança Funk" é outra música
 _SUFFIX = re.compile(
     r"\s+[-–]\s+(?=.*\b(?:ao vivo|en vivo|live|ac[uú]stico|acoustic|remaster\w*|vers\w+|edit|mix|original|single|mono|from)\b).*$",
@@ -70,7 +74,9 @@ _EDITION = (
     r"|recording|\d{4}|7\"|12\")\s*)+"
 )
 _NOISE = re.compile(
-    r"\s*[(\[](?:[^()\[\]]*\bremaster(?:ed|izado)?\b[^()\[\]]*|(?:feat|ft|featuring|with|part)\b\.?[^()\[\]]*|from [^()\[\]]*|"
+    r"\s*[(\[](?:[^()\[\]]*\bremaster(?:ed|izado)?\b[^()\[\]]*|(?:feat|ft|featuring|with)\b\.?[^()\[\]]*|part\b(?!"
+    + _PART_NUMBER
+    + r")\.?[^()\[\]]*|from [^()\[\]]*|"
     + _EDITION
     + r")[)\]]|\s[-–]\s(?:[^-–]*\bremaster(?:ed|izado)?\b.*|"
     + _EDITION

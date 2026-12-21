@@ -325,6 +325,15 @@ class TestTheRadioNeverStops:
         assert "Procurando faixas" in text(searching) and "Procurando faixas" not in text(broken)
         assert "troque a estação ou edite-a" in text(broken)
 
+    def test_the_credit_links_each_source(self):
+        from empiremuse.utils.radio.panel import CustomView, custom_payload
+        from tests.cogs.test_radio_paineis_separados import tr_pt
+
+        payload = custom_payload(tr_pt(), view=CustomView(station="Duplas", credit=True))
+        text = " ".join(field.value for field in payload["embeds"][0].fields)
+
+        assert "[Last.fm](https://www.last.fm)" in text and "[Deezer](https://www.deezer.com)" in text
+
 
 class TestEditingWakesABrokenStation:
     @pytest.mark.asyncio
@@ -365,6 +374,7 @@ class TestTheHitsAreRenewedOnAir:
         ports.station = SimpleNamespace(kind=kind, source={"genre": "rock"}, unknown=())
         ports.session = SimpleNamespace(pool=[Track("Velha", "1")], weights={}, history=[Track("Velha", "1")])
         ports.renew_at, ports._renew_task = 1000.0 + 86_400, None
+        ports._panel_closed = False
         ports.pool = SimpleNamespace(radio=SimpleNamespace(deezer=SimpleNamespace(genre_tracks=genre_tracks)))
         return ports, clock
 
@@ -509,6 +519,52 @@ class TestTheHitsAreRenewedOnAir:
         clock[0] += 600
         await self.step(ports)
         saved.assert_awaited_once_with(5, "x", ("Xyzzy", "Novo"))
+
+    @pytest.mark.asyncio
+    async def test_the_warning_follows_the_last_complete_reading_not_the_station_read_at_start(self):
+        reads = [
+            FeedResult([Track("A", "1")], ()),
+            FeedResult([Track("A", "1")], (), False),
+            FeedResult([Track("A", "1")], ("X",)),
+        ]
+        ports, clock = self.make_ports(None, kind="artists")
+        ports.pool.radio.artists = SimpleNamespace(artists_tracks=AsyncMock(side_effect=reads))
+        ports.radio = SimpleNamespace(guild_id=5, source={"station": "x"})
+        vars(ports.station).update(unknown=("X",), source={"artists": ["A"]}, guild_id=5, id="x")
+        saved = AsyncMock()
+        ports.pool.radio.stations = SimpleNamespace(get=AsyncMock(return_value=ports.station), set_unknown=saved)
+        ports.pool.radio.resolved = None
+
+        await ports.prepare()
+        clock[0] += 86_400
+        await self.step(ports)
+        assert ports.unknown == ()  # a leitura incompleta não traz de volta o ⚠️ que a completa tirou
+
+        clock[0] += 600
+        await self.step(ports)
+        assert [c.args for c in saved.await_args_list] == [(5, "x", ()), (5, "x", ("X",))]
+
+    @pytest.mark.asyncio
+    async def test_a_radio_stopped_during_the_step_does_not_start_a_reading(self):
+        ports, clock = self.make_ports(AsyncMock())
+        clock[0] += 86_400
+        ports._panel_closed = True
+
+        ports._renew_when_due()
+
+        assert ports._renew_task is None
+
+    @pytest.mark.asyncio
+    async def test_a_reading_still_going_is_not_replaced_by_another(self):
+        ports, clock = self.make_ports(AsyncMock())
+        pending = asyncio.get_running_loop().create_future()
+        ports._renew_task = pending
+        clock[0] += 86_400
+
+        ports._renew_when_due()
+
+        assert ports._renew_task is pending
+        pending.cancel()
 
 
 class TestABrokenSourceWaitsTenMinutes:

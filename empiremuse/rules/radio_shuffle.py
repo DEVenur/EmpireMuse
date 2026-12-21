@@ -81,7 +81,10 @@ def next_pick(
 def _weighted(tracks: Sequence[Track], rng: random.Random, weights: Mapping[tuple[str, str], float] | None) -> Track:
     if not weights:
         return rng.choice(tracks)
-    return rng.choices(tracks, [weights.get(track_key(track), 1.0) for track in tracks])[0]
+    chances = [max(0.0, weights.get(track_key(track), 1.0)) for track in tracks]
+    if sum(chances) <= 0:  # só sobraram faixas sem peso: chance igual entre elas
+        return rng.choice(tracks)
+    return rng.choices(tracks, chances)[0]
 
 
 def remember(history: Sequence[Track], track: Track) -> list[Track]:
