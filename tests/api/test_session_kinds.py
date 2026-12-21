@@ -31,12 +31,22 @@ BOTH = {
     "/player/search",
     "/player/resolve",
     "/player/covers/t/123456789012345678",
+    "/discover/top",
+    "/discover/chart",
+    "/discover/for-you",
+    "/playlists",
+    "/playlists/import",
+    "/playlists/favorites",
+    "/playlists/favorites/check",
+    f"/playlists/{'a' * 16}",
+    f"/playlists/{'a' * 16}/copy",
+    f"/playlists/{'a' * 16}/play",
 }  # as rotas que aceitam as duas sessões: lista fixa, uma rota nova não entra sozinha
 WITHOUT_SESSION = {"/meta", "/health", "/status"}  # só a chave de serviço (ou nada): não identificam ninguém
 OPTIONAL_SESSION = {"/sessions"}
 METHODS = ("get", "post", "put", "patch", "delete")
-# servidor, categoria, rádio, estação, tarefa e tipo de capa
-SAMPLES = ("123456789012345678", "general", "1:2", "a" * 24, "a" * 32, "t")
+# servidor, categoria, rádio, playlist, estação, tarefa e tipo de capa
+SAMPLES = ("123456789012345678", "general", "1:2", "a" * 16, "a" * 24, "a" * 32, "t")
 PLACE = ActivityPlace(1, "i-1")
 
 

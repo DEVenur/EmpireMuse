@@ -59,6 +59,7 @@ class ResolveTrackState:
     """Variáveis que passam de uma etapa para outra (antes, locais de `resolve_track`)."""
 
     __slots__ = (
+        "cache_key",
         "cached",
         "check_duration",
         "exceptions",
@@ -69,6 +70,7 @@ class ResolveTrackState:
     )
 
     def __init__(self, *, check_duration):
+        self.cache_key = None
         self.cached = None
         self.check_duration = check_duration
         self.exceptions = []

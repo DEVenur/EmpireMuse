@@ -55,6 +55,7 @@ ERASE_TOMBSTONE_S = tombstone_seconds(300)  # com o ``DBCACHE_TTL`` padrão
 class StoreAction(StrEnum):
     DELETE = "delete"
     DELETE_MATCHING = "delete_matching"
+    DELETE_OWNED = "delete_owned"  # um documento por item do membro, com o id dele em ``owner``
     ANONYMIZE = "anonymize"
 
 
@@ -74,6 +75,7 @@ STORES: tuple[StoreRef, ...] = (
     StoreRef("scrobbles", SCROBBLES_DB, "users", StoreAction.DELETE, local=True),
     StoreRef("radio_user", GLOBAL_DB, "radio_user", StoreAction.DELETE),  # a coleção pode não existir (J3)
     StoreRef("radio_custom_favorites", GLOBAL_DB, "radio_custom_favorites", StoreAction.DELETE_MATCHING),
+    StoreRef("user_playlists", GLOBAL_DB, "user_playlists", StoreAction.DELETE_OWNED),
     StoreRef("radios", GLOBAL_DB, "radios", StoreAction.ANONYMIZE),
     StoreRef("radio_stations", GLOBAL_DB, "radio_stations", StoreAction.ANONYMIZE),
 )
@@ -109,6 +111,12 @@ def custom_favorite_key_matches(key: str, user_id: int) -> bool:
         return False
     guild, sep, member = key.rpartition(":")
     return bool(sep and guild) and member == str(user_id)
+
+
+def written_before(doc: Mapping[str, Any], erased_ms: int) -> bool:
+    """Um documento criado até o fim do apagamento voltou por uma gravação atrasada; sem uma data legível conta como um deles."""
+    created = doc.get("created_at")
+    return not isinstance(created, int) or created <= erased_ms
 
 
 def is_snowflake(text: str) -> bool:

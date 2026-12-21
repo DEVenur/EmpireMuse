@@ -4,7 +4,7 @@ import asyncio
 import json
 import socket
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from tornado.httpclient import AsyncHTTPClient
@@ -15,6 +15,7 @@ from empiremuse.api.idempotency import Reply
 from empiremuse.api.runtime import start_external_api
 from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.service import PlayerControlService
+from empiremuse.utils.track_counts import TrackCounts
 from tests.api.helpers import NOW, SERVICE_KEY, external_config
 from tests.panel.helpers import load_settings, local_config
 
@@ -60,6 +61,50 @@ def test_uma_acao_do_player_acorda_as_conexoes_ao_vivo(pool):
         pool.player_control._changed()
 
         assert link.wake.is_set()
+    finally:
+        status.server.stop()
+
+
+@pytest.mark.parametrize(
+    ("config", "limits"),
+    [
+        ({}, None),
+        ({"USER_PLAYLISTS": False, "MAX_USER_PLAYLISTS": 5}, None),
+        ({"USER_PLAYLISTS": True, "MAX_USER_PLAYLISTS": 5, "MAX_PLAYLIST_ITEMS": 10}, (5, 10)),
+    ],
+)
+def test_as_playlists_de_cada_pessoa_so_ligam_pela_configuracao(pool, config, limits):
+    status, _ = start(pool, **config)
+    try:
+        playlists = status.server.request_callback.settings["default_handler_args"]["ctx"].playlists
+        assert (playlists and tuple(playlists.limits)) == limits
+    finally:
+        status.server.stop()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
+    pool.track_counts = TrackCounts(pool, enabled=enabled)
+    status, _ = start(pool)
+    try:
+        ctx = status.server.request_callback.settings["default_handler_args"]["ctx"]
+        assert (ctx.discover is not None) is enabled
+        assert pool.discover is ctx.discover  # por onde o desvínculo do Last.fm limpa "para você"
+    finally:
+        status.server.stop()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_o_que_a_pessoa_achou_sai_da_memoria_no_prazo_sem_novo_pedido(pool):
+    status, _ = start(pool)
+    try:
+        refs = status.server.request_callback.settings["default_handler_args"]["ctx"].player_refs
+        waits = []
+        with patch.object(asyncio.get_running_loop(), "call_later", lambda wait, call: waits.append(wait)):
+            refs.keep(1001, [SimpleNamespace()])
+
+        assert [round(wait) for wait in waits] == [15 * 60]
     finally:
         status.server.stop()
 

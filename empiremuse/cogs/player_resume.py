@@ -426,6 +426,8 @@ class PlayerSession(commands.Cog):
                     "paused": pause,
                 }
             )
+            # o nó recebe a faixa desta posição, pausada ou não; ``paused`` em memória segue o nó, e a pausa não conta como ouvida
+            player.sent_from, player.paused = position, bool(pause)
             await player.node.update_player(player.guild.id, data=data)
             if player.current is not None:
                 player.song_resumed(player.current)

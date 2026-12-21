@@ -2,7 +2,7 @@
 
 import pytest
 
-from empiremuse.rules.player_links import PlayerLink, read_player_link, short_player_link
+from empiremuse.rules.player_links import PlayerLink, read_player_link, read_track_link, short_player_link
 
 pytestmark = pytest.mark.critical
 
@@ -120,3 +120,29 @@ def test_everything_else_is_refused(raw):
 )
 def test_the_short_links_that_may_be_opened(raw, url):
     assert short_player_link(raw) == url
+
+
+@pytest.mark.parametrize(
+    ("raw", "url"),
+    [
+        (f"{WATCH}&list={LIST}", WATCH),
+        (PLAYLIST, None),
+        ("https://soundcloud.com/playlist/album?in=x/sets/y", "https://soundcloud.com/playlist/album"),
+        ("https://soundcloud.com/artista/sets/disco", None),
+        ("https://open.spotify.com/track/abc123", "https://open.spotify.com/track/abc123"),
+        ("https://open.spotify.com/playlist/abc123", None),
+        ("https://www.deezer.com/album/123", None),
+        ("https://music.apple.com/br/album/nome/12?i=34", "https://music.apple.com/br/album/12?i=34"),
+        ("https://music.apple.com/br/song/nome/12", "https://music.apple.com/br/song/12"),
+        ("https://music.apple.com/br/album/nome/12", None),
+        ("https://banda.bandcamp.com/track/playlist-1", "https://banda.bandcamp.com/track/playlist-1"),
+        ("https://banda.bandcamp.com/album/disco", None),
+        ("https://10.0.0.1/track/1", None),
+        ("http://open.spotify.com/track/abc123", None),
+    ],
+)
+def test_a_saved_song_is_the_link_of_one_track(raw, url):
+    link = read_track_link(raw)
+
+    assert (link.url if link else None) == url
+    assert link is None or link.playlist_url == ""

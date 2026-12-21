@@ -420,6 +420,8 @@ class LastFmCog(commands.Cog):
             await self._abort_erased(inter, view, msg)
             return False
         # logo depois do lock, sem nenhuma espera no meio: um apagamento não entra entre a gravação e o cache
+        if view.clear_session or view.account_linked:
+            self._forget_suggestions(user_id)
         if view.clear_session:
             self.bot.pool.lastfm_sessions.pop(user_id, None)
         else:
@@ -441,7 +443,13 @@ class LastFmCog(commands.Cog):
                 lastfm["username"] = ""
             return None
 
-        await change_user_doc(self.bot, user_id, forget, read_at=read_at)
+        if (await change_user_doc(self.bot, user_id, forget, read_at=read_at)).saved:
+            self._forget_suggestions(user_id)
+
+    def _forget_suggestions(self, user_id: int) -> None:
+        """A conta vinculada mudou ou saiu: o "para você" lido dela sai da memória."""
+        if (discover := getattr(self.bot.pool, "discover", None)) is not None:
+            discover.forget_user(user_id)
 
     async def _abort_erased(self, inter, view: LastFMView, msg) -> None:
         """O apagamento dos dados do membro aconteceu enquanto ele vinculava ou desvinculava: nada é gravado."""

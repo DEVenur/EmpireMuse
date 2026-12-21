@@ -25,10 +25,14 @@ from empiremuse.panel.services.tokens import SignedTokens
 from empiremuse.panel.sessions import ActivityPlace, ActivitySessionStore, PanelUser
 from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
+from empiremuse.player.discover import Discover
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import parse_cover_hosts
+from empiremuse.rules.user_playlists import Limits
 from empiremuse.utils.music.player_covers import PlayerCovers
+from empiremuse.utils.track_counts import TrackCounts
+from empiremuse.utils.user_playlists import UserPlaylists
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
 
 CLIENT_ID = "123456789012345678"
@@ -124,7 +128,7 @@ class ApiTestCase(AsyncHTTPTestCase):
     async def cover_images(self, fmt, data):
         raise AssertionError("nenhum teste abre o processo das capas pela API")
 
-    async def guard_url(self, url):
+    async def guard_url(self, url, **_):
         """No lugar do filtro que resolve o DNS."""
 
     def get_app(self):
@@ -137,6 +141,8 @@ class ApiTestCase(AsyncHTTPTestCase):
         self.store = state.session_store
         self.oauth = FakeOAuth(self.settings)
         refs = RefStore(self.clock)
+        search = PlayerSearch(self.pool, refs, location=self.short_link, guard=self.guard_url)
+        self.counts = TrackCounts(self.pool, enabled=True, clock=self.clock, wall_clock=self.wall)
         self.ctx = ApiContext(
             settings=self.settings,
             keys=ServiceKeys(self.settings.service_key, self.settings.previous_key, self.settings.previous_expires_at),
@@ -166,7 +172,7 @@ class ApiTestCase(AsyncHTTPTestCase):
             ),
             member_authorizer=MemberAuthorizer(self.pool, clock=self.clock),
             player_refs=refs,
-            player_search=PlayerSearch(self.pool, refs, location=self.short_link, guard=self.guard_url),
+            player_search=search,
             player_covers=PlayerCovers(
                 parse_cover_hosts("i.ytimg.com"),
                 fetch=lambda url: self.cover_body(url),
@@ -175,13 +181,19 @@ class ApiTestCase(AsyncHTTPTestCase):
                 ready=lambda: True,
                 wait_s=self.cover_wait_s,
             ),
+            playlists=self.make_playlists(),
+            discover=Discover(self.pool, self.counts, refs, search.unsafe_links, clock=self.clock),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)
 
+    def make_playlists(self):
+        """As playlists de cada pessoa, ligadas aqui; no padrão da configuração são ``None`` e as rotas não existem."""
+        return UserPlaylists(self.pool, Limits(), wall_clock=self.wall)
+
     def make_pool(self):
         bot = SimpleNamespace(application_id=CLIENT_ID, is_ready=lambda: False, get_guild=lambda guild_id: None)
-        return SimpleNamespace(bots=[bot], database=None)
+        return SimpleNamespace(bots=[bot], database=None, last_fm=None)
 
     def advance(self, seconds: float) -> None:
         """Avança o relógio monótono do store e o de parede (as datas da resposta seguem os dois)."""
@@ -204,7 +216,8 @@ class ApiTestCase(AsyncHTTPTestCase):
         if payload is None and method in ("POST", "PUT", "PATCH"):
             payload = ""
         hdrs.update(headers or {})
-        return self.fetch(API_PREFIX + path, method=method, headers=hdrs, body=payload, raise_error=False)
+        extra = {"allow_nonstandard_methods": True} if method == "DELETE" else {}  # o cliente recusa o corpo no DELETE
+        return self.fetch(API_PREFIX + path, method=method, headers=hdrs, body=payload, raise_error=False, **extra)
 
     def login(self, code=CODE, *, key=SERVICE_KEY, **extra):
         response = self.api("POST", "/sessions", key=key, body={"code": code, "code_verifier": VERIFIER, **extra})

@@ -166,6 +166,7 @@ class PlayerPlaybackMixin:
         self.current = track
 
         self.current_encoded = kwargs.pop("temp_id", None) or track.id
+        self.sent_from = int(start)
 
         if self.node.version == 3:
             payload = {

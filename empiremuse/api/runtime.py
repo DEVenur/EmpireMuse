@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -31,10 +32,14 @@ from empiremuse.panel.services.radio_stations import StationsPage
 from empiremuse.panel.sessions import ActivitySessionStore
 from empiremuse.panel.settings import PanelConfigError, load_session_limits
 from empiremuse.panel.state import SessionSecret, ensure_panel_state
+from empiremuse.player.discover import Discover
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, parse_cover_hosts
+from empiremuse.rules.user_playlists import limits_of
 from empiremuse.utils.music.player_covers import PlayerCovers
+from empiremuse.utils.track_counts import TrackCounts
+from empiremuse.utils.user_playlists import UserPlaylists
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -86,7 +91,9 @@ def start_external_api(
         session_clock=wall_clock,  # C3: o store (e as datas da API) no relógio de parede
         session_secret=SessionSecret(SIGNING_SECRET_KEY, settings.signing_secret),
     )
-    refs = RefStore(clock)
+    refs = RefStore(clock, lambda wait, call: asyncio.get_running_loop().call_later(wait, call))
+    search = PlayerSearch(pool, refs)
+    counts: Optional[TrackCounts] = getattr(pool, "track_counts", None)
     ctx = ApiContext(
         settings=settings,
         keys=ServiceKeys(settings.service_key, settings.previous_key, settings.previous_expires_at),
@@ -115,8 +122,12 @@ def start_external_api(
         radio_setup_service=RadioSetupService(derive_key(settings.signing_secret, PURPOSE_RADIO_RESET), clock),
         member_authorizer=MemberAuthorizer(pool, clock=clock),
         player_refs=refs,
-        player_search=PlayerSearch(pool, refs),
+        player_search=search,
         player_covers=PlayerCovers(parse_cover_hosts(config.get("COVER_HOSTS", DEFAULT_COVER_HOSTS))),
+        playlists=UserPlaylists(pool, limits_of(config), wall_clock=wall_clock)
+        if config.get("USER_PLAYLISTS")
+        else None,
+        discover=Discover(pool, counts, refs, search.unsafe_links, clock=clock) if counts and counts.enabled else None,
     )
     try:
         server = listen(ctx, settings)
@@ -133,18 +144,22 @@ def start_external_api(
     pool.player_control.add_change_listener(ctx.live_links.poke)
     pool.panel_api_server = server
     pool.player_covers = ctx.player_covers  # o encerramento do pool para as buscas em voo
+    pool.discover = ctx.discover  # o desvínculo do Last.fm limpa "para você"
     logger.info("API do painel externo ativa em %s:%d (/api/v1).", settings.bind, settings.port)
     return ExternalApiStatus(server=server, panel_url=settings.base_url)
 
 
 def register_user_listeners(store: Any, ctx: ApiContext) -> None:
     """O que o apagamento de dados e o banimento (``destroy_user``) limpam em memória além das sessões: as respostas guardadas da
-    ``Idempotency-Key``, as sessões da Activity, as músicas achadas pela busca do player e as decisões de servidor em cache do
-    ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset`` descarta também as sessões da Activity, essas músicas e todas as respostas
-    guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
+    ``Idempotency-Key``, as sessões da Activity, as músicas achadas pela busca do player, "para você" e as decisões de servidor em cache do
+    ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset`` descarta também as sessões da Activity, essas músicas, "para você" e todas
+    as respostas guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
     store.add_reset_listener(ctx.activity_store.forget_all)
     store.add_reset_listener(ctx.idempotency.purge_all)
     store.add_reset_listener(ctx.player_search.forget_all)
+    if (discover := getattr(ctx, "discover", None)) is not None:
+        store.add_reset_listener(discover.forget_all)
+        store.add_user_listener(lambda user_id: discover.forget_user(int(user_id)))
     store.add_user_listener(ctx.activity_store.destroy_user)
     store.add_user_listener(ctx.idempotency.purge_user)
     store.add_user_listener(lambda user_id: ctx.player_search.forget_user(int(user_id)))
