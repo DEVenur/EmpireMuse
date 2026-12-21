@@ -979,3 +979,23 @@ async def test_choosing_a_station_keeps_the_votes_of_the_song_that_goes_on(world
     votes = player.votes = SongVotes("música", frozenset({Ballot(Action.SKIP, 11)}))
     key, _ = await world.radio.request_station(world.inter(world.members[10]), ROCK)
     assert key == "jukebox.station.started_next" and player.votes == votes
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_voter_who_leaves_while_the_station_loads_no_longer_counts(world):
+    for uid in (11, 12, 13):
+        world.add(member(uid, world.channel))
+    player = station_player(world, current="música", queue=[song(11)], creator=99)
+    await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    load = world.hub.lastfm.recipe_tracks
+
+    async def leaves(*args, **kwargs):
+        world.channel.members.remove(world.members[11])
+        return await load(*args, **kwargs)
+
+    world.hub.lastfm.recipe_tracks = AsyncMock(side_effect=leaves)
+    await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
+    await settle()
+    assert player.station is None and len(player.queue) == 1
