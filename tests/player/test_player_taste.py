@@ -10,11 +10,11 @@ import pytest
 from empiremuse.cogs.player_resume import PlayerSession
 from empiremuse.music_cog.skip import SkipMixin
 from empiremuse.player.results import Actor, Done
-from empiremuse.rules.group_taste import Taste
+from empiremuse.rules.group_taste import Taste, seeds
 from empiremuse.rules.song_names import song_key
 from empiremuse.serialization import session
 from empiremuse.utils.music.models import playback_steps
-from empiremuse.utils.music.models.next_song import deezer_track
+from empiremuse.utils.music.models.next_song import deezer_track, song_of
 from empiremuse.utils.music.models.player_autoqueue import PlayerAutoqueueMixin
 from empiremuse.utils.music.models.player_state import PlayerStateMixin
 from tests.support.formato_sessao import gravar, jogador_completo
@@ -396,3 +396,25 @@ async def test_the_resumed_song_enters_the_memory_and_a_session_without_one_does
 
     node.update_player.assert_awaited_once()
     assert [call.args for call in resumed.call_args_list] == ([(current,)] if current else [])
+
+
+# ---------------------------------------------------------------------- GROUP_TASTE
+
+
+@pytest.mark.parametrize("group_taste", [False, True])
+async def test_group_taste_off_keeps_nobody_and_starts_only_from_the_songs_that_played(group_taste):
+    """Desligado até a Política de Privacidade falar dele: ninguém fica na memória e o pedido de uma pessoa não é ponto de partida."""
+    world = TasteWorld(current="Pedida", requester=2, similar=SIMILAR, group_taste=group_taste)
+    world.player.song_started(world.player.current)
+    await world.settle()
+
+    world.player.played.append(world.player.current)
+    world.player.current = world.player.last_track = track("Agora", BOT_ID)
+    world.player.song_started(world.player.current)
+    await world.settle()
+
+    player = world.player
+    starts = [seed.song.title for seed in seeds(song_of(player.current), player.taste, player.people_here())]
+    expected = ({2}, ["Agora", "Pedida"]) if group_taste else (set(), ["Agora"])
+    assert ({entry.user_id for entry in player.taste.asked}, starts) == expected
+    assert bool(world.player.asked_tracks) is group_taste

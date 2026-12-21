@@ -41,14 +41,16 @@ def deezer_song(title: str) -> DeezerSong:
 
 
 class TasteWorld(World):
-    def __init__(self, current="Agora", requester=1, *, similar=None, missing=(), node=(), people=3, **state):
+    def __init__(
+        self, current="Agora", requester=1, *, similar=None, missing=(), node=(), people=3, group_taste=True, **state
+    ):
         super().__init__(people=people, current=None, **state)
         self.similar, self.missing, self.node = similar or {}, set(missing), list(node)
         self.asked, self.searched, self.lastfm, self.deezer = [], [], None, None  # um erro aqui = a fonte está fora
         self.feed = NS(similar_tracks=self._similar_tracks)
         self.pool.deezer_songs = self.deezer_songs()
         self.pool.similar_songs = SimilarSongs(self.feed, self.pool.deezer_songs, clock=lambda: self.now)
-        self.pool.config = {"FORCE_USE_DEEZER_CLIENT": False}
+        self.pool.config = {"FORCE_USE_DEEZER_CLIENT": False, "GROUP_TASTE": group_taste}
         self.gate = asyncio.Event()  # fechado, segura a escolha no meio
         self.gate.set()
         player = self.player

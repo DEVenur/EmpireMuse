@@ -219,7 +219,8 @@ Os métodos mais longos do player (KI-29b) seguem o mesmo padrão do `/play`: `i
 `empiremuse.utils.music.models` (`logging.getLogger(__package__)` nos módulos-folha).
 
 - **Autoplay pelo gosto da call** (`rules/group_taste.py`, regra pura): quem ouve é a call, nunca uma pessoa. Os pontos de partida são a música de
-  agora e a última pedida por cada pessoa que ainda está na call (até 4, com o mesmo peso no total); o Last.fm ou, sem ele (sem chave, fora do ar, conta
+  agora e a última pedida por cada pessoa que ainda está na call (até 4, com o mesmo peso no total; só com `GROUP_TASTE`, desligado por padrão até a
+  Política de Privacidade falar dele: sem ele, a memória não guarda quem pediu e o autoplay parte só das músicas que tocaram); o Last.fm ou, sem ele (sem chave, fora do ar, conta
   recusada ou música que ele não conhece), o Deezer dá as parecidas de cada um (`utils/music/similar_songs.py`), e o Deezer acha a música pelo nome
   (`utils/music/deezer_song.py`). Só quando nenhuma lista ajuda valem as recomendações da própria fonte, a partir das músicas pedidas. As janelas (50
   músicas, 4 artistas) só diminuem depois de tentar os lugares melhores (a ordem está em `models/next_song.py`). A memória (pedidos, últimas 50, recusas) vive só no player; uma sessão retomada a
