@@ -16,7 +16,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 import disnake
@@ -62,7 +62,8 @@ Effect = Callable[[], Awaitable[Any]]
 @dataclass(frozen=True)
 class Spec:
     """O que a operação precisa (tabela I1b): música tocando, trava de palco, espera do YouTube, ``player.locked`` e o intervalo.
-    ``on_song``: age sobre a música que a pessoa viu (``T`` na tabela I1). ``bot_away``: vale com o bot fora da call."""
+    ``on_song``: age sobre a música que a pessoa viu (``T`` na tabela I1). ``bot_away``: vale com o bot fora da call. ``dj_any_song``: o
+    pedido já aceito de um DJ de verdade não depende mais da música."""
 
     needs_song: bool = True
     stage: bool = False
@@ -71,6 +72,7 @@ class Spec:
     bucket: Optional[str] = None
     on_song: bool = True
     bot_away: bool = False
+    dj_any_song: bool = False
 
 
 SPECS = {
@@ -84,7 +86,7 @@ SPECS = {
     "loop": Spec(bucket="loop"),
     "autoplay": Spec(needs_song=False, bucket="autoplay", on_song=False),
     "volume": Spec(on_song=False),  # o intervalo do volume fica no cog (exceção da tabela I1b)
-    "stop": Spec(needs_song=False, bot_away=True),
+    "stop": Spec(needs_song=False, bot_away=True, dj_any_song=True),
     "name_dj": Spec(needs_song=False, on_song=False),
     "queue_remove": Spec(needs_song=False, on_song=False),
     "queue_shuffle": Spec(needs_song=False, bucket="queue", on_song=False),
@@ -204,11 +206,14 @@ class PlayerControlService(QueueOps):
             return place
         guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
         # de novo, contra o que a pessoa viu: tudo pode ter mudado enquanto o servidor era lido
-        place = self._as_seen(call, actor, spec, expected_track, expected_queue)
+        place = self._as_seen(call, actor, replace(spec, on_song=False), None, expected_queue)
         if isinstance(place, Refused):
             return place
         player = call.player
         standing = read_standing(place.member, player, place.channel, guild_data)
+        any_song = not spec.on_song or (spec.dj_any_song and real_dj(standing))
+        if not any_song and track_id_of(player) != expected_track:
+            return Refused("track_changed", {"track_id": track_id_of(player)})
         has_dj = call_has_dj(player, place.channel)
         return Ctx(call, place, actor, spec, standing, has_dj, guild_data, track_id_of(player), spec.on_song)
 
@@ -334,21 +339,28 @@ class PlayerControlService(QueueOps):
                 await effects.restart(player)
             return None
         if action is EndAction.BACK and in_radio(player):
-            left: list[Refused] = []
-
-            def still_here() -> bool:
-                place = look(ctx.call, ctx.actor.user_id) if ctx is not None else None
-                if isinstance(place, str):
-                    left.append(Refused(place))
-                return not left
-
-            await self.pool.radio.jukebox.leave_for_back(player, still_here)
-            if left:
-                return left[0]
+            if refused := await self._leave_radio(player, track_id_of(player) if ctx is None else ctx.track_id, ctx):
+                return refused
             if player.is_closing:
                 return None
         await effects.end_current(player, action, ui)
         return None
+
+    async def _leave_radio(self, player: Any, track_id: Optional[str], ctx: Optional[Ctx] = None) -> Optional[Refused]:
+        """Para a rádio do ``back``. Depois da espera do lock dela, quem agiu (``ctx``) ainda está na call e ainda toca ``track_id``, a
+        música pedida ou votada; senão, nada muda e volta a recusa."""
+        refusals: list[Refused] = []
+
+        def still_valid() -> bool:
+            place = look(ctx.call, ctx.actor.user_id) if ctx is not None else None
+            if isinstance(place, str):
+                refusals.append(Refused(place))
+            elif track_id_of(player) != track_id:
+                refusals.append(Refused("track_changed", {"track_id": track_id_of(player)}))
+            return not refusals
+
+        await self.pool.radio.jukebox.leave_for_back(player, still_valid)
+        return refusals[0] if refusals else None
 
     # ------------------------------------------------------------------ votação
 
@@ -396,8 +408,8 @@ class PlayerControlService(QueueOps):
         if not count.passed:
             return Voted(action.value, count.given, count.needed)
         if self._can_act(player, action, votes.track_id):
-            await self._finish_vote(player, action, votes.track_id)
-        elif player.current is not None and track_id_of(player) != votes.track_id:
+            return await self._finish_vote(player, action, votes.track_id)
+        if player.current is not None and track_id_of(player) != votes.track_id:
             return Refused("track_changed", {"track_id": track_id_of(player)})
         return None
 
@@ -427,13 +439,19 @@ class PlayerControlService(QueueOps):
                 await self._finish_vote(player, action, track_id)
                 return
 
-    async def _finish_vote(self, player: Any, action: EndAction, track_id: str) -> None:
+    async def _finish_vote(self, player: Any, action: EndAction, track_id: str) -> Optional[Refused]:
         if action is EndAction.SKIP and not leave_repeat(player, track_id):
-            return
+            return None
+        if action is EndAction.BACK and in_radio(player) and not nothing_before(player):
+            # antes de zerar os votos e dizer que passou: a rádio votada pode ter dado lugar a outra
+            if refused := await self._leave_radio(player, track_id or None):
+                return refused
+            if player.is_closing:
+                return None
         player.votes = SongVotes()
         if action is not EndAction.BACK or not nothing_before(player):
             player.set_command_log(emoji="⏭️", text=player.tr(PASSED_TEXT[action]))
-        await self._end_current(player, action)
+        return await self._end_current(player, action)
 
     async def settle(self, player: Any) -> None:
         """Entrar, sair, ensurdecer ou uma música começar mudam quem vota: refaz a conta e faz a ação que passou. Com uma ação em

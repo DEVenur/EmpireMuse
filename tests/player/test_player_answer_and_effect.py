@@ -64,6 +64,18 @@ async def test_a_song_of_another_person_added_during_the_answer_asks_for_a_stop_
         assert refusal(world.player.tr, result).text == world.player.tr("player.control.stop_needs_vote")
 
 
+@pytest.mark.parametrize(("dj", "answer"), [(True, "done"), (False, "refused:track_changed")])
+async def test_a_dj_stops_the_player_even_if_the_song_changes_while_the_server_is_read(dj, answer):
+    world = World(people=2, requester=1, dj_role={1} if dj else ())
+
+    async def read(*_, **__):
+        world.player.current = song("outra", 1)
+        return {"djroles": ["777"]}
+
+    world.bot.get_data = read
+    assert kind(await world.do.stop(ME)) == answer and world.player.done == (["destroy"] if dj else [])
+
+
 async def test_the_list_of_named_djs_stops_at_what_the_saved_session_takes():
     world = World(people=3, staff={1})
     world.player.named_dj.update(range(1000, 1000 + MAX_DJ - 1))
@@ -123,9 +135,9 @@ async def test_playing_again_from_the_queue_list_answers_before_reading_the_serv
     assert order[0] == "answer" and order.count("answer") == 1 and world.player.done == [("seek", 0)]
 
 
-@pytest.mark.parametrize("leaves", [True, False])
-async def test_who_left_while_the_radio_was_busy_does_not_stop_it(leaves):
-    world = World(people=2, dj_role={1}, radio_mode=object(), radio_lock=asyncio.Lock())
+def radio_world(**kw):
+    """As pessoas 1, 2 e 3 ouvem uma rádio de verdade o bastante para o ``back``: o ``radio_lock`` e a saída da rádio."""
+    world = World(people=3, radio_mode=object(), radio_lock=asyncio.Lock(), **kw)
     world.player.played.append(song("antes", 2))
     jukebox = world.pool.radio.jukebox = JukeboxRadio.__new__(JukeboxRadio)
 
@@ -134,12 +146,41 @@ async def test_who_left_while_the_radio_was_busy_does_not_stop_it(leaves):
         player.radio_mode = player.current = None
 
     jukebox._leave_and_stop = stop_radio
+    return world
+
+
+async def back_while_busy(world, happen, **kw):
+    """O ``back`` da pessoa 1 espera o lock da rádio; ``happen`` acontece nessa espera."""
     async with world.player.radio_lock:
-        back = asyncio.ensure_future(world.do.back(Actor(1, guild_id=1), leave_radio=True))
-        while not world.player.radio_lock._waiters:
+        back = asyncio.ensure_future(world.do.back(ME, **kw))
+        for _ in range(50):  # voltas do laço até o pedido esperar pelo lock
             await asyncio.sleep(0)
-        if leaves:
-            world.leave(1)
-    result = await back
-    assert kind(result) == ("refused:other_call" if leaves else "done")
-    assert world.player.done == ([] if leaves else ["radio_off", "next"])
+        assert world.player.radio_lock._waiters
+        happen(world)
+    return await back
+
+
+WHILE_RADIO_IS_BUSY = {
+    "nothing": (lambda w: None, "done", ["radio_off", "next"]),
+    "left": (lambda w: w.leave(1), "refused:other_call", []),
+    "another_radio": (lambda w: set_on(w, current=song("rádio b", 900)), "refused:track_changed", []),
+    "a_song": (lambda w: set_on(w, current=song("de outra", 2), radio_mode=None), "refused:track_changed", []),
+}
+
+
+@pytest.mark.parametrize("change", list(WHILE_RADIO_IS_BUSY))
+async def test_what_changed_while_the_radio_was_busy_leaves_it_playing(change):
+    happen, answer, done = WHILE_RADIO_IS_BUSY[change]
+    world = radio_world(dj_role={1})
+    assert kind(await back_while_busy(world, happen, leave_radio=True)) == answer
+    assert world.player.done == done
+
+
+@pytest.mark.parametrize("change", ["nothing", "another_radio", "a_song"])
+async def test_a_passed_back_vote_acts_only_on_the_radio_it_was_cast_on(change):
+    happen, answer, done = WHILE_RADIO_IS_BUSY[change]
+    world = radio_world()
+    await world.do.back(Actor(2, guild_id=1))
+    result = await back_while_busy(world, happen)
+    assert (result.passed if change == "nothing" else kind(result) == answer) and world.player.done == done
+    assert bool(world.player.logs) is (change == "nothing")  # só diz que a votação passou quando ela age

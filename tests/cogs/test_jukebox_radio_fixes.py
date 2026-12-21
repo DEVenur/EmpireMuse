@@ -962,7 +962,7 @@ def radio_call(*, played=1, **kw):
     player.played.extend(song(f"antes{n}", 2) for n in range(played))
     player.radio_mode = object()
 
-    async def leave(player, still_here):
+    async def leave(player, still_valid):
         player.done.append("radio_off")
         player.radio_mode = player.current = player.last_track = None
 
