@@ -124,11 +124,11 @@ async def test_a_song_asked_again_leaves_the_history():
     assert queue_of(world) == "abcdfp" and not world.player.played and not world.player.failed_tracks
 
 
-async def test_an_answer_that_fails_does_not_leave_the_song_waiting():
+async def test_an_answer_that_fails_does_not_leave_the_song_waiting_and_keeps_the_promotion():
     world = World(people=2, current=None)
     with pytest.raises(ConnectionError):
         await world.do.enqueue(ME, new(), announce=AsyncMock(side_effect=ConnectionError))
-    assert world.player.current.unique_id == "x"
+    assert world.player.current.unique_id == "x" and world.player.dj == {1}
 
 
 async def test_playing_now_waits_for_the_stage_lock(monkeypatch):
