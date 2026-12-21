@@ -69,7 +69,18 @@ class Panel:
     async def tick(self, seconds=1.0):
         self.clock.now += seconds
         self.wall.now += seconds
-        await self.link.round()
+        for _ in range(3):  # como ``LiveLink.run``: outra rodada se algo a pediu, sem esperar o segundo
+            self.link.wake.clear()
+            await self.link.round()
+            await self.settle()
+            if not self.link.wake.is_set():
+                return
+
+    @staticmethod
+    async def settle():
+        """As leituras feitas fora da rodada andam."""
+        for _ in range(5):
+            await asyncio.sleep(0)
 
     def got(self, sub):
         """O que a aba recebeu desde a última vez."""

@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 
 import disnake
 import pytest
@@ -188,6 +189,21 @@ async def test_an_id_used_twice_gives_neither_tab_a_call():
     assert panel.got(sub) == [{"type": "detached", "reason": "session_ended"}]
 
 
+async def test_an_id_does_not_open_again_after_the_tab_closed():
+    world = LiveWorld((1, 2))
+    panel = Panel(world.pool)
+    sub = panel.open(panel.login(1))
+    await panel.tick()
+    panel.got(sub)
+    panel.say(type="unsubscribe", sub=sub)
+
+    panel.open(panel.login(2), sub)
+    change_everything(world)
+    await panel.tick()
+
+    assert panel.got(sub) == [{"type": "detached", "reason": "session_ended"}]
+
+
 async def test_a_tab_closed_while_a_message_leaves_gets_nothing_more():
     world = LiveWorld((1, 2))
     panel = Panel(world.pool)
@@ -235,24 +251,30 @@ async def test_nothing_after_leaving_the_call_and_a_snapshot_on_return():
     assert panel.kinds(sub) == ["snapshot"]
 
 
-async def test_the_call_is_checked_at_each_send_and_not_only_once_per_round():
-    world = LiveWorld((1, 2))
-    panel = Panel(world.pool)
-    subs = {uid: panel.open(panel.login(uid)) for uid in (1, 2)}
+@pytest.mark.parametrize("kind", ["patch", "snapshot"])
+async def test_the_call_is_checked_at_each_send_and_not_only_once_per_round(kind):
+    first, second = LiveWorld((1,), guild_id=1), LiveWorld((2, 3), guild_id=2)
+    panel = Panel(join_pools(first, second))
+    subs = {uid: panel.open(panel.login(uid)) for uid in (1, 2, 3)}
     await panel.tick()
-    panel.got(subs[1]), panel.got(subs[2])
-    panel.before_send = lambda message: (
-        2 in world.channel.voice_states and world.leave(2)
-    )  # sai durante o primeiro envio
-    panel.say(type="resync", sub=subs[1])
-    panel.say(type="resync", sub=subs[2])
+    for sub in subs.values():
+        panel.got(sub)
 
+    def leaves(_):  # sai enquanto o quadro da outra call é mandado, com a rodada já no meio
+        if 2 in second.channel.voice_states:
+            second.leave(2)
+
+    panel.before_send = leaves
+    for world in (first, second):
+        if kind == "patch":
+            change_everything(world)
+    for sub in subs.values():
+        if kind == "snapshot":
+            panel.say(type="resync", sub=sub)
     await panel.tick(2)
-    first = panel.kinds(subs[2])
-    await panel.tick()
 
-    assert first == []
     assert panel.got(subs[2]) == [{"type": "detached", "reason": "left_call"}]
+    assert kind in panel.kinds(subs[3])
 
 
 async def test_the_gateway_down_detaches_everybody_until_it_returns():
@@ -295,7 +317,35 @@ async def test_a_real_bot_with_the_shard_down_sends_nothing_even_with_people_lea
 
     assert first == ["snapshot"]
     assert down == [{"type": "detached", "reason": "bot_offline"}]
-    assert panel.got(sub) == []
+    assert panel.got(sub) == [{"type": "detached", "reason": "left_call"}]
+
+
+@pytest.mark.parametrize("opened", ["before", "during"])
+async def test_offline_becomes_left_call_when_the_gateway_is_back_without_the_person(opened):
+    world = LiveWorld((1, 2))
+    panel = Panel(world.pool)
+    token = panel.login(1)
+    if opened == "before":
+        sub = panel.open(token)
+        await panel.tick()
+        panel.got(sub)
+    world.gateway = False
+    world.leave(1)
+    if opened == "during":
+        sub = panel.open(token)
+    for _ in range(3):
+        await panel.tick()
+    offline = panel.got(sub)
+    world.gateway = True
+    for _ in range(3):
+        await panel.tick()
+    back = panel.got(sub)
+    world.join(1)
+    await panel.tick()
+
+    assert offline == [{"type": "detached", "reason": "bot_offline"}]
+    assert back == [{"type": "detached", "reason": "left_call"}]
+    assert panel.kinds(sub) == ["snapshot"]
 
 
 async def test_moving_to_another_call_clears_the_first_and_shows_the_second():
@@ -428,11 +478,61 @@ async def test_the_previous_service_key_that_expires_closes_the_connection():
 async def test_a_token_that_is_not_valid_gets_no_call():
     world = LiveWorld()
     panel = Panel(world.pool)
-    subs = [panel.open(token) for token in ("inventado", None, "")]
+    subs = [panel.open(token) for token in ("a" * 43, None, 7)]
 
     await panel.tick()
 
     assert [panel.got(sub) for sub in subs] == [[{"type": "detached", "reason": "session_ended"}]] * 3
+
+
+@pytest.mark.parametrize("token", ["inventado", "", "\ud800", "ã" * 43, "a" * 129])
+async def test_a_malformed_token_ends_only_its_own_tab(token):
+    world, panel, sub = await watching()
+
+    bad = panel.open(token)
+    change_everything(world)
+    await panel.tick()
+
+    assert panel.got(bad) == [{"type": "detached", "reason": "session_ended"}]
+    assert "patch" in panel.kinds(sub)
+
+
+LINK_ENDS = {
+    "key": lambda panel: setattr(panel.wall, "now", panel.wall.now + 30),
+    "shutdown": lambda panel: setattr(panel.store, "_closing", True),
+    "silence": lambda panel: setattr(panel.clock, "now", panel.clock.now + live.SILENCE_S),
+}
+
+
+@pytest.mark.parametrize("cause", LINK_ENDS)
+async def test_what_ends_the_connection_is_checked_at_each_send(cause):
+    world = LiveWorld((1, 2, 3))
+    panel = Panel(world.pool, key=OLD_KEY)
+    for uid in (1, 2, 3):
+        panel.open(panel.login(uid))
+    panel.before_send = lambda message: LINK_ENDS[cause](panel)
+
+    with pytest.raises(LinkClosed):
+        await panel.tick()
+
+    assert len(panel.frames) == 1
+
+
+async def test_a_connection_that_was_replaced_ends_even_with_a_send_waiting():
+    _, panel, _ = await watching()
+    links = live.LiveLinks()
+    links.add(panel.link)
+    panel.stuck = asyncio.Event()
+    panel.say(type="ping")
+    running = asyncio.ensure_future(panel.link.run())
+    await panel.settle()
+    assert len(panel.waiting) == 1
+
+    for _ in range(live.MAX_LINKS):
+        links.add(Panel(LiveWorld().pool).link)
+    await panel.settle()
+
+    assert isinstance(running.exception() if running.done() else None, LinkClosed)
 
 
 async def test_silence_closes_and_ping_is_answered():
@@ -458,7 +558,156 @@ async def test_a_message_that_is_not_an_object_closes_the_connection(raw):
     assert closed.value.code == live.CLOSE_BAD_MESSAGE
 
 
+# ------------------------------------------------------------------ a configuração do servidor, lida fora da rodada
+
+
+async def hangs(*_, **__):
+    await asyncio.Event().wait()
+
+
+async def test_a_slow_settings_read_stops_no_other_call():
+    slow, fine = LiveWorld((1,), guild_id=1), LiveWorld((2, 3), guild_id=2)
+    slow.bot.get_data = hangs
+    panel = Panel(join_pools(slow, fine))
+    waiting, leaving, watcher = (panel.open(panel.login(uid)) for uid in (1, 2, 3))
+    await panel.tick()
+    first = [panel.kinds(sub) for sub in (waiting, leaving, watcher)]
+
+    fine.leave(2)
+    change_everything(fine)
+    panel.say(type="ping")
+    await panel.tick()
+
+    assert first == [[], ["snapshot"], ["snapshot"]]
+    assert panel.kinds(leaving) == ["detached"]
+    assert "patch" in panel.kinds(watcher)
+    assert {"type": "pong"} in panel.frames
+
+
+@pytest.mark.parametrize("problem", ["error", "deadline"])
+async def test_a_settings_read_that_fails_keeps_the_last_value_and_is_tried_again(problem, monkeypatch, caplog):
+    world, panel, sub = await watching(queue=[tune("b", 2)])
+    world.people[1].roles = [NS(id=777)]  # o cargo DJ da configuração
+    await panel.tick()
+    before, works = panel.got(sub)[-1]["can"], world.bot.get_data
+    broken = AsyncMock(side_effect=RuntimeError("fora"))
+    if problem == "deadline":
+        monkeypatch.setattr(live, "GUILD_DATA_DEADLINE_S", 0)
+        broken = AsyncMock(side_effect=hangs)
+    world.bot.get_data = broken
+
+    for _ in range(12):
+        await panel.tick()
+    kept = panel.kinds(sub)
+    world.bot.get_data = works
+    monkeypatch.undo()
+    world.bot.get_data.return_value = {"djroles": []}
+    await panel.tick(live.GUILD_DATA_S)
+    await panel.tick()
+
+    assert before["queue"] is True
+    assert (kept, broken.await_count) == ([], 2)
+    assert panel.got(sub)[-1]["can"]["queue"] is False
+    assert len([record for record in caplog.records if record.name == live.logger.name]) == 1
+
+
+@pytest.mark.parametrize("problem", ["error", "deadline"])
+async def test_a_new_player_goes_out_without_dj_roles_when_the_first_read_fails(problem, monkeypatch):
+    world = LiveWorld(queue=[tune("b", 2)])
+    world.people[1].roles = [NS(id=777)]
+    world.bot.get_data = AsyncMock(side_effect=RuntimeError("fora"))
+    if problem == "deadline":
+        monkeypatch.setattr(live, "GUILD_DATA_DEADLINE_S", 0)
+        world.bot.get_data = hangs
+    panel = Panel(world.pool)
+    sub = panel.open(panel.login(1))
+
+    await panel.tick()
+
+    (message,) = panel.got(sub)
+    assert (message["type"], message["me"]["can"]["queue"]) == ("snapshot", False)
+
+
+async def test_the_connection_that_ends_leaves_no_read_behind():
+    world = LiveWorld()
+    world.bot.get_data = hangs
+    panel = Panel(world.pool)
+    panel.open(panel.login(1))
+    running = asyncio.ensure_future(panel.link.run())
+    await panel.settle()
+    (read,) = panel.link.reads.values()
+
+    running.cancel()
+    await panel.settle()
+
+    assert read.cancelled()
+
+
 # ------------------------------------------------------------------ custo e memória (PT-21, PT-22)
+
+
+async def test_rounds_keep_a_gap_however_many_changes_arrive():
+    _, panel, _ = await watching()
+    gaps, rounds, free = [], [], asyncio.Event()
+    real = panel.link.round
+
+    async def counted():
+        rounds.append(1)
+        await real()
+
+    async def pause(seconds):
+        gaps.append(seconds)
+        await free.wait()
+
+    panel.link.round, panel.link.pause = counted, pause
+    running = asyncio.ensure_future(panel.link.run())
+    for _ in range(50):
+        panel.say(type="ping")
+        await asyncio.sleep(0)
+    held = len(rounds)
+    free.set()
+    await panel.settle()
+    running.cancel()
+
+    assert held == 1
+    assert len(rounds) > 1
+    assert set(gaps) == {live.MIN_GAP_S}
+
+
+async def test_one_person_with_an_error_does_not_stop_the_ones_after(monkeypatch, caplog):
+    world = LiveWorld((1, 2))
+    real = live.me_section
+
+    def section(scene, member, **kw):
+        if member.id == 1:
+            raise RuntimeError("defeito")
+        return real(scene, member, **kw)
+
+    monkeypatch.setattr(live, "me_section", section)
+    panel = Panel(world.pool)
+    broken, fine = panel.open(panel.login(1)), panel.open(panel.login(2))
+    for _ in range(3):
+        await panel.tick()
+
+    assert (panel.kinds(broken), panel.kinds(fine)) == ([], ["snapshot"])
+    assert len([record for record in caplog.records if record.name == live.logger.name]) == 1
+
+
+async def test_the_clock_still_goes_out_after_a_section_that_failed():
+    world, panel, sub = await watching()
+    good = tune("b", 2)
+    broken = tune("c", 2)
+    del broken.author  # a fila falha depois do relógio
+    world.player.last_position = 90_000
+    world.player.queue.append(broken)
+    await panel.tick()
+    failed = panel.got(sub)
+    world.player.queue.clear()
+    world.player.queue.append(good)
+    await panel.tick()
+
+    assert failed == []
+    assert panel.got(sub)[0]["clock"]["position_ms"] >= 90_000
 
 
 async def test_two_thousand_songs_are_read_once_per_queue_version(monkeypatch):

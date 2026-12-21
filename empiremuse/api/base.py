@@ -20,7 +20,7 @@ from empiremuse.api.errors import (
     ApiError,
     rate_limited,
 )
-from empiremuse.api.session_kinds import PANEL_ONLY, find_session
+from empiremuse.api.session_kinds import PANEL_ONLY, find_session, is_session_token
 from empiremuse.panel.sessions import Session, SessionStore, sessions_available
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.rules.error_code import safe_error_code
@@ -33,7 +33,6 @@ REQUEST_ID_HEADER = "X-Request-ID"
 JSON_CONTENT_TYPE = "application/json"
 REQUEST_ID_BYTES = 8
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,64}", re.ASCII)
-_SESSION_TOKEN = re.compile(r"[A-Za-z0-9_-]{20,128}", re.ASCII)
 _READ_METHODS = frozenset({"GET", "HEAD"})
 
 AUTH_NONE = "none"  # só o /health, que fica na porta interna
@@ -104,12 +103,7 @@ class ApiHandler(tornado.web.RequestHandler):
         self._spend(self.ctx.limits.key, self.key_fingerprint)
         token = self.request.headers.get(SESSION_HEADER, "")
         closing = getattr(self.ctx.store, "closing", False)  # no desligamento nem o logout vale: não chegaria ao banco
-        if (
-            self.revokes_before_ready
-            and not closing
-            and self.request.method == "DELETE"
-            and _SESSION_TOKEN.fullmatch(token)
-        ):
+        if self.revokes_before_ready and not closing and self.request.method == "DELETE" and is_session_token(token):
             self.ctx.store.destroy_api(token)
             self.set_status(204)
             self.finish()
@@ -138,7 +132,7 @@ class ApiHandler(tornado.web.RequestHandler):
     def _load_session(self, *, required: bool) -> None:
         token = self.request.headers.get(SESSION_HEADER, "")
         session = None
-        if _SESSION_TOKEN.fullmatch(token):
+        if is_session_token(token):
             store = self.ctx.store
             session = find_session(self.ctx, token, self.key_fingerprint, self.session_kinds)
             bans = user_bans_of(self.ctx.pool)

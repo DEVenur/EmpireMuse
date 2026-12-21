@@ -5,6 +5,8 @@ a cada rodada (uma por segundo, ou na hora quando chega algo) e de novo **em cad
 
 Só há um envio por vez, e o próximo quadro só é montado depois que o anterior saiu. Um painel lento atrasa a própria conexão e nunca
 acumula quadros na memória: as mudanças do meio viram um ``patch`` só, porque a comparação é com o que foi mandado por último.
+
+A configuração dos servidores é lida do banco fora da rodada, com prazo: uma leitura lenta não atrasa nenhuma outra call.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY, peek_session
+from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY, is_session_token, peek_session
 from empiremuse.panel.sessions import Session, session_hash, sessions_available
 from empiremuse.player.call import Call, bot_channel, look, others_in_queue, resolve_call
 from empiremuse.player.snapshot import (
@@ -37,14 +39,17 @@ from empiremuse.utils.user_ban import user_bans_of
 logger = logging.getLogger(__name__)
 
 TICK_S = 1.0
+MIN_GAP_S = 0.2  # entre duas rodadas, por mais mudanças que cheguem
 RESYNC_EVERY_S = 2.0
 PING_EVERY_S = 25.0
 SILENCE_S = 60.0
 GUILD_DATA_S = 5.0  # a configuração do servidor (cargos DJ) é relida no máximo a cada tanto
+GUILD_DATA_DEADLINE_S = 1.0
 MAX_LINKS = 4  # o painel usa uma; sobra para a troca de processo
 MAX_SUBSCRIPTIONS = 500
 MAX_PER_USER = 5
 MAX_PER_SESSION = 3
+MAX_USED_IDS = 5_000  # ids de assinatura já vistos na conexão: nenhum abre de novo
 CLOSE_SESSION, CLOSE_BAD_MESSAGE, CLOSE_TRY_AGAIN = 4401, 1008, 1013
 
 _SUB = re.compile(r"[A-Za-z0-9_-]{22,64}", re.ASCII)  # 128 bits ou mais, sorteado pelo servidor do painel
@@ -117,19 +122,23 @@ class Feed:
     others: dict[int, bool] = field(default_factory=dict)  # ``others_in_queue`` por pessoa, nesta versão da fila
     guild_data: Any = None
     guild_data_at: float = float("-inf")
+    guild_data_tried: bool = False  # a primeira leitura acabou, bem ou mal: antes disso nada sai deste player
+    guild_data_failed: bool = False  # a última leitura falhou, e isso já foi ao log
     failed: bool = False  # a falha deste player já foi ao log
 
     def update(self, pool: Any, scene: Scene, now_ms: int) -> dict[str, str]:
-        """As seções que mudaram desde a última vez. A fila só é lida quando a versão dela muda."""
-        player = scene.player
+        """As seções que mudaram desde a última vez. A fila só é lida quando a versão dela muda. Nada é guardado antes de todas estarem
+        prontas: uma que falha não faz as outras contarem como mandadas."""
+        player, version = scene.player, scene.player.queue.version
         fresh = {name: dumps(value) for name, value in common_sections(pool, scene).items()}
         clock = clock_section(player, now_ms)
         if fresh["track"] != self.sections.get("track") or not same_clock(self.clock, clock):
-            self.clock = clock
             fresh["clock"] = dumps(clock)
-        if player.queue.version != self.queue_version:
+        if version != self.queue_version:
             fresh["queue"] = dumps(queue_section(scene))
-            self.queue_version, self.others = player.queue.version, {}
+            self.queue_version, self.others = version, {}
+        if "clock" in fresh:
+            self.clock = clock
         changed = {name: text for name, text in fresh.items() if self.sections.get(name) != text}
         if changed:
             self.sections = {**self.sections, **changed}
@@ -167,8 +176,12 @@ class LiveLink:
     def __init__(self, ctx: Any, fingerprint: str, send: Send) -> None:
         self.ctx, self.fingerprint, self._send = ctx, fingerprint, send
         self.wake = asyncio.Event()
+        self.pause: Callable[[float], Awaitable[Any]] = asyncio.sleep
         self.subs: dict[str, Subscription] = {}
         self.feeds: dict[Any, Feed] = {}  # por player
+        self.reads: dict[Feed, asyncio.Task[None]] = {}  # leituras da configuração em andamento
+        self._used: dict[str, None] = {}  # ids já vistos, do mais antigo ao mais novo
+        self._sending: Optional[asyncio.Task[Any]] = None
         self._notices: list[dict[str, Any]] = []
         self._pong_due = False
         self._stopped: Optional[int] = None
@@ -203,15 +216,21 @@ class LiveLink:
                 self.wake.set()
 
     def stop(self, code: int = CLOSE_TRY_AGAIN) -> None:
+        """Acaba agora, mesmo com um envio parado: a conexão que saiu da conta não segura mais nada."""
         self._stopped = code
         self.wake.set()
+        if self._sending is not None:
+            self._sending.cancel()
 
     def _subscribe(self, sub: str, token: Any) -> None:
-        # um id nunca volta: nenhuma das duas abas pode receber a call da outra
-        if self.subs.pop(sub, None) is not None:
+        # um id nunca volta, nem depois de fechado: nenhuma das duas abas pode receber a call da outra
+        if self.subs.pop(sub, None) is not None or sub in self._used:
             self._notice(sub, type="detached", reason="session_ended")
             return
-        session_id = session_hash(token) if isinstance(token, str) else ""
+        self._used[sub] = None
+        if len(self._used) > MAX_USED_IDS:
+            del self._used[next(iter(self._used))]
+        session_id = session_hash(token) if is_session_token(token) else ""
         session = self._session(session_id)
         if session is None:
             self._notice(sub, type="detached", reason="session_ended")
@@ -266,12 +285,30 @@ class LiveLink:
 
     async def run(self) -> None:
         """Rodadas até a conexão acabar (``LinkClosed``)."""
-        while True:
-            self.wake.clear()
-            await self.round()
-            await asyncio.sleep(0)  # o resto do bot anda mesmo se outra rodada já foi pedida
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self.wake.wait(), TICK_S)
+        try:
+            while True:
+                self.wake.clear()
+                await self.round()
+                await self.pause(MIN_GAP_S)
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self.wake.wait(), TICK_S - MIN_GAP_S)
+        finally:
+            for read in self.reads.values():
+                read.cancel()
+
+    async def _deliver(self, text: str) -> None:
+        """O único caminho até o painel. A chave, o desligamento e o silêncio são conferidos em cada envio: um painel lento pode levar
+        minutos numa rodada."""
+        self._check_link()
+        self._sending = asyncio.current_task()
+        try:
+            await self._send(text)
+        except asyncio.CancelledError:
+            if self._stopped is None:
+                raise
+            raise LinkClosed(self._stopped) from None
+        finally:
+            self._sending = None
 
     async def round(self) -> None:
         self._check_link()
@@ -285,25 +322,26 @@ class LiveLink:
                 viewers.setdefault(sub.call.player, []).append(sub)
         self.feeds = {player: self.feeds.get(player) or Feed(str(player.queue.epoch)) for player in viewers}
         for player, subs in viewers.items():
+            feed, error = self.feeds[player], None
             try:
-                await self._feed(self.feeds[player], subs)
-                self.feeds[player].failed = False
+                error = await self._feed(feed, subs)
             except LinkClosed:
                 raise
-            except Exception:  # noqa: BLE001 - um player com defeito não apaga a tela das outras calls
-                if not self.feeds[player].failed:  # um aviso, não um por segundo
-                    logger.exception("Estado ao vivo: falha ao montar o player")
-                self.feeds[player].failed = True
+            except Exception as exc:  # noqa: BLE001 - um player com defeito não apaga a tela das outras calls
+                error = exc
+            if error is not None and not feed.failed:  # um aviso, não um por segundo
+                logger.error("Estado ao vivo: falha ao montar o player", exc_info=error)
+            feed.failed = error is not None
 
     async def _housekeeping(self) -> None:
         while self._notices:
-            await self._send(dumps(self._notices.pop(0)))
+            await self._deliver(dumps(self._notices.pop(0)))
         if self._pong_due:
             self._pong_due = False
-            await self._send('{"type":"pong"}')
+            await self._deliver('{"type":"pong"}')
         if self.ctx.clock() - self._pinged_at >= PING_EVERY_S:
             self._pinged_at = self.ctx.clock()
-            await self._send('{"type":"ping"}')
+            await self._deliver('{"type":"ping"}')
 
     def _crowd(self) -> Counter[int]:
         """Em quantas calls com player cada pessoa aparece agora: quem está em uma só, a que já via, não precisa ser procurado de novo."""
@@ -326,7 +364,8 @@ class LiveLink:
         before = sub.call
         if before is not None and crowd[sub.user_id] == 1 and not isinstance(look(before, sub.user_id), str):
             return
-        if before is None and sub.told is not None and not crowd[sub.user_id]:
+        offline = sub.told == "bot_offline"  # promete uma volta: vale só até os gateways poderem responder
+        if before is None and sub.told is not None and not offline and not crowd[sub.user_id]:
             return
         found: Any = resolve_call(self.ctx.pool, sub.user_id, sub.guild_id)
         if not isinstance(found, str) and isinstance(refused := look(found, sub.user_id), str):
@@ -334,7 +373,9 @@ class LiveLink:
         if isinstance(found, str):
             sub.call = None
             reason = detached_reason(found, before, sub.user_id)
-            if before is not None or sub.told is None:  # quem já não via nada não recebe outro aviso
+            if (
+                before is not None or sub.told is None or (offline and reason != sub.told)
+            ):  # os outros motivos saem uma vez
                 await self._detach(sub, reason)
             return
         if before is not None and found == before:
@@ -345,32 +386,56 @@ class LiveLink:
 
     async def _detach(self, sub: Subscription, reason: str) -> None:
         sub.told, sub.me = reason, ""
-        await self._send(dumps({"to": [sub.sub], "type": "detached", "reason": reason}))
+        await self._deliver(dumps({"to": [sub.sub], "type": "detached", "reason": reason}))
 
-    async def _guild_data(self, feed: Feed, call: Call) -> Any:
-        if self.ctx.clock() - feed.guild_data_at >= GUILD_DATA_S:
-            feed.guild_data_at = self.ctx.clock()
-            try:
+    def _refresh_guild_data(self, feed: Feed, call: Call) -> None:
+        """Pede a configuração do servidor sem esperar por ela; enquanto não chega vale a última lida."""
+        if feed in self.reads or self.ctx.clock() - feed.guild_data_at < GUILD_DATA_S:
+            return
+        feed.guild_data_at = self.ctx.clock()
+        read = asyncio.get_running_loop().create_task(self._read_guild_data(feed, call))
+        self.reads[feed] = read
+        read.add_done_callback(lambda _: self.reads.pop(feed, None))
+
+    async def _read_guild_data(self, feed: Feed, call: Call) -> None:
+        try:
+            async with asyncio.timeout(GUILD_DATA_DEADLINE_S):
                 feed.guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
-            except Exception as exc:  # noqa: BLE001 - vale a última lida; o serviço confere os cargos de novo em cada ação
+            feed.guild_data_failed = False
+        except Exception as exc:  # noqa: BLE001 - vale a última lida; o serviço confere os cargos de novo em cada ação
+            if not feed.guild_data_failed:
                 logger.warning("Estado ao vivo: configuração do servidor não lida (%s)", type(exc).__name__)
-        return feed.guild_data
+            feed.guild_data_failed = True
+        if not feed.guild_data_tried:
+            feed.guild_data_tried = True
+            self.wake.set()  # quem abriu a tela esperava por esta leitura
 
-    async def _feed(self, feed: Feed, subs: list[Subscription]) -> None:
+    async def _feed(self, feed: Feed, subs: list[Subscription]) -> Optional[Exception]:
+        """Manda o que mudou no player. Devolve o erro de uma pessoa, se houve: ele não tira nada de quem vem depois dela."""
         call = subs[0].call
         assert call is not None
-        scene = read_scene(call, await self._guild_data(feed, call))
+        self._refresh_guild_data(feed, call)
+        if not feed.guild_data_tried:
+            return None
+        scene = read_scene(call, feed.guild_data)
         if scene is None:
-            return  # o bot saiu ou o gateway caiu durante a leitura: a próxima rodada avisa
+            return None  # o bot saiu ou o gateway caiu durante um envio: a próxima rodada avisa
         changed = feed.update(self.ctx.pool, scene, self._now_ms())
         ready = [sub for sub in subs if not sub.needs_snapshot] if changed else []
         to = [sub for sub in ready if self._may_see(sub)]
         for sub in set(ready) - set(to):
             sub.needs_snapshot = True  # perdeu este ``patch``
         if to:
-            await self._send(frame(self._head(feed, "patch", *to), changed))
+            await self._deliver(frame(self._head(feed, "patch", *to), changed))
+        error: Optional[Exception] = None
         for sub in subs:
-            await self._person(feed, scene, sub)
+            try:
+                await self._person(feed, scene, sub)
+            except LinkClosed:
+                raise
+            except Exception as exc:  # noqa: BLE001 - quem chama põe no log
+                error = error or exc
+        return error
 
     async def _person(self, feed: Feed, scene: Scene, sub: Subscription) -> None:
         member = scene.guild.get_member(sub.user_id)
@@ -381,10 +446,10 @@ class LiveLink:
         me = feed.person(scene, member)
         if sub.needs_snapshot and self._may_resync(sub):
             sub.needs_snapshot, sub.snapshot_at, sub.me = False, self.ctx.clock(), me
-            await self._send(frame(self._head(feed, "snapshot", sub), {**feed.sections, "me": me}))
+            await self._deliver(frame(self._head(feed, "snapshot", sub), {**feed.sections, "me": me}))
         elif me != sub.me and not sub.needs_snapshot:
             sub.me = me
-            await self._send(f'{{"to":["{sub.sub}"],"type":"me",{me[1:]}')
+            await self._deliver(f'{{"to":["{sub.sub}"],"type":"me",{me[1:]}')
 
     def _head(self, feed: Feed, kind: str, *subs: Subscription) -> dict[str, Any]:
         to = [sub.sub for sub in subs]
