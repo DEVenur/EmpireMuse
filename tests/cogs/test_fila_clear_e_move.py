@@ -1,22 +1,19 @@
 """``/queue clear`` e ``/queue move``: os filtros decidem quais faixas saem da fila ou mudam de posição.
 
 Roda os comandos de verdade (``Music.clear.callback`` e ``Music.do_move``, com as etapas de ``queue_clear_steps`` e
-``queue_move_steps``) sobre uma fila de faixas falsas; Discord e player são dublês simples.
+``queue_move_steps``) e o serviço do player sobre uma fila de faixas falsas numa call falsa.
 """
 
 import asyncio
-from collections import deque
 from typing import Any
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from empiremuse.cogs.music import Music
-from empiremuse.i18n.service import get_i18n
 from empiremuse.utils.music.errors import GenericError
+from tests.support.player_world import World
 
-GUILD = 700
 run = asyncio.run
 
 FILTROS = dict(
@@ -42,6 +39,7 @@ class Faixa:
         self.thumb = None
         self.playlist_name = ""
         self.playlist_url = ""
+        self.unique_id, self.autoplay = str(id(self)), False
 
 
 def titulos(player: Any) -> list[str]:
@@ -49,19 +47,11 @@ def titulos(player: Any) -> list[str]:
 
 
 def cenario(*faixas: Faixa) -> tuple[Any, Any, Any]:
-    voz = SimpleNamespace(voice_states={1: None, 2: None})  # só os pedidos 1 e 2 ainda estão no canal
-    guild = SimpleNamespace(me=SimpleNamespace(voice=SimpleNamespace(channel=voz)))
-    player = SimpleNamespace(queue=deque(faixas), queue_autoplay=deque(), guild=guild)
-    bot = SimpleNamespace(music=SimpleNamespace(players={GUILD: player}), pool=SimpleNamespace(i18n=get_i18n()))
-    inter = SimpleNamespace(
-        music_bot=bot,
-        bot=SimpleNamespace(pool=SimpleNamespace(i18n=get_i18n())),
-        guild=None,
-        guild_id=GUILD,
-        author=SimpleNamespace(id=9, mention="<@9>"),
-        send=AsyncMock(),
-    )
-    return player, inter, SimpleNamespace(interaction_message=AsyncMock())
+    """A pessoa 1 é DJ de verdade; só os pedidos 1 e 2 ainda estão no canal."""
+    world = World(people=2, requester=1, queue=faixas, dj_role={1})
+    cog = world.cog(Music)
+    cog.interaction_message = AsyncMock()
+    return world.player, world.inter(1), cog
 
 
 def limpar(self_: Any, inter: Any, **filtros: Any) -> list[str] | None:

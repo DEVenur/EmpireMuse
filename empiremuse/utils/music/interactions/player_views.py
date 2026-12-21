@@ -202,24 +202,16 @@ class QueueInteraction(disnake.ui.View):
 
                 player: LavalinkPlayer = self.bot.music.players[self.user.guild.id]
 
-                move_func = None
-                before = [*player.queue, *player.queue_autoplay]
+                from empiremuse.music_cog.player_control import actor_of, finish  # os cogs importam este pacote
 
-                try:
-                    player.queue.remove(self.current_track)
-                    move_func = player.queue.insert
-                except ValueError:
-                    try:
-                        player.queue_autoplay.remove(self.current_track)
-                        move_func = player.queue_autoplay.insert
-                    except ValueError:
-                        pass
-
-                if move_func:
-                    move_func((int(inter.text_values["queue_move_position"]) or 1) - 1, self.current_track)
-                    player.update = True
-                    if before != [*player.queue, *player.queue_autoplay]:
-                        await accept_dj(inter)
+                inter.music_bot, inter.music_guild = self.bot, self.user.guild
+                result = await self.bot.pool.player_control.queue_move(
+                    actor_of(inter),
+                    [self.current_track.unique_id],
+                    position=int(inter.text_values["queue_move_position"]) or 1,
+                )
+                await finish(inter, player, result)
+                player.update = True
 
                 self.update_pages(reset_page=False)
 

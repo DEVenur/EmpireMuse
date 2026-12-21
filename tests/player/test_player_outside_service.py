@@ -15,7 +15,7 @@ from empiremuse.music_cog import radio_guard
 from empiremuse.music_cog.player_control import actor_of, refusal
 from empiremuse.player.results import Refused
 from empiremuse.utils.music import checks
-from empiremuse.utils.music.errors import GenericError, NoVoice
+from empiremuse.utils.music.errors import GenericError, NotDJorStaff, NoVoice
 from empiremuse.utils.music.interactions.player_views import QueueInteraction
 from empiremuse.utils.others import CustomContext
 from tests.player.test_player_commands_match_service import STATES, build, same_error, snapshot
@@ -167,15 +167,8 @@ def rule_world(who, restricted):
     return world
 
 
-CLEAR = dict.fromkeys(("song_author", "user", "playlist", "min_duration", "max_duration", "amount"))
-CLEAR |= {"duplicates": False, "range_start": 0, "range_end": 0, "absent_members": False}
-
-
 def queue_world():
-    tracks = [song("a", 2), song("b", 2)]
-    for track in tracks:
-        vars(track).update(author="Artista", thumb="", playlist_name="", playlist_url="")
-    return World(people=2, queue=tracks)
+    return World(people=2, queue=[song("a", 2), song("b", 2)])
 
 
 async def ask(world, inter=None, **kwargs):
@@ -272,24 +265,44 @@ async def test_a_request_dropped_at_the_radio_confirmation_promotes_nobody(confi
     assert world.player.dj == ({1} if confirmed else set())
 
 
-@pytest.mark.parametrize(("song_name", "position", "changes"), [("b", 1, True), ("a", 1, False)])
-async def test_moving_a_song_to_the_place_it_already_has_promotes_nobody(song_name, position, changes):
-    world = queue_world()
-    inter = click(world, 1, disnake.ApplicationCommandInteraction)
-    await ask(world, inter, by_command=True)
-    await Music.do_move(world.cog(Music), inter, position=position, song_name=f"Música {song_name}")
-    await checks.accept_dj(inter, by_command=True)
-    assert world.player.dj == ({1} if changes else set())
+async def move_by_modal(world, position):
+    """O número escrito na janela "mover" da lista de fila, com a música ``a`` escolhida; devolve o erro que o tratador recebe."""
+    view = QueueInteraction.__new__(QueueInteraction)
+    view.bot, view.user, view.current_track = world.bot, NS(guild=world.guild), world.player.queue[0]
+    view.current_page, view.max_page, view.message = 0, 0, object()
+    view.update_pages, view.update_embed, view.embed = lambda reset_page: None, lambda: None, None
+    errors = []
+    world.bot.get_slash_command = {"move": NS(checks=[], _buckets=NS(_cooldown=None))}.get
+    world.bot.dispatch = lambda event, inter, error: errors.append(error)
+    inter = click(world, 1, disnake.ModalInteraction, text_values={"queue_move_position": str(position)})
+    inter.data = NS(custom_id="queue_move_modal")
+    await view.modal_handler(inter)
+    return errors[0] if errors else None
 
 
-@pytest.mark.parametrize(("song_name", "removes"), [("Música a", True), ("inexistente", False)])
-async def test_clearing_the_queue_without_removing_a_song_promotes_nobody(song_name, removes):
+@pytest.mark.parametrize(
+    ("dj", "position", "error", "order"),
+    [(True, 2, None, "ba"), (True, 1, None, "ab"), (True, 0, None, "ab"), (False, 2, NotDJorStaff, "ab")],
+    ids=["moves", "already_there", "zero_is_the_first", "not_a_dj"],
+)
+async def test_the_move_window_of_the_queue_list_follows_the_move_rule(dj, position, error, order):
     world = queue_world()
+    world.dj_role, world.people[1].roles = {1}, [NS(id=777)] if dj else []
+    answer = await move_by_modal(world, position)
+    assert (type(answer) if answer else None) is error
+    assert "".join(t.unique_id for t in world.player.queue) == order and world.player.dj == set()
+
+
+@pytest.mark.parametrize(("value", "promoted"), [(3, True), (2, False)])
+async def test_setting_the_repeats_the_song_already_has_promotes_nobody(value, promoted):
+    world = World(people=2, requester=2)
+    world.player.current.track_loops = world.player.current.info["extra"]["track_loops"] = 2
+    vars(world.player.current).update(thumb="")
     inter = click(world, 1, disnake.ApplicationCommandInteraction)
     await ask(world, inter, by_command=True)
-    await Music.clear.callback(world.cog(Music), inter, **CLEAR | {"song_name": song_name})
+    await Music.loop_amount.callback(world.cog(Music), inter, value=value)
     await checks.accept_dj(inter, by_command=True)
-    assert world.player.dj == ({1} if removes else set())
+    assert world.player.dj == ({1} if promoted else set())
 
 
 # ---------------------------------------------------------------------- a resposta adiada

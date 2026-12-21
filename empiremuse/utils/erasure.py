@@ -266,6 +266,8 @@ class ErasureService:
             int(cache.pop(user_id, None) is not None)
             for cache in (self.pool.lastfm_sessions, self.pool.user_prefix_cache)
         )
+        if (control := getattr(self.pool, "player_control", None)) is not None:
+            control.forget_user(user_id)  # o desfazer da fila guarda músicas pedidas por ele
         closed = await self._close_connections(user_id)
         return StoreResult(popped + closed.count, closed.ok)
 

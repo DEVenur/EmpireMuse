@@ -1506,6 +1506,8 @@
   "skin.command_log": "{mention} changed the player skin.",
   "player.control.busy": "**Another player action is in progress.** Try again in a moment.",
   "player.control.track_changed": "**The song changed before your request.** Check the player and try again.",
+  "player.control.queue_changed": "**The queue changed before your request.** Check the queue and try again.",
+  "player.control.undo_expired": "**That can no longer be undone.**",
   "player.control.bot_unavailable": "**I'm reconnecting to Discord.** Try again in a moment.",
   "player.control.refused": "**That can't be done right now.**"
 }

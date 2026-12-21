@@ -32,6 +32,10 @@ def song(uid: str, requester: int = 1, *, duration: int = 200_000, autoplay: boo
         title=f"Música {uid}",
         uri=f"https://example.com/{uid}",
         search_uri="",
+        author="Artista",
+        thumb="",
+        playlist_name="",
+        playlist_url="",
     )
 
 
@@ -43,7 +47,8 @@ class Player:
         self.votes, self.loop, self.locked, self.is_closing, self.paused = SongVotes(), False, False, False, False
         self.dj, self.named_dj, self.player_creator, self.restrict_mode = set(), set(), None, False
         self.control_lock, self.position, self.keep_connected, self.autoplay = ControlLock(), 0, False, False
-        self.radio_mode = self.station = self.radio_id = None
+        self.radio_mode = self.station = self.radio_id = self.queue_undo = None
+        self.radio_epoch = 0
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
         self.controller_link, self.static, self.text_channel = "", False, None
@@ -125,7 +130,7 @@ class World:
             music=NS(players={}),
             get_data=AsyncMock(return_value={"djroles": ["777"]}),
             is_owner=AsyncMock(return_value=False),
-            config={"YOUTUBE_TRACK_COOLDOWN": 0},
+            config={"YOUTUBE_TRACK_COOLDOWN": 0, "QUEUE_MAX_ENTRIES": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
             get_color=lambda *_: 0,
         )

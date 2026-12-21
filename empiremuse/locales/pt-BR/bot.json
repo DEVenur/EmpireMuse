@@ -1524,6 +1524,8 @@
   "skin.command_log": "{mention} alterou a skin do player.",
   "player.control.busy": "**Outra ação no player está em andamento.** Tente de novo em instantes.",
   "player.control.track_changed": "**A música mudou antes do seu pedido.** Confira o player e tente de novo.",
+  "player.control.queue_changed": "**A fila mudou antes do seu pedido.** Confira a fila e tente de novo.",
+  "player.control.undo_expired": "**Não dá mais para desfazer.**",
   "player.control.bot_unavailable": "**Estou me reconectando ao Discord.** Tente de novo em instantes.",
   "player.control.refused": "**Não foi possível fazer isso agora.**"
 }

@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 import logging
-from random import shuffle
 from typing import Union, Optional
 
 import disnake
@@ -36,8 +35,10 @@ from empiremuse.music_cog.shared import (
     remove_mc,
     queue_manipulation_cd,
 )
-from empiremuse.music_cog.queue_clear_steps import _qc_filters, _qc_range, _qc_remove, _qc_report
-from empiremuse.music_cog.queue_move_steps import _qm_filter_texts, _qm_filters, _qm_move, _qm_range, _qm_select
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish
+from empiremuse.music_cog.queue_clear_steps import _qc_filters, _qc_range, _qc_report
+from empiremuse.music_cog.queue_filters import select_tracks
+from empiremuse.music_cog.queue_move_steps import _qm_filter_texts, _qm_filters, _qm_move, _qm_range
 from empiremuse.music_cog.queue_state import ClearState, MoveState
 
 logger = logging.getLogger(__name__)
@@ -51,26 +52,20 @@ class QueueGroupMixin:
     async def q(self, inter):
         pass
 
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
         name="shuffle",
         aliases=["sf", "misturar"],
         only_voiced=True,
-        cooldown=queue_manipulation_cd,
-        max_concurrency=remove_mc,
     )
     async def shuffle_legacy(self, ctx: CustomContext):
         await self.shuffle_.callback(self, inter=ctx)
 
-    @is_dj()
     @q.sub_command(
         name="shuffle",
         description=localized("cmd.queue.shuffle.description"),
         extras={"only_voiced": True},
-        cooldown=queue_manipulation_cd,
-        max_concurrency=remove_mc,
     )
     async def shuffle_(self, inter: disnake.ApplicationCommandInteraction):
         try:
@@ -80,13 +75,10 @@ class QueueGroupMixin:
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
-        if len(player.queue) < 3:
-            raise GenericError(await guild_text(bot, inter.guild, "legacy.queue.shuffle_min"))
+        reply = Reply(self, inter)
+        await finish(inter, player, await control_of(self).queue_shuffle(actor_of(inter), on_wait=reply.wait))
 
-        shuffle(player.queue)
-
-        await self.interaction_message(
-            inter,
+        await reply.message(
             [
                 await guild_text(bot, inter.guild, "legacy.queue.shuffle_log"),
                 await guild_text(bot, inter.guild, "legacy.queue.shuffle_msg", user=inter.author.mention),
@@ -94,7 +86,6 @@ class QueueGroupMixin:
             emoji="🔀",
         )
 
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
@@ -107,7 +98,6 @@ class QueueGroupMixin:
     async def reverse_legacy(self, ctx: CustomContext):
         await self.reverse.callback(self=self, inter=ctx)
 
-    @is_dj()
     @q.sub_command(
         description=localized("cmd.queue.reverse.description"),
         extras={"only_voiced": True},
@@ -122,12 +112,9 @@ class QueueGroupMixin:
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
-        if len(player.queue) < 2:
-            raise GenericError(await guild_text(bot, inter.guild, "legacy.queue.reverse_min"))
-
-        player.queue.reverse()
-        await self.interaction_message(
-            inter,
+        reply = Reply(self, inter)
+        await finish(inter, player, await control_of(self).queue_reverse(actor_of(inter), on_wait=reply.wait))
+        await reply.message(
             txt=[
                 await guild_text(bot, inter.guild, "legacy.queue.reverse_log"),
                 await guild_text(bot, inter.guild, "legacy.queue.reverse_msg", user=inter.author.mention),
@@ -287,7 +274,6 @@ class QueueGroupMixin:
 
     clear_flags = CommandArgparse(parents=[adv_queue_flags])
 
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
@@ -295,8 +281,6 @@ class QueueGroupMixin:
         aliases=["limpar"],
         only_voiced=True,
         extras={"flags": clear_flags},
-        cooldown=queue_manipulation_cd,
-        max_concurrency=remove_mc,
     )
     async def clear_legacy(self, ctx: CustomContext, *, flags: str = ""):
         args, unknown = ctx.command.extras["flags"].parse_known_args(flags.split())
@@ -318,15 +302,12 @@ class QueueGroupMixin:
         )
 
     @check_queue_loading()
-    @is_dj()
     @has_player()
     @check_voice()
     @q.sub_command(
         name="clear",
         description=localized("cmd.queue.clear.description"),
         extras={"only_voiced": True},
-        cooldown=queue_manipulation_cd,
-        max_concurrency=remove_mc,
     )
     async def clear(
         self,
@@ -409,8 +390,20 @@ class QueueGroupMixin:
         )
         await _qc_filters(self, req)
 
-        if not req.filters and not req.range_start and not req.range_end:
-            req.player.queue.clear()
+        reply, chosen = Reply(self, inter), None
+        whole = not req.filters and not req.range_start and not req.range_end
+        if not whole:
+            await _qc_range(self, req)
+            req.tracklist = select_tracks(req, req.song_list)
+            if not req.tracklist:
+                await inter.send(await guild_text(inter.bot, inter.guild, "legacy.queue.none_found"), ephemeral=True)
+                return
+            chosen = [track.unique_id for track in req.tracklist]
+
+        result = await control_of(self).queue_clear(actor_of(inter), track_ids=chosen, on_wait=reply.wait)
+        await finish(inter, req.player, result)
+
+        if whole:
             req.txt = [
                 await guild_text(req.inter.bot, req.inter.guild, "legacy.queue.clear_log"),
                 await guild_text(
@@ -419,19 +412,15 @@ class QueueGroupMixin:
             ]
 
         else:
-            await _qc_range(self, req)
-
-            _qc_remove(self, req)
-
-            if await _qc_report(self, req):
-                return
+            req.tracklist = result.fields["tracks"]
+            await _qc_report(self, req)
 
         try:
             kwargs = {"thumb": req.tracklist[0].thumb}
         except IndexError:
             kwargs = {}
 
-        await self.interaction_message(req.inter, req.txt, emoji="♻️", **kwargs)
+        await reply.message(req.txt, emoji="♻️", **kwargs)
 
     move_queue_flags = CommandArgparse(parents=[adv_queue_flags])
 
@@ -445,7 +434,6 @@ class QueueGroupMixin:
     )
 
     @check_queue_loading()
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
@@ -484,7 +472,6 @@ class QueueGroupMixin:
         )
 
     @check_queue_loading()
-    @is_dj()
     @has_player()
     @check_voice()
     @commands.slash_command(
@@ -618,21 +605,22 @@ class QueueGroupMixin:
         )
         await _qm_filters(self, req)
 
-        before = [*req.player.queue, *req.player.queue_autoplay]
-
         await _qm_range(self, req)
 
         if not req.tracklist:
-            _qm_select(self, req)
+            req.tracklist = select_tracks(req, req.song_list)
 
         if not req.tracklist:
             raise GenericError(await guild_text(inter.bot, inter.guild, "legacy.queue.no_filter_match"))
 
-        for req.t in reversed(req.tracklist):
-            req.insert_func(req.position - 1, req.t)
-
-        if before == [*req.player.queue, *req.player.queue_autoplay]:
-            drop_dj(inter)  # as músicas já estavam nesta posição
+        req.reply = Reply(self, inter)
+        result = await control_of(self).queue_move(
+            actor_of(inter),
+            [track.unique_id for track in req.tracklist],
+            position=req.position,
+            on_wait=req.reply.wait,
+        )
+        await finish(inter, req.player, result)
 
         await _qm_filter_texts(self, req)
 

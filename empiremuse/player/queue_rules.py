@@ -1,0 +1,57 @@
+"""Regras puras da fila: o teto de músicas (PT-21), de quem é uma música e a conta do desfazer.
+
+``MAX_QUEUE_TECHNICAL`` vale sempre, também com ``QUEUE_MAX_ENTRIES`` em 0 e para o dono do bot, que só não tem a opção.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+MAX_QUEUE_TECHNICAL = 2000
+UNDO_WINDOW_S = 30
+
+
+def queue_room(length: int, option: int, *, owner: bool = False) -> int:
+    """Quantas músicas ainda entram numa fila de ``length``. ``option``: ``QUEUE_MAX_ENTRIES`` (0 = sem opção)."""
+    limit = MAX_QUEUE_TECHNICAL if owner or option <= 0 else min(option, MAX_QUEUE_TECHNICAL)
+    return max(0, limit - length)
+
+
+def owns(track: Any, user_id: int) -> bool:
+    """A música é da pessoa que a pediu; as sugestões do autoplay e da estação não são de ninguém."""
+    return not track.autoplay and track.requester == user_id
+
+
+@dataclass(frozen=True)
+class Undo:
+    """O que a última ação que tem volta tirou da fila (``taken``: posição e música, em ordem) e, no ``replace``, os ids que ela pôs
+    (``added``). ``until``: relógio do serviço. ``radio_epoch``: uma rádio ou estação que começou depois descartou a fila de antes.
+    ``autoplay``: as músicas são das sugestões, não da fila."""
+
+    id: str
+    user_id: int
+    until: float
+    radio_epoch: int
+    taken: tuple[tuple[int, Any], ...]
+    added: frozenset[str] = frozenset()
+    autoplay: bool = False
+
+
+def restore(items: Sequence[Any], undo: Undo, room: int) -> tuple[list[Any], int, int]:
+    """A fila depois do desfazer, quantas músicas voltaram e quantas não couberam. ``room``: o que cabe além de ``items``."""
+    kept = [track for track in items if track.unique_id not in undo.added]
+    present = {track.unique_id for track in kept}
+    missing = [(position, track) for position, track in undo.taken if track.unique_id not in present]
+    back = missing[: max(0, room + len(items) - len(kept))]
+    for position, track in back:
+        kept.insert(position, track)
+    return kept, len(back), len(missing) - len(back)
+
+
+def placed(items: Sequence[Any], chosen: Collection[str], index: int) -> list[Any]:
+    """As músicas ``chosen``, juntas e na ordem da fila, no lugar ``index`` contado sem elas."""
+    moving = [track for track in items if track.unique_id in chosen]
+    rest = [track for track in items if track.unique_id not in chosen]
+    return [*rest[:index], *moving, *rest[index:]]

@@ -3,6 +3,7 @@ ainda tem) e pelo serviço. Dois mundos iguais: num roda o comando, no outro o s
 serviço vira, e o efeito no player é o mesmo."""
 
 import asyncio
+import random
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
@@ -20,6 +21,9 @@ from tests.support.player_world import World, song
 
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+NO_FILTERS = dict.fromkeys(("song_name", "song_author", "user", "playlist", "min_duration", "max_duration", "amount"))
+NO_FILTERS |= {"duplicates": False, "range_start": 0, "range_end": 0, "absent_members": False}
 
 # operação: (comando com os argumentos que o botão ou a barra mandam, chamada do serviço, ação dos textos de voto)
 ROWS = {
@@ -54,6 +58,38 @@ ROWS = {
     "autoplay": (lambda cog, i: Music.autoplay.callback(cog, i), lambda w, a: w.service.autoplay(a), "skip"),
     "volume": (lambda cog, i: Music.volume.callback(cog, i, value=50), lambda w, a: w.service.volume(a, 50), "skip"),
     "stop": (lambda cog, i: Music.stop.callback(cog, i), lambda w, a: w.do.stop(a), "stop"),
+    "queue_remove": (
+        lambda cog, i: Music.remove.callback(cog, i, query="Música c", case_sensitive=False),
+        lambda w, a: w.do.queue_remove(a, ["c"]),
+        "skip",
+    ),
+    "own_remove": (
+        lambda cog, i: Music.remove.callback(cog, i, query="Música d", case_sensitive=False),
+        lambda w, a: w.do.queue_remove(a, ["d"]),
+        "skip",
+    ),
+    "queue_move": (
+        lambda cog, i: Music.do_move(cog, i, position=1, song_name="Música c"),
+        lambda w, a: w.do.queue_move(a, ["c"], position=1),
+        "skip",
+    ),
+    "queue_shuffle": (lambda cog, i: Music.shuffle_.callback(cog, i), lambda w, a: w.do.queue_shuffle(a), "skip"),
+    "queue_reverse": (lambda cog, i: Music.reverse.callback(cog, i), lambda w, a: w.do.queue_reverse(a), "skip"),
+    "queue_rotate": (
+        lambda cog, i: Music.rotate.callback(cog, i, query="Música c", case_sensitive=False),
+        lambda w, a: w.do.queue_rotate(a, "c"),
+        "skip",
+    ),
+    "queue_clear": (
+        lambda cog, i: Music.clear.callback(cog, i, **NO_FILTERS),
+        lambda w, a: w.do.queue_clear(a),
+        "skip",
+    ),
+    "clear_own": (
+        lambda cog, i: Music.clear.callback(cog, i, **NO_FILTERS | {"user": NS(id=1, mention="<@1>")}),
+        lambda w, a: w.do.queue_clear(a, track_ids=["d"]),
+        "skip",
+    ),
 }
 COMMANDS = {
     "vote_skip": Music.voteskip,
@@ -67,15 +103,23 @@ COMMANDS = {
     "autoplay": Music.autoplay,
     "volume": Music.volume,
     "stop": Music.stop,
+    "queue_remove": Music.remove,
+    "own_remove": Music.remove,
+    "queue_move": Music.move,
+    "queue_shuffle": Music.shuffle_,
+    "queue_reverse": Music.reverse,
+    "queue_rotate": Music.rotate,
+    "queue_clear": Music.clear,
+    "clear_own": Music.clear,
 }
 
 
 def build(state):
-    """A pessoa 1 age; a música atual é da pessoa 2 (salvo ``requester``) e a fila tem músicas das pessoas 2 e 3."""
+    """A pessoa 1 age; a música atual é da pessoa 2 (salvo ``requester``) e a fila tem músicas das pessoas 2, 3 e 1."""
     world = World(
         people=3,
         requester=1 if state == "requester" else 2,
-        queue=[song("b", 2), song("c", 3)],
+        queue=[song("b", 2), song("c", 3), song("d", 1)],
         dj_role={1} if state == "real_dj" else (),
         restrict_mode=state == "restricted",
         locked=state == "loading",
@@ -142,6 +186,7 @@ STATES += ["no_song", "radio", "radio_restricted", "bot_away", "stage", "youtube
 @pytest.mark.parametrize("op", list(ROWS))
 async def test_same_actor_and_state_same_answer_by_command_and_service(op, state, monkeypatch):
     monkeypatch.setattr(disnake.utils, "utcnow", lambda: NOW)
+    monkeypatch.setattr(random, "sample", lambda tracks, size: tracks[::-1])
     command_world, service_world = build(state), build(state)
     error = await by_command(op, command_world, monkeypatch)
     result = await ROWS[op][1](service_world, actor_of(service_world.inter(1)))

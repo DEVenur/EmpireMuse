@@ -13,7 +13,6 @@ class MoveState:
         "filters",
         "final_filters",
         "indexes",
-        "insert_func",
         "inter",
         "max_duration",
         "min_duration",
@@ -23,10 +22,10 @@ class MoveState:
         "position",
         "range_end",
         "range_start",
+        "reply",
         "song_author",
         "song_list",
         "song_name",
-        "t",
         "tracklist",
         "txt",
         "user",
@@ -68,11 +67,10 @@ class MoveState:
         self.filters = None
         self.final_filters = None
         self.indexes = None
-        self.insert_func = None
         self.player = None
         self.playlist_hyperlink = None
         self.song_list = None
-        self.t = None
+        self.reply = None
         self.tracklist = None
         self.txt = None
 
@@ -83,9 +81,6 @@ class ClearState:
     __slots__ = (
         "absent_members",
         "amount",
-        "amount_counter",
-        "deleted_tracks",
-        "duplicated_titles",
         "duplicates",
         "filters",
         "final_filters",
@@ -133,9 +128,6 @@ class ClearState:
         self.range_start = range_start
         self.range_end = range_end
         self.absent_members = absent_members
-        self.amount_counter = None
-        self.deleted_tracks = None
-        self.duplicated_titles = None
         self.filters = None
         self.final_filters = None
         self.player = None

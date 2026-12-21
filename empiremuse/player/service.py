@@ -36,6 +36,7 @@ from empiremuse.player.authority import (
 )
 from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
 from empiremuse.player.control_lock import LockBusy, OnWait
+from empiremuse.player.queue_ops import QueueOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
 from empiremuse.rules.radio_mode import Actor as RadioActor
@@ -49,7 +50,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LOCK_WAIT_S = 2.0
-BUCKETS = {"end": (4, 13), "pause": (2, 7), "seek": (2, 10), "loop": (3, 5), "autoplay": (2, 15)}
+BUCKETS = {"end": (4, 13), "pause": (2, 7), "seek": (2, 10), "loop": (3, 5), "autoplay": (2, 15), "queue": (2, 15)}
+SERVER_BUCKETS = frozenset({"queue"})  # um contador por servidor, não por pessoa
 VOTE_ORDER = (EndAction.STOP, EndAction.SKIP, EndAction.BACK)
 
 Announce = Optional[Callable[[Result], Awaitable[Any]]]
@@ -83,6 +85,14 @@ SPECS = {
     "volume": Spec(on_song=False),  # o intervalo do volume fica no cog (exceção da tabela I1b)
     "stop": Spec(needs_song=False, bot_away=True),
     "name_dj": Spec(needs_song=False, on_song=False),
+    "queue_remove": Spec(needs_song=False, on_song=False),
+    "queue_shuffle": Spec(needs_song=False, bucket="queue", on_song=False),
+    "queue_clear": Spec(needs_song=False, locked=True, bucket="queue", on_song=False),
+    # o intervalo destas fica no cog (exceção da tabela I1b)
+    "queue_move": Spec(needs_song=False, locked=True, on_song=False),
+    "queue_rotate": Spec(needs_song=False, locked=True, on_song=False),
+    "queue_reverse": Spec(needs_song=False, on_song=False),
+    "queue_undo": Spec(needs_song=False, locked=True, on_song=False),
 }
 PASSED_TEXT = {
     EndAction.SKIP: "legacy.skip.vote_passed",
@@ -128,7 +138,7 @@ def in_radio(player: Any) -> bool:
     return getattr(player, "radio_mode", None) is not None
 
 
-class PlayerControlService:
+class PlayerControlService(QueueOps):
     def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
         self.pool = pool
         self.now = now
@@ -222,7 +232,7 @@ class PlayerControlService:
 
     def _spend(self, name: str, ctx: Ctx) -> Optional[Refused]:
         rate, per = BUCKETS[name]
-        now, key = self.now(), (name, ctx.call.guild_id, ctx.actor.user_id)
+        now, key = self.now(), (name, ctx.call.guild_id, 0 if name in SERVER_BUCKETS else ctx.actor.user_id)
         self._buckets = {k: kept for k, kept in self._buckets.items() if kept[1] > now}
         bucket, until = self._buckets.get(key) or (commands.Cooldown(rate, per), 0.0)
         if retry := bucket.update_rate_limit(now):

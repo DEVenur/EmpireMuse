@@ -36,13 +36,17 @@ UNCHANGED = {
     "already_paused": "playback.pause.already",
     "not_paused": "playback.resume.not_paused",
     "loop_active": "playback.loop.already_active",
+    "queue_empty": "legacy.queue.empty",
+    "queue_shuffle_min": "legacy.queue.shuffle_min",
+    "queue_reverse_min": "legacy.queue.reverse_min",
 }
 SIMPLE = {
     "not_seekable": "playback.seek.livestream",
     "radio_active": "jukebox.radio.loop_refused",
     "out_of_range": "playback.volume.out_of_range",
     "track_changed": "player.control.track_changed",
-    "queue_changed": "player.control.track_changed",
+    "queue_changed": "player.control.queue_changed",
+    "undo_expired": "player.control.undo_expired",
     "bot_unavailable": "player.control.bot_unavailable",
 }
 

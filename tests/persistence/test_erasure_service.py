@@ -8,6 +8,8 @@ import builtins
 import logging
 from copy import deepcopy
 
+from types import SimpleNamespace
+
 import pytest
 import pytest_asyncio
 
@@ -394,10 +396,13 @@ async def test_memoria_caches_rpc_e_sessoes_do_painel_so_do_alvo(mundo):
     ids = [loja.create(_usuario(ALVO), ()) for _ in range(3)] + [loja.create(_usuario(outro), ())]
     mundo.pool.lastfm_sessions.update({ALVO: {"sessionkey": SEGREDO_CHAVE}, outro: {"sessionkey": "x"}})
     mundo.pool.user_prefix_cache.update({ALVO: "!", outro: "?"})
+    esquecidos = []
+    mundo.pool.player_control = SimpleNamespace(forget_user=esquecidos.append)
 
     relatorio = await apagar(mundo)
 
     assert mundo.rpc_fechados == [ALVO, ALVO]  # passo 2 e passo 5
+    assert esquecidos == [ALVO]  # o desfazer da fila guarda músicas pedidas por ele
     assert mundo.pool.lastfm_sessions == {outro: {"sessionkey": "x"}} and mundo.pool.user_prefix_cache == {outro: "?"}
     assert [loja.get(sid) is None for sid in ids] == [True, True, True, False]
     assert relatorio.counts["memory"] == 7  # 2 caches + RPC + 3 sessões, e o RPC falso "fecha" de novo no passo 5
