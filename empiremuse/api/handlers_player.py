@@ -116,9 +116,7 @@ class PlayerWriteHandler(DataHandler):
 
         await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
 
-    async def put_in_queue(
-        self, actor: Actor, tracks: list[Any], placement: Placement, touched: list[bool]
-    ) -> Result:
+    async def put_in_queue(self, actor: Actor, tracks: list[Any], placement: Placement, touched: list[bool]) -> Result:
         """Pela porta única (``enqueue``), que decide tudo. ``touched`` recebe o que o ``on_write`` do serviço diz."""
         entered: list[Done] = []
 
