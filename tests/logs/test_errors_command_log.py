@@ -125,6 +125,17 @@ class TestSlash:
         assert TEXTO_LIVRE not in linha
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("extras", "escolhas"), [({"skip_music_bot": True}, 0), ({}, 1)])
+    async def test_so_o_comando_que_nao_toca_dispensa_o_bot_de_musica(self, fechamentos, extras, escolhas):
+        """O ``/player`` abre mesmo com o principal numa rádio e nenhuma reserva livre; o registro de uso continua."""
+        inter = inter_com_opcoes()
+        inter.application_command.extras = extras
+
+        assert await fechamentos["check"](inter) is True
+
+        assert (client.check_pool_bots.await_count, len(fechamentos["linhas"])) == (escolhas, 1)
+
+    @pytest.mark.asyncio
     async def test_a_secret_named_option_is_masked(self, fechamentos):
         inter = inter_com_opcoes()
         inter.filled_options = {"token": "valor-privado-N4"}

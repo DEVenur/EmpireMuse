@@ -535,6 +535,8 @@
   "most_played.hidden": "✅ Song hidden from the most played (`{key}`). Only `mostplayed show` brings it back.",
   "most_played.shown": "✅ The song can appear in the most played again (`{key}`).",
   "most_played.not_hidden": "This song was not hidden (`{key}`).",
+  "activity.failed": "❌ I couldn't open the player here in Discord. Use the panel: <{url}>",
+  "activity.failed_no_panel": "❌ I couldn't open the player here in Discord. Try again in a moment.",
   "most_played.bad_target": "Give the song link (YouTube, SoundCloud, Spotify, Deezer or another accepted site) or its key.",
   "most_played.failed": "❌ The database did not answer. Nothing was confirmed; try again.",
   "playlists.scope.jukebox": "Jukebox",

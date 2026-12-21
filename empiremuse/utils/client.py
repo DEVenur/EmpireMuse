@@ -1488,6 +1488,9 @@ class BotPool:
                         "Use em algum servidor onde há bot compatível adicionado."
                     )
 
+                if inter.application_command.extras.get("skip_music_bot") is True:
+                    return True  # o comando não toca nada (``/player``): não há bot de música a escolher
+
                 if not allow_private and not isinstance(inter.guild, disnake.Guild):
                     available_bot = False
 

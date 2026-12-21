@@ -11,7 +11,7 @@ import disnake
 import pytest
 from disnake.ext import commands
 
-from empiremuse.cogs import legacy_cmds
+from empiremuse.cogs import activity, legacy_cmds
 from empiremuse.utils import command_sync
 from empiremuse.utils.client import BotCore
 
@@ -537,3 +537,70 @@ async def test_the_owner_reload_answers_why_the_commands_were_not_updated(monkey
 
     assert "não confirmada" in answer and "código 50240" in answer
     assert "e mais 45" in answer and "servidor 5:" not in answer
+
+
+# ---------------------------------------------------------------------- /player (Activity): só onde o dono listou
+
+HOME = 555_000_000_000_000_001
+ACTIVITY_OFF = [
+    {"ACTIVITY_ENABLED": False, "ACTIVITY_COMMAND_GUILDS": str(HOME)},
+    {"ACTIVITY_ENABLED": False, "ACTIVITY_COMMAND_GUILDS": "all"},
+    {"ACTIVITY_ENABLED": True, "ACTIVITY_COMMAND_GUILDS": ""},
+    {"ACTIVITY_ENABLED": True, "ACTIVITY_COMMAND_GUILDS": "all,meu servidor"},
+]
+
+
+def with_activity(bot, enabled=True, guilds=str(HOME)):
+    bot.config = {"ACTIVITY_ENABLED": enabled, "ACTIVITY_COMMAND_GUILDS": guilds}
+    activity.setup(bot)
+    return bot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", ACTIVITY_OFF)
+async def test_without_the_activity_or_its_servers_the_published_commands_do_not_change(marker, config):
+    before = SyncBot(FakeHTTP([ENTRY_POINT]))
+    await before.sync_app_commands(force=True)
+    published = before.http.published
+
+    bot = with_activity(SyncBot(FakeHTTP()), config["ACTIVITY_ENABLED"], config["ACTIVITY_COMMAND_GUILDS"])
+    bot.http.published = copy.deepcopy(published)
+    assert await bot.sync_app_commands(force=True) == []
+
+    assert (bot.http.puts, bot.http.gets, bot.http.published) == ([], 1, published)
+
+
+@pytest.mark.asyncio
+async def test_player_goes_only_to_the_listed_server_and_the_globals_and_the_entry_points_stay(marker):
+    bot = with_activity(SyncBot(FakeHTTP()))
+    bot.http.published = {None: published_by(SyncBot(FakeHTTP()), ENTRY_POINT), HOME: [ENTRY_POINT]}
+
+    assert await bot.sync_app_commands(force=True) == []
+
+    [(scope, payload)] = bot.http.puts
+    assert (scope, identities(payload)) == (HOME, [(1, "player"), (4, "Launch")])
+    assert "guild_ids" not in payload[0] and payload[0]["contexts"] is None  # campo só de comando global
+    assert await bot.sync_app_commands(force=True) == [] and len(bot.http.puts) == 1
+
+
+@pytest.mark.asyncio
+async def test_all_makes_player_a_global_command_for_servers_only(marker):
+    bot = with_activity(SyncBot(FakeHTTP([ENTRY_POINT])), guilds=" ALL ")
+
+    await bot.sync_app_commands(force=True)
+
+    [(scope, payload)] = bot.http.puts
+    [player] = [command for command in payload if command["name"] == "player"]
+    assert (scope, player["contexts"], player["integration_types"]) == (None, [0], [0])
+    assert identities(payload) == sorted([*OWN, (1, "player"), (4, "Launch")])
+
+
+def test_a_reserve_never_has_player_and_a_reload_does_not_repeat_it():
+    reserve = SyncBot(FakeHTTP())
+    reserve.is_reserve = True
+    assert with_activity(reserve).get_slash_command("player") is None
+
+    main = with_activity(SyncBot(FakeHTTP()))
+    activity.teardown(main)
+    assert main.get_slash_command("player") is None
+    assert with_activity(main).get_slash_command("player").guild_ids == (HOME,)
