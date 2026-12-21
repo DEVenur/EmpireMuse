@@ -4,11 +4,10 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
-from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, vote_lines
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, seen_track, vote_lines
 from empiremuse.music_cog.radio_guard import ask_leave_radio
 from empiremuse.i18n import localized
 from empiremuse.player.results import Refused, Result, Voted
-from empiremuse.player.service import track_id_of
 from empiremuse.rules.skip_vote import drop
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -115,7 +114,7 @@ class SkipMixin:
             guild = bot.get_guild(inter.guild_id)
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-        seen = track_id_of(player)  # a música que a pessoa viu, lida antes de qualquer espera
+        seen = seen_track(inter, player)  # a música que a pessoa viu, lida antes de qualquer espera
         reply = Reply(self, inter)
 
         if query:
@@ -231,7 +230,7 @@ class SkipMixin:
             bot = inter.bot
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-        seen = track_id_of(player)
+        seen = seen_track(inter, player)
         service, actor, reply = control_of(self), actor_of(inter), Reply(self, inter)
         ui = inter if isinstance(inter, disnake.MessageInteraction) else None
 

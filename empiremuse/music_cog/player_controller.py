@@ -60,6 +60,7 @@ from empiremuse.music_cog.controller_buttons import (
     _pc_command_args,
 )
 from empiremuse.music_cog.controller_state import ControllerState
+from empiremuse.music_cog.player_control import remember_seen
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,8 @@ logger = logging.getLogger(__name__)
 class PlayerControllerMixin:
     async def player_controller(self, interaction: disnake.MessageInteraction, control: str, **kwargs):
         req = ControllerState(interaction=interaction, control=control)
+        if interaction.guild_id:
+            remember_seen(self.bot, interaction)
         if not self.bot.bot_ready or not self.bot.is_ready():
             await req.interaction.send(
                 await guild_text(self.bot, req.interaction.guild, "legacy.controller.starting"), ephemeral=True

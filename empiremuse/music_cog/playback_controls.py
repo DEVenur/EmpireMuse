@@ -6,7 +6,7 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.i18n import localized
-from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, vote_lines
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, seen_track, vote_lines
 from empiremuse.player.results import Done, Result, Voted
 from empiremuse.player.service import track_id_of
 from empiremuse.rules.i18n import fit
@@ -137,7 +137,7 @@ class PlaybackControlsMixin:
             bot = inter.bot
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-        seen, reply = track_id_of(player), Reply(self, inter)
+        seen, reply = seen_track(inter, player), Reply(self, inter)
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
         result = await control_of(self).pause(actor_of(inter), expected_track=seen, on_wait=reply.wait)
@@ -165,7 +165,7 @@ class PlaybackControlsMixin:
             bot = inter.bot
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-        seen, reply = track_id_of(player), Reply(self, inter)
+        seen, reply = seen_track(inter, player), Reply(self, inter)
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
         # no modo rádio o serviço retoma o ao vivo de agora, não o que ficou no buffer (A6)
@@ -201,7 +201,7 @@ class PlaybackControlsMixin:
             bot = inter.bot
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-        seen, reply = track_id_of(player), Reply(self, inter)
+        seen, reply = seen_track(inter, player), Reply(self, inter)
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
         position = position.split(" | ")[0].replace(" ", ":")
@@ -363,7 +363,7 @@ class PlaybackControlsMixin:
         ),
     ):
         player: LavalinkPlayer = (getattr(inter, "music_bot", None) or inter.bot).music.players[inter.guild_id]
-        await self.apply_loop(inter, mode, track_id_of(player))
+        await self.apply_loop(inter, mode, seen_track(inter, player))
 
     async def apply_loop(self, inter, mode: str, seen: Optional[str]):
         try:

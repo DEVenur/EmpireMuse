@@ -362,7 +362,13 @@ async def favoritar_pelo_seletor(bot, titulo, url=URL_DA_MUSICA):
         guild=guild,
         tr=get_i18n().for_locale("pt-BR"),
         current=SimpleNamespace(
-            uri=url, title=titulo, album_url=None, album_name=None, playlist_url=None, playlist_name=None
+            unique_id="faixa",
+            uri=url,
+            title=titulo,
+            album_url=None,
+            album_name=None,
+            playlist_url=None,
+            playlist_name=None,
         ),
     )
     bot.music.players[SERVIDOR_DO_PLAYER] = player

@@ -3,6 +3,7 @@
 
 import asyncio
 from contextlib import AsyncExitStack
+from copy import copy
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -75,6 +76,33 @@ async def test_the_queue_list_does_not_restart_a_song_that_took_the_place_of_the
 
     seek = NS(checks=[ends], _buckets=NS(_cooldown=None))
     assert "A música mudou" in str(await press_play(world, click(world, 1), seek)) and world.player.done == []
+
+
+# ---------------------------------------------------------------------- os botões do player
+
+
+@pytest.mark.parametrize("control", ["musicplayer_skip", "musicplayer_pause", "musicplayer_back", "musicplayer_stop"])
+async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control):
+    """Entre o clique e o comando o bot lê a configuração do painel: a música que começou nesse meio não é a que a pessoa viu."""
+    world = build("real_dj")
+    world.player.paused = False
+    cog, inter, errors = world.cog(Music), click(world, 1), []
+
+    async def panel_config(_):
+        world.player.current = song("outra", 2)
+        return NS(message_id=None)
+
+    commands = {name: copy(getattr(Music, name)) for name in ("skip", "pause", "back", "stop")}
+    for command in commands.values():
+        command.cog = cog
+    world.pool.servers = NS(jukebox=NS(get=panel_config))
+    world.player.message = inter.message = NS(id=5)
+    world.player.interaction_cooldown = False
+    vars(cog.bot).update(bot_ready=True, is_ready=lambda: True, get_slash_command=commands.get)
+    cog.bot.dispatch = lambda event, inter, error: errors.append(error)
+    cog.player_interaction_concurrency = NS(acquire=AsyncMock(), release=AsyncMock())
+    await cog.player_controller(inter, control)
+    assert "A música mudou" in str(errors[0]) and world.player.done == []
 
 
 # ---------------------------------------------------------------------- a regra de DJ dos outros comandos

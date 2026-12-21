@@ -8,9 +8,8 @@ from disnake.ext import commands
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.utils.music.live_mark import is_live, without_live
 from empiremuse.i18n import localized
-from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, vote_lines
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, seen_track, vote_lines
 from empiremuse.player.results import Refused, Result, Voted
-from empiremuse.player.service import track_id_of
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -300,7 +299,7 @@ class PlayerSessionMixin:
             inter_destroy = inter
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-        seen = track_id_of(player)
+        seen = seen_track(inter, player)
 
         try:
             ephemeral = player.text_channel.id == inter.channel_id and player.static

@@ -10,6 +10,7 @@ from disnake.ext import commands
 
 from empiremuse.player.call import bot_channel
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
+from empiremuse.player.service import track_id_of
 from empiremuse.utils.music.checks import get_available_bots_info, post_dj_added
 from empiremuse.utils.music.converters import time_format
 from empiremuse.utils.music.errors import DiffVoiceChannel, GenericError, NoPlayer, NoSource, NoVoice, NotDJorStaff
@@ -51,6 +52,21 @@ def actor_of(inter: Any) -> Actor:
     surface = "button" if isinstance(inter, disnake.MessageInteraction) else "command"
     bot = getattr(inter, "music_bot", None) or inter.bot
     return Actor(inter.author.id, surface, inter.guild_id, bot.user.id)
+
+
+def remember_seen(bot: Any, inter: Any) -> None:
+    """O clique num botão acabou de chegar: guarda a música de cada player do servidor antes de qualquer espera (configuração do painel,
+    checagens). O clique entregue a outro bot do pool mantém a primeira leitura."""
+    if getattr(inter, "seen_tracks", None) is None:
+        inter.seen_tracks = {
+            b.user.id: track_id_of(b.music.players.get(inter.guild_id)) for b in bot.pool.get_all_bots() if b.user
+        }
+
+
+def seen_track(inter: Any, player: Any) -> Optional[str]:
+    """A música que a pessoa viu ao pedir (o ``expected_track``): a do clique, ou a de agora num comando que acabou de começar."""
+    now = track_id_of(player)
+    return (getattr(inter, "seen_tracks", None) or {}).get(player.bot.user.id, now)
 
 
 class Reply:
