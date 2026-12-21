@@ -95,6 +95,7 @@ COMMAND_GROUPS: Mapping[str, str] = {
     "pause": "music",
     "play": "music",
     "play_music_file": "music",
+    "player": "music",
     "player_settings": "settings",
     "playeruptime": "settings",
     "jukebox.playlists": "settings",

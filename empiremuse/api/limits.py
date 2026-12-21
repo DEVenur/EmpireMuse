@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Callable
 
+from empiremuse.api.errors import rate_limited
 from empiremuse.panel.ratelimit import RateLimiter
 
 USER_READ_PER_MINUTE = 120
@@ -25,9 +29,33 @@ CONNECTIONS_PER_MINUTE = 6  # de cada um dos quatro baldes das contas ligadas
 DISCOVER_PER_MINUTE = 30  # as listas da home juntas
 FAVORITES_CHECK_PER_MINUTE = 60
 SESSIONS_PER_MINUTE = 120
+ACTIVITY_SIGNED_PER_MINUTE = 300  # aberturas com a pessoa assinada pelo proxy do Discord, todas juntas
+ACTIVITY_INSTANCE_PER_MINUTE = 10  # sem a assinatura: por instância
+ACTIVITY_LOOKUPS_PER_MINUTE = 30  # sem a assinatura: as instâncias que o bot não conhece, todas juntas
+ACTIVITY_EXCHANGES, ACTIVITY_EXCHANGES_WAITING = 4, 20
+ACTIVITY_BUSY_RETRY_S = 5
 KEY_FAILURES_PER_MINUTE = 30
 WARN_WINDOW_SECONDS = 60
 MAX_WARNED_PEERS = 1000
+
+
+class ActivityExchanges:
+    """As trocas de ``code``: 4 por vez e 20 na espera; daí em diante ``429``."""
+
+    def __init__(self) -> None:
+        self._slots = asyncio.Semaphore(ACTIVITY_EXCHANGES)
+        self._inside = 0
+
+    @asynccontextmanager
+    async def turn(self) -> AsyncIterator[None]:
+        if self._inside >= ACTIVITY_EXCHANGES + ACTIVITY_EXCHANGES_WAITING:
+            raise rate_limited(ACTIVITY_BUSY_RETRY_S)
+        self._inside += 1
+        try:
+            async with self._slots:
+                yield
+        finally:
+            self._inside -= 1
 
 
 class ApiLimits:
@@ -60,6 +88,11 @@ class ApiLimits:
         # a tela confere as estrelas a cada mudança da fila: quem mexe nela não gasta as leituras dos outros
         self.favorites_check = RateLimiter(FAVORITES_CHECK_PER_MINUTE, clock=clock)
         self.sessions = RateLimiter(SESSIONS_PER_MINUTE, clock=clock)
+        # abrir a Activity nunca gasta o balde da chave, de que o painel vive
+        self.activity_signed = RateLimiter(ACTIVITY_SIGNED_PER_MINUTE, clock=clock)
+        self.activity_instance = RateLimiter(ACTIVITY_INSTANCE_PER_MINUTE, clock=clock)
+        self.activity_lookups = RateLimiter(ACTIVITY_LOOKUPS_PER_MINUTE, clock=clock)
+        self.activity_exchanges = ActivityExchanges()
         self.key_failures = RateLimiter(KEY_FAILURES_PER_MINUTE, clock=clock)
         self._clock = clock
         self._warned_until: dict[str, float] = {}

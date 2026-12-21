@@ -11,6 +11,7 @@ from empiremuse.panel.sessions import (
     ACTIVITY_SESSIONS_PER_USER,
     ACTIVITY_SESSIONS_TOTAL,
     ACTIVITY_TTL_SECONDS,
+    ACTIVITY_UNCONFIRMED_SECONDS,
     SESSION_ACTIVITY,
     ActivityPlace,
     ActivitySessionStore,
@@ -44,7 +45,12 @@ BOTH = {
     f"/playlists/{'a' * 16}/copy",
     f"/playlists/{'a' * 16}/play",
 }  # as rotas que aceitam as duas sessões: lista fixa, uma rota nova não entra sozinha
-WITHOUT_SESSION = {"/meta", "/health", "/status"}  # só a chave de serviço (ou nada): não identificam ninguém
+WITHOUT_SESSION = {
+    "/meta",
+    "/health",
+    "/status",
+    "/activity/sessions",
+}  # só a chave de serviço (ou nada): não identificam ninguém
 OPTIONAL_SESSION = {"/sessions"}
 METHODS = ("get", "post", "put", "patch", "delete")
 # servidor, categoria, rádio, playlist, estação, tarefa, tipo de capa e conta ligada
@@ -153,17 +159,33 @@ def test_o_total_tem_teto(store):
     assert len(store._sessions) == ACTIVITY_SESSIONS_TOTAL
 
 
+def advance_confirmed(store, clock, seconds):
+    """O tempo passa com o Discord dizendo que todos seguem na instância."""
+    clock.advance(seconds)
+    for _, session in store.sessions():
+        store.confirm(session)
+
+
+def test_sem_conferencia_ha_mais_de_dez_minutos_a_sessao_acaba(store, clock):
+    token = store.create(user(), PLACE, "k")
+    clock.advance(ACTIVITY_UNCONFIRMED_SECONDS)
+    assert store.get_api(token, "k") is not None
+    clock.advance(1)
+
+    assert store.get_api(token, "k") is None
+
+
 def test_ociosidade_e_prazo_total(store, clock):
     idle, used = store.create(user("1"), PLACE, "k"), store.create(user("2"), PLACE, "k")
-    clock.advance(ACTIVITY_IDLE_SECONDS)
+    advance_confirmed(store, clock, ACTIVITY_IDLE_SECONDS)
     assert store.get_api(used, "k") is not None
-    clock.advance(1)
+    advance_confirmed(store, clock, 1)
 
     assert store.get_api(idle, "k") is None
     alive = []
     hour = ACTIVITY_IDLE_SECONDS
     for seconds in (0, hour, hour, hour - 1):  # nunca ociosa: só o prazo total a tira
-        clock.advance(seconds)
+        advance_confirmed(store, clock, seconds)
         alive.append(store.get_api(used, "k") is not None)
     assert alive == [True, True, True, False]
     assert ACTIVITY_TTL_SECONDS == 4 * ACTIVITY_IDLE_SECONDS
@@ -171,8 +193,8 @@ def test_ociosidade_e_prazo_total(store, clock):
 
 def test_espiar_nao_renova_a_ociosidade(store, clock):
     token = store.create(user(), PLACE, "k")
-    clock.advance(ACTIVITY_IDLE_SECONDS)
+    advance_confirmed(store, clock, ACTIVITY_IDLE_SECONDS)
     assert store.peek_api(session_hash(token), "k") is not None
-    clock.advance(1)
+    advance_confirmed(store, clock, 1)
 
     assert store.peek_api(session_hash(token), "k") is None

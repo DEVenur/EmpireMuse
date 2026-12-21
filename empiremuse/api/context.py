@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Callable, Optional
 
+from empiremuse.api.activity_instances import ActivityInstances
 from empiremuse.api.idempotency import IdempotencyStore
 from empiremuse.api.keys import ServiceKeys
 from empiremuse.api.limits import ApiLimits
@@ -68,6 +69,7 @@ class ApiContext:
     discover: Optional[Discover] = None  # ``None``: as listas de descobrir estão desligadas e as rotas não existem
     similar: Optional[SimilarHome] = None  # os dois da home nascem com ``discover``
     mixes: Optional[Mixes] = None
+    activity: Optional[ActivityInstances] = None  # ``None``: a Activity está desligada e a rota que a abre não existe
     live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 
     def iso_at(self, store_instant: float) -> str:

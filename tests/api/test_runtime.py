@@ -93,6 +93,21 @@ def test_as_contas_ligadas_so_ligam_pela_configuracao(pool, config):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("config", [{}, {"ACTIVITY_ENABLED": False}, {"ACTIVITY_ENABLED": True}])
+async def test_a_activity_so_liga_pela_configuracao(pool, config):
+    pool.loop = asyncio.get_running_loop()
+    status, _ = start(pool, **config)
+    try:
+        ctx = status.server.request_callback.settings["default_handler_args"]["ctx"]
+        assert (ctx.activity is not None) is config.get("ACTIVITY_ENABLED", False)
+        assert getattr(pool, "activity_instances", None) is ctx.activity
+    finally:
+        status.server.stop()
+        if ctx.activity is not None:
+            ctx.activity.stop()
+
+
+@pytest.mark.asyncio
 async def test_descobrir_desligado_deixa_as_cinco_rotas_fora_da_api(pool):
     pool.track_counts = TrackCounts(pool, enabled=False)
     status, config = start(pool)

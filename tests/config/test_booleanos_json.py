@@ -63,8 +63,8 @@ def test_enable_rpc_auth_none_nao_desliga_a_autenticacao(home):
     assert pelo_config_json(home, "ENABLE_RPC_AUTH", "none") is True
 
 
-@pytest.mark.parametrize("chave", ["USER_PLAYLISTS", "LINKED_ACCOUNTS"])
-def test_o_texto_false_do_env_mantem_desligado_o_que_guarda_dado_da_pessoa(home, monkeypatch, chave):
+@pytest.mark.parametrize("chave", ["USER_PLAYLISTS", "LINKED_ACCOUNTS", "ACTIVITY_ENABLED"])
+def test_o_texto_false_do_env_mantem_desligado_o_que_nasce_desligado(home, monkeypatch, chave):
     monkeypatch.setattr(config_loader, "dotenv_values", lambda *args, **kwargs: {chave: "false"})
 
     assert config_loader.load_config()[chave] is False

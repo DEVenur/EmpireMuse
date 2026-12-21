@@ -69,6 +69,10 @@ class DiscordOAuthClient:
         self._client_id = client_id
         self._session_factory = session_factory
 
+    @property
+    def client_id(self) -> str:
+        return self._client_id
+
     def authorize_url(
         self,
         state: str,
@@ -97,6 +101,19 @@ class DiscordOAuthClient:
 
     async def exchange_code(self, code: str, code_verifier: str, *, redirect_uri: Optional[str] = None) -> str:
         """``redirect_uri``: o mesmo da ``authorize_url`` que gerou o código."""
+        return await self._exchange(
+            {
+                "code": code,
+                "redirect_uri": redirect_uri or self._settings.redirect_uri,
+                "code_verifier": code_verifier,
+            }
+        )
+
+    async def exchange_activity_code(self, code: str) -> str:
+        """O código do ``authorize`` da Activity: sai do cliente do Discord, sem página de volta nem PKCE."""
+        return await self._exchange({"code": code})
+
+    async def _exchange(self, grant: dict[str, str]) -> str:
         data = await self._request(
             "POST",
             "/oauth2/token",
@@ -104,9 +121,7 @@ class DiscordOAuthClient:
                 "client_id": self._client_id,
                 "client_secret": self._settings.oauth_client_secret,
                 "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": redirect_uri or self._settings.redirect_uri,
-                "code_verifier": code_verifier,
+                **grant,
             },
         )
         token = data.get("access_token") if isinstance(data, dict) else None

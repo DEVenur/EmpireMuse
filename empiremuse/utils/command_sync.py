@@ -7,6 +7,9 @@ isso a leitura, o envio e a conferência usam o JSON cru, e o arquivo de marca s
 As decisões (primeira metade) não fazem E/S. O ``http`` do disnake já espera o ``Retry-After`` do 429 e não repete os outros 4xx. Não há
 prazo em volta das chamadas de propósito: cancelar o disnake durante a espera de um 429 global deixaria todo o HTTP do bot parado.
 Só o ``BotCore.close`` pode cancelar, porque nada usa o HTTP daquele bot depois dele.
+
+O ``/player`` (Activity) é o único comando publicado servidor por servidor, numa lista que muda. A marca guarda onde ele ficou, e a
+sincronização seguinte o tira de quem saiu da lista, apagando só ele (``DELETE`` de um comando): o resto do servidor nem entra no pedido.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import disnake
 from disnake.app_commands import ApplicationCommand, application_command_factory
 
 from empiremuse import paths
+from empiremuse.rules.activity_command import COMMAND as PLAYER_COMMAND
 from empiremuse.rules.text import plain_snippet
 from empiremuse.serialization.files import write_private_atomic
 
@@ -44,6 +48,8 @@ ENTRY_POINT_TYPE = 4  # só o Discord e uma ação própria do dono mexem nele
 DROPPED_FIELDS = frozenset(
     {"id", "application_id", "guild_id", "version", "name_localized", "description_localized", "default_permission"}
 )
+# O bot saiu do servidor (ou nunca esteve nele), ou o comando já não existe: não há o que publicar nem o que tirar.
+MISSING_ACCESS, UNKNOWN_GUILD, UNKNOWN_COMMAND = 50001, 10004, 10063
 MAX_LISTED = 5  # itens citados numa mensagem de falha
 MAX_FAILURE_CHARS = 300
 MAX_NAME_CHARS = 32  # o teto do Discord para o nome de um comando
@@ -66,16 +72,21 @@ def _listed(items: Sequence[str]) -> str:
     return ", ".join(items[:MAX_LISTED]) + (f" e mais {rest}" if rest > 0 else "")
 
 
-def check_published(raw: object) -> list[Payload]:
-    """A lista recebida do Discord, se só tem tipos conhecidos; senão ``SyncError``: um PUT apagaria o que não sabemos preservar."""
+def check_list(raw: object) -> list[Payload]:
     if not isinstance(raw, list) or not all(isinstance(command, dict) for command in raw):
         raise SyncError("o Discord respondeu algo que não é uma lista de comandos")
-    types = [command_type(command) for command in raw]
+    return raw
+
+
+def check_published(raw: object) -> list[Payload]:
+    """A lista recebida do Discord, se só tem tipos conhecidos; senão ``SyncError``: um PUT apagaria o que não sabemos preservar."""
+    commands = check_list(raw)
+    types = [command_type(command) for command in commands]
     unknown = [kind for kind in types if type(kind) is not int or kind not in OWN_TYPES | {ENTRY_POINT_TYPE}]
     if unknown:
         numbers = sorted({kind for kind in unknown if type(kind) is int})  # só número vai para a mensagem
         raise SyncError(f"há comando de tipo desconhecido na aplicação ({_listed([*map(str, numbers)]) or 'inválido'})")
-    return raw
+    return commands
 
 
 def parse_own(published: Iterable[Payload]) -> list[APIApplicationCommand]:
@@ -124,8 +135,28 @@ def commands_hash(commands: Iterable[Mapping[str, Any]]) -> str:
     return hashlib.sha256(json.dumps(ordered, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def encode_marker(digest: str, synced_at: datetime.datetime) -> bytes:
-    return json.dumps({"hash": digest, "synced_at": synced_at.isoformat(timespec="seconds")}).encode()
+def encode_marker(digest: str, synced_at: datetime.datetime, player_guilds: Sequence[int] = ()) -> bytes:
+    """``player_guilds`` só entra se há algum: uma versão anterior lê o ``hash`` e ignora o resto."""
+    marker = {"hash": digest, "synced_at": synced_at.isoformat(timespec="seconds")}
+    return json.dumps({**marker, "player_guilds": list(player_guilds)} if player_guilds else marker).encode()
+
+
+def decode_player_guilds(raw: bytes) -> tuple[int, ...]:
+    """Os servidores em que o ``/player`` ficou; marca antiga (sem a lista) ou ilegível = nenhum."""
+    try:
+        marker = json.loads(raw)
+    except ValueError, RecursionError:
+        return ()
+    guilds = marker.get("player_guilds") if isinstance(marker, dict) else None
+    return tuple(guild for guild in guilds if type(guild) is int and guild > 0) if isinstance(guilds, list) else ()
+
+
+def has_player(commands: Iterable[ApplicationCommand]) -> bool:
+    return any(command.name == PLAYER_COMMAND for command in commands)
+
+
+def only_player(commands: Sequence[ApplicationCommand]) -> bool:
+    return len(commands) == 1 and has_player(commands)
 
 
 def decode_marker(raw: bytes) -> str | None:
@@ -179,6 +210,13 @@ async def already_cleared(bot: BotCore) -> bool:
         return False
 
 
+async def _player_guilds(bot: BotCore) -> tuple[int, ...]:
+    try:
+        return decode_player_guilds(await asyncio.to_thread(marker_path(bot).read_bytes))
+    except OSError:  # sem marca, ou ilegível: para quem publica, o ``_forget_cleared`` para tudo a seguir
+        return ()
+
+
 async def _forget_cleared(bot: BotCore) -> None:
     """Apaga a marca de "limpa" antes de publicar: se a sincronização falhar no meio e o bot virar reserva, ele limpa de novo."""
     try:
@@ -228,36 +266,78 @@ async def _sync_scope(bot: BotCore, scope: Scope, desired: Sequence[ApplicationC
     )
 
 
+def _has_code(error: Exception, *codes: int) -> bool:
+    return isinstance(error, disnake.HTTPException) and error.code in codes
+
+
+async def _remove_player(bot: BotCore, guild_id: int) -> None:
+    """Apaga só o ``/player`` do servidor. O bot já não está lá, ou o comando já saiu = pronto; outra falha sobe."""
+    try:
+        for command in check_list(await bot.http.get_guild_commands(bot.application_id, guild_id)):
+            if command_type(command) == 1 and command.get("name") == PLAYER_COMMAND:
+                await bot.http.delete_guild_command(bot.application_id, guild_id, command["id"])
+                logger.info("Bot %s: /%s removido do servidor %s", bot.identifier, PLAYER_COMMAND, guild_id)
+    except disnake.HTTPException as error:
+        if not _has_code(error, MISSING_ACCESS, UNKNOWN_GUILD, UNKNOWN_COMMAND):
+            raise
+
+
+def _report(bot: BotCore, where: str, error: Exception) -> str:
+    failure = f"{where}: {describe_failure(error)}"
+    logger.error("Bot %s: %s não sincronizados", bot.identifier, failure, exc_info=error)
+    return failure
+
+
 async def sync_commands(bot: BotCore, scopes: Mapping[Scope, Sequence[ApplicationCommand]]) -> list[str]:
     """Deixa cada escopo só com os comandos dados (e o de entrada, se houver) e grava a marca se todos deram certo.
 
     Devolve os motivos das falhas. Com falha, a marca antiga fica (menos a de "limpa", que já não vale quando há o que publicar), o
     bot segue no ar e a próxima subida (ou o ``recarregar``) tenta de novo. A trava é a do próprio disnake: uma sincronização por vez e
     nunca junto com a leitura que ele faz ao conectar.
+
+    O ``/player`` sai primeiro dos servidores que deixaram a lista. Se algum falhar, ele também não entra nos globais agora: apareceria
+    duas vezes naquele servidor.
     """
     failures: list[str] = []
+    player_guilds: list[int] = []
     async with bot._sync_queued:
+        left = [guild for guild in await _player_guilds(bot) if guild not in scopes]
         if any(scopes.values()):
             try:
                 await _forget_cleared(bot)
             except SyncError as error:
                 logger.error("Bot %s: comandos não sincronizados: %s", bot.identifier, error, exc_info=error)
                 return [describe_failure(error)]
+        for guild in left:
+            try:
+                await _remove_player(bot, guild)
+            except Exception as error:  # noqa: BLE001 - vira erro no log e aviso ao dono; o bot segue no ar
+                failures.append(_report(bot, f"comandos do servidor {guild}", error))
+        if failures and None in scopes:
+            scopes = {**scopes, None: [command for command in scopes[None] if not has_player([command])]}
         for scope, desired in scopes.items():
             try:
                 await _sync_scope(bot, scope, desired)
-            except Exception as error:  # noqa: BLE001 - vira erro no log e aviso ao dono; o bot segue no ar
+            except Exception as error:  # noqa: BLE001 - idem
+                if only_player(desired) and _has_code(error, MISSING_ACCESS, UNKNOWN_GUILD):
+                    # Um servidor da lista sem o bot não pode impedir a marca: ela é o que permite tirar o comando dos outros depois.
+                    logger.warning("Bot %s: /%s fora do servidor %s: sem acesso", bot.identifier, PLAYER_COMMAND, scope)
+                    continue
                 where = "comandos globais" if scope is None else f"comandos do servidor {scope}"
-                failures.append(f"{where}: {describe_failure(error)}")
-                logger.error("Bot %s: %s não sincronizados", bot.identifier, failures[-1], exc_info=error)
+                failures.append(_report(bot, where, error))
+            else:
+                if scope is not None and has_player(desired):
+                    player_guilds.append(scope)
         if not failures:
-            await _save_marker(bot, scopes)
+            await _save_marker(bot, scopes, player_guilds)
     return failures
 
 
-async def _save_marker(bot: BotCore, scopes: Mapping[Scope, Sequence[ApplicationCommand]]) -> None:
+async def _save_marker(
+    bot: BotCore, scopes: Mapping[Scope, Sequence[ApplicationCommand]], player_guilds: Sequence[int]
+) -> None:
     sent = [dict(command.to_dict()) for desired in scopes.values() for command in desired]
-    marker = encode_marker(commands_hash(sent), datetime.datetime.now(datetime.UTC))
+    marker = encode_marker(commands_hash(sent), datetime.datetime.now(datetime.UTC), player_guilds)
     try:
         await asyncio.to_thread(write_private_atomic, marker_path(bot), marker)
     except OSError:
