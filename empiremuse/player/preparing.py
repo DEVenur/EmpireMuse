@@ -49,8 +49,8 @@ class Preparing:
             self._made[player] = request
 
     async def finish(self, request: Hashable, *, refused: bool) -> None:
-        """O pedido terminou. Recusado: desfaz, na vaga de criação, o player que ele criou, se está parado e ninguém mais conta com ele.
-        A vaga só passa depois que o player saiu do servidor: quem a esperava não o recebe."""
+        """O pedido terminou. Recusado: desfaz, na vaga de criação, o player que ele criou, se está parado e ninguém mais conta com ele;
+        se alguém conta, a criação passa para ele. A vaga só passa depois que o player saiu do servidor: quem a esperava não o recebe."""
         for player in [player for player, marks in self._requests.items() if request in marks]:
             self._requests[player] = self._others(player, request)
         for player in [player for player, maker in self._made.items() if maker == request]:
@@ -58,6 +58,8 @@ class Preparing:
             if not refused:
                 continue
             async with self.creating(player.guild_id):
-                if not self._others(player, request) and _idle(player):
+                if others := self._others(player, request):
+                    self._made[player] = next(iter(others))  # o último recusado é quem o desfaz
+                elif _idle(player):
                     await player.destroy()
                     await asyncio.wait({player.closing}, timeout=CLOSING_WAIT_S)
