@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from typing import Any, NamedTuple, Optional, Union
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -38,6 +39,14 @@ SEARCHES, SEARCHES_PER_CALL = 4, 2
 RESULTS_PER_ENGINE = 10
 
 OK, FAILED, TIMEOUT = "ok", "failed", "timeout"
+
+
+class Found(NamedTuple):
+    """O que um link abriu: uma faixa (``name`` é ``None``) ou uma lista."""
+
+    name: Optional[str]
+    tracks: list[Any]
+
 
 Answer = Union[dict[str, Any], Refused]
 Running = list[asyncio.Task[Any]]  # os pedidos ao nó feitos com a vaga
@@ -194,6 +203,49 @@ class PlayerSearch:
 
     async def resolve(self, actor: Actor, url: str) -> Answer:
         """A faixa, a lista ou, no vídeo aberto dentro de uma playlist, os dois links para a pessoa escolher."""
+
+        def show(found: Found) -> Answer:
+            if found.name is None:
+                return {"kind": "track", "item": self._items(actor.user_id, found.tracks[:1])[0]}
+            items = self._items(actor.user_id, found.tracks[:REFS_PER_USER])
+            return {"kind": "list", "name": found.name, "total": len(found.tracks), "items": items}
+
+        return await self._open(actor, url, show)
+
+    async def open_list(self, actor: Actor, url: str) -> Found | Refused:
+        """A lista inteira de um link, para guardar: pelas mesmas regras e vagas de ``resolve``, sem ``ref``. No vídeo aberto dentro de uma
+        playlist é a playlist; uma faixa só é recusada."""
+        opened: list[Found] = []
+
+        def keep(found: Found) -> Answer:
+            if found.name is None:
+                return Refused("url_refused", {"reason": "not_a_list"})
+            opened.append(found)
+            return {}
+
+        answer = await self._open(actor, url, keep, want_list=True)
+        return answer if isinstance(answer, Refused) else opened[0]
+
+    async def unsafe_links(self, urls: Iterable[str]) -> frozenset[str]:
+        """Destes links, já lidos por ``rules/player_links``, os que o filtro de IP recusa. Uma consulta de DNS por site."""
+        by_host: dict[str, list[str]] = {}
+        for url in urls:
+            by_host.setdefault(urlsplit(url).netloc, []).append(url)
+
+        async def refused(group: list[str]) -> list[str]:
+            try:
+                await self._guard(group[0])
+            except UnsafeUrl as error:
+                log_refusal(error)
+                return group
+            return []
+
+        return frozenset(url for group in await asyncio.gather(*map(refused, by_host.values())) for url in group)
+
+    async def _open(
+        self, actor: Actor, url: str, show: Callable[[Found], Answer], *, want_list: bool = False
+    ) -> Answer:
+        """Abre o link e responde por ``show``. ``want_list``: entre o vídeo e a playlist dele, a playlist, sem perguntar."""
         link, short = read_player_link(url), short_player_link(url)
         if link is None and short is None:
             return Refused("url_refused")
@@ -201,7 +253,9 @@ class PlayerSearch:
         if isinstance(spot, Refused):
             return spot
         if link is not None and link.playlist_url:
-            return _choice(link)
+            if not want_list:
+                return _choice(link)
+            link = PlayerLink(link.source, link.playlist_url)
 
         deadline = asyncio.get_running_loop().time() + self._resolve_wait_s
 
@@ -222,13 +276,16 @@ class PlayerSearch:
                 ) is None:  # um salto só: outro atalho também é recusado
                     return Refused("url_refused")
                 if target.playlist_url:
-                    return _choice(target)
+                    if not want_list:
+                        return _choice(target)
+                    target = PlayerLink(target.source, target.playlist_url)
             assert target is not None
-            return await self._load(spot.bot, target, actor.user_id, running)
+            found = await self._load(spot.bot, target, actor.user_id, running)
+            return found if isinstance(found, Refused) else show(found)
 
         return await self._run(actor.user_id, spot, deadline, job)
 
-    async def _load(self, bot: Any, link: PlayerLink, user_id: int, running: Running) -> Answer:
+    async def _load(self, bot: Any, link: PlayerLink, user_id: int, running: Running) -> Found | Refused:
         nodes = [node for node in _nodes(bot) if link.source in node.info.get("sourceManagers", ())]
         client = {SPOTIFY: self._from_spotify, DEEZER: self._from_deezer}.get(link.source)
         if not nodes and client is None:
@@ -252,10 +309,7 @@ class PlayerSearch:
         tracks = list(getattr(found, "tracks", found or ()))
         if not tracks:
             return Refused("no_results")
-        if not hasattr(found, "tracks"):
-            return {"kind": "track", "item": self._items(user_id, tracks[:1])[0]}
-        items = self._items(user_id, tracks[:REFS_PER_USER])
-        return {"kind": "list", "name": plain(found.name), "total": len(tracks), "items": items}
+        return Found(plain(found.name) if hasattr(found, "tracks") else None, tracks)
 
     async def _from_spotify(self, bot: Any, url: str, user_id: int) -> Any:
         client = self._pool.spotify
