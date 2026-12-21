@@ -22,6 +22,7 @@ from empiremuse.utils.radio.custom_source import (
     REBUILD_BACKOFF_S,
     RETRY_AFTER_S,
     CustomSession,
+    Loaded,
     EmptyStation,
     NoPlayableTracks,
     StreakLimit,
@@ -100,12 +101,16 @@ class CustomRadioPorts(DiscordRadioPorts):
             raise RuntimeError("estação não existe mais")
         loaded = await load_pool(hub, station, self._playlist_tracks)
         self.station = station
-        self.unknown = loaded.unknown
         self.session = CustomSession(loaded.pool, hub.resolved, random.Random(), weights=loaded.weights)
-        if loaded.unknown != station.unknown and station.kind == KIND_ARTISTS:
-            await hub.stations.set_unknown(station.guild_id, station.id, loaded.unknown)
+        await self._note_unknown(station, loaded)
         self.renew_at = self.now() + (FRESH_S if loaded.complete else RETRY_AFTER_S)
         self.no_tracks = False
+
+    async def _note_unknown(self, station: CustomStation, loaded: Loaded) -> None:
+        """Os artistas que ninguém conhece (os ⚠️). Com uma fonte fora não se sabe de todos: vale o que já estava gravado."""
+        self.unknown = loaded.unknown if loaded.complete else station.unknown
+        if self.unknown != station.unknown and station.kind == KIND_ARTISTS:
+            await self.pool.radio.stations.set_unknown(station.guild_id, station.id, self.unknown)
 
     async def _playlist_tracks(self, names: Sequence[str]) -> list[Track]:
         node = getattr(self._player(), "node", None)
@@ -358,6 +363,10 @@ class CustomRadioPorts(DiscordRadioPorts):
             return
         session.pool, session.weights = loaded.pool, loaded.weights
         self.renew_at = self.now() + (FRESH_S if loaded.complete else RETRY_AFTER_S)
+        try:
+            await self._note_unknown(station, loaded)
+        except Exception as error:  # noqa: BLE001 - só o aviso fica para depois
+            logger.warning("Artistas desconhecidos da rádio não gravados (%s)", type(error).__name__)
 
     async def skip_track(self) -> None:
         """Botão "pular faixa": passa para a que já espera na fila (ou sorteia agora); o runner já limitou a 1 a cada 5 s."""

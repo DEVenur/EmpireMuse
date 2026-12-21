@@ -7,7 +7,8 @@ import pytest
 
 from empiremuse.rules import radio_shuffle, radio_station
 from empiremuse.rules.radio_shuffle import Track, next_pick, remember
-from empiremuse.utils.radio import custom_source, track_feed
+from empiremuse.utils import bounded_json
+from empiremuse.utils.radio import custom_source, lastfm_feed, track_feed
 from empiremuse.utils.radio.custom import CustomRadioRunner
 from empiremuse.utils.radio.custom_source import CustomSession, ResolvedTracks, StreakLimit
 from empiremuse.utils.radio.runner import Phase, ProcessLimits
@@ -23,9 +24,9 @@ def test_the_contract_numbers_are_the_literal_ones():
     assert custom_source.RESOLVED_TTL_S == 604_800
     assert custom_source.RETRY_AFTER_S == 600 and custom_source.REBUILD_BACKOFF_S == 20
     assert custom_source.STOCK_SLOTS == 2
-    assert track_feed.RATE_PER_S == 1.0 and track_feed.BURST == 3.0
+    assert lastfm_feed.RATE_PER_S == 1.0 and lastfm_feed.BURST == 3.0
     assert track_feed.FRESH_S == 86_400 and track_feed.STALE_S == 604_800
-    assert track_feed.MAX_BODY == 524_288
+    assert bounded_json.MAX_BODY == 524_288
     assert radio_shuffle.TRACK_WINDOW == 50 and radio_shuffle.ARTIST_WINDOW == 4
     assert radio_station.MAX_STATIONS_PER_GUILD == 10 and radio_station.MAX_ARTISTS == 10
     assert (

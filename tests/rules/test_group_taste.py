@@ -6,7 +6,10 @@ from collections import Counter
 import pytest
 
 from empiremuse.rules.group_taste import (
+    DEEZER_UNHEARD,
+    WINDOWS,
     Similar,
+    SimilarList,
     Taste,
     disliked,
     drop_song,
@@ -44,7 +47,7 @@ def weights(found):
 
 def similar(*names, plays=100):
     """Uma lista do Last.fm em que a popularidade não decide nada: todas com o mesmo número de reproduções."""
-    return [Similar(song(name), match, plays) for name, match in names]
+    return SimilarList([Similar(song(name), match, plays) for name, match in names])
 
 
 class TestSeeds:
@@ -110,7 +113,7 @@ class TestScore:
         world = [Similar(song(f"m{n}"), 1.0, 10_000_000 - n) for n in range(4)]
         brazil = [Similar(song(f"b{n}"), 1.0, 1_000 - n) for n in range(4)]
 
-        found = self.order(taste, {"mundo": world, "brasil": brazil})
+        found = self.order(taste, {"mundo": SimilarList(world), "brasil": SimilarList(brazil)})
 
         assert set(found[:2]) == {"m0", "b0"}
         assert not {"m3", "b3"} & set(found)  # o quarto menos tocado de cada lista sai
@@ -133,9 +136,30 @@ class TestScore:
     )
     def test_another_kind_of_recording_enters_only_when_the_seed_is_one(self, seed, title, enters):
         origin = Track("Dupla", seed)
-        rows = [Similar(Track("Outra", title), 1.0, 10)]
+        rows = [Similar(Track("Outra", title), 1.0, 100), *similar(("x", 0.1), ("y", 0.1), ("z", 0.1)).songs]
 
-        assert bool(ranked(seeds(origin, Taste(), None), {song_key(origin): rows})) is enters
+        found = ranked(seeds(origin, Taste(), None), {song_key(origin): SimilarList(rows)})
+
+        assert (Track("Outra", title) in [scored.song for scored in found]) is enters
+
+    @pytest.mark.parametrize(
+        ("mark", "times", "enters"), [("Ao Vivo", 4, True), ("Ao Vivo", 3, False), ("Karaokê", 6, False)]
+    )
+    def test_the_recording_that_is_the_usual_one_of_a_list_enters(self, mark, times, enters):
+        """T-1135: no sertanejo 30 de 39 são "(Ao Vivo)", e quem pedia sertanejo só ouvia rock."""
+        titles = [f"M{n} ({mark})" if n < times else f"M{n}" for n in range(10)]
+        rows = [Similar(Track(f"Dupla {n}", title), 1.0, 10) for n, title in enumerate(titles)]
+
+        found = ranked(seeds(NOW, Taste(), None), {song_key(NOW): SimilarList(rows)}, unheard=True)
+
+        assert len(found) == (10 if enters else 10 - times)
+
+    def test_half_of_a_deezer_list_waits_until_songs_are_missing(self):
+        rows = SimilarList([Similar(song(str(n)), 1.0, 100 - n) for n in range(8)], DEEZER_UNHEARD)
+        sources, lists = seeds(NOW, Taste(), None), {song_key(NOW): rows}
+
+        assert [scored.song for scored in ranked(sources, lists)] == [song(str(n)) for n in range(4)]
+        assert len(ranked(sources, lists, unheard=True)) == 8
 
     def test_what_is_similar_to_a_refused_song_sinks(self):
         taste = asked((ANA, "a"))
@@ -165,10 +189,10 @@ class TestRefusals:
             taste = refuse(taste, Track("Artista x", f"Recusada {n}"))
 
         for n in range(10):
-            assert open_songs([other], taste) == []
+            assert open_songs([other], taste, ()) == []
             taste = song_played(taste, song(str(n)), None)
-        assert bool(open_songs([other], taste)) is back
-        assert open_songs([Track("Artista x", "Recusada 0")], taste) == []  # a música, nunca
+        assert bool(open_songs([other], taste, ())) is back
+        assert open_songs([Track("Artista x", "Recusada 0")], taste, ()) == []  # a música, nunca
 
     def test_the_memory_keeps_only_the_refusals_that_still_weigh(self):
         taste = Taste()
@@ -176,12 +200,14 @@ class TestRefusals:
             taste = song_played(refuse(taste, song(str(n))), song(f"depois {n}"), n)
 
         assert (len(taste.refused), len(taste.asked), len(taste.recent)) == (9, 30, 50)
-        assert open_songs([song("0")], taste) == []  # a recusada, nunca
+        assert open_songs([song("0")], taste, (), None) == []  # a recusada, nunca
 
     def test_a_suggestion_taken_out_does_not_return_but_says_nothing_of_the_artist(self):
         taste = drop_song(Taste(), song("x"))
 
-        assert open_songs([song("x"), Track("Artista x", "Outra dela")], taste) == [Track("Artista x", "Outra dela")]
+        assert open_songs([song("x"), Track("Artista x", "Outra dela")], taste, ()) == [
+            Track("Artista x", "Outra dela")
+        ]
 
 
 class TestWindows:
@@ -190,23 +216,31 @@ class TestWindows:
         for n in range(50):
             taste = song_played(taste, song(str(n)), None)
 
-        found = open_songs([song("0"), Track("Artista 46", "Nova"), Track("Artista 45", "Nova")], taste)
+        found = open_songs([song("0"), Track("Artista 46", "Nova"), Track("Artista 45", "Nova")], taste, ())
 
         assert found == [Track("Artista 45", "Nova")]
 
-    def test_the_windows_halve_when_nothing_is_left(self):
+    def test_smaller_windows_open_the_oldest_and_none_starts_from_what_played_longest_ago(self):
         taste = Taste()
         for n in range(50):
             taste = song_played(taste, song(str(n)), None)
 
-        assert open_songs([song("0"), song("40")], taste) == [song("0")]  # 25 já abrem a mais antiga
-        assert open_songs([song("49")], taste) == [song("49")]
-        assert open_songs([song("49")], taste, {song_key(song("49"))}) == []  # a da fila não abre nunca
+        played = [song("49"), song("30"), song("0")]
+
+        assert [open_songs(played, taste, (), windows) for windows in WINDOWS] == [[], played[2:], played[1:]]
+        assert open_songs([*played, song("nova")], taste, (), None) == [song("nova"), *reversed(played)]
+        assert open_songs(played[:1], taste, {song_key(played[0])}, None) == []  # a da fila não abre nunca
+
+    def test_without_windows_the_songs_of_one_artist_take_turns(self):
+        first, second = Track("Dupla", "Primeira"), Track("Dupla", "Segunda")
+        taste = song_played(song_played(Taste(), first, None), second, None)
+
+        assert open_songs([second, first], taste, (), None) == [first, second]
 
 
 class TestPick:
     def test_the_draw_is_by_weight_among_the_ten_best(self):
-        lists = {song_key(NOW): [Similar(song(str(n)), 1 - n / 100, 100) for n in range(30)]}
+        lists = {song_key(NOW): SimilarList([Similar(song(str(n)), 1 - n / 100, 100) for n in range(30)])}
         found = ranked(seeds(NOW, Taste(), None), lists)
         rng = random.Random(7)
 

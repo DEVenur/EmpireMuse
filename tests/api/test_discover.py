@@ -13,6 +13,7 @@ from empiremuse.player.mixes import Mix, Shelf
 from empiremuse.player.refs import REFS_PER_USER
 from empiremuse.player.results import Refused
 from empiremuse.utils.db import LocalDatabase
+from empiremuse.utils.deezer_gate import REST_S, DeezerDown, DeezerGate
 from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
 from empiremuse.utils.track_counts import hidden_target
 from empiremuse.utils.url_guard import UnsafeUrl
@@ -51,7 +52,7 @@ class Site:
     async def request(self, path, params):
         self.calls.append(path)
         if self.fail:
-            raise OSError
+            raise TimeoutError
         return {"data": self.chart}
 
 
@@ -64,7 +65,7 @@ class DiscoverCase(ApiTestCase):
         self.world = HomeWorld("Agora", people=(ME, OTHER), dj_role={ME}, similar={"Agora": ["P0", "P1", "P2"]})
         self.site = Site()
         pool = self.world.pool
-        pool.bots, pool.deezer = [], self.site
+        pool.bots, pool.deezer_gate = [], DeezerGate(self.site.request, clock=lambda: self.world.now)
         folder = self.enterContext(TemporaryDirectory())
         pool.database = pool.local_database = LocalDatabase(folder)
         return pool
@@ -158,6 +159,7 @@ class DiscoverListsTest(DiscoverCase):
         assert len(self.site.calls) == 1
         self.site.fail = False
         self.advance(RETRY_AFTER_S)
+        self.world.now += REST_S
         assert len(self.items("chart")) == 3
 
     def test_abrir_as_listas_nao_tira_o_que_a_pessoa_buscou(self):
@@ -192,15 +194,18 @@ class HomeListsTest(DiscoverCase):
         assert self.ctx.player_refs.get(ME, body["items"][0]["ref"]).single_title == "P0"
 
     def test_fora_da_call_ou_na_call_de_outro_servidor_a_secao_nao_existe(self):
-        nothing = {"provider": "last.fm", "seed": None, "items": []}
+        nothing = {"provider": "deezer", "seed": None, "items": []}
 
         assert body_of(self.ask("similar", self.new_session(user_id="3003"))) == nothing
         assert body_of(self.ask("similar", self.new_activity_session(guild_id=77))) == nothing
         assert self.world.asked == []
 
-    def test_o_last_fm_fora_e_503(self):
+    def test_so_com_as_duas_fontes_fora_e_503(self):
         self.world.lastfm = LastFmUnavailable()
+        assert body_of(self.ask("similar"))["provider"] == "deezer"
 
+        self.pool.similar_songs.forget_all()
+        self.pool.deezer_songs.artist_of = AsyncMock(side_effect=DeezerDown)
         assert error_code(self.ask("similar")) == "bot_unavailable"
 
     def test_os_mixes_saem_com_as_capas_e_cada_um_com_as_musicas(self):
@@ -271,5 +276,3 @@ class DiscoverRoutesTest(DiscoverCase):
 
         self.pool.bots = [NS(application_id=1, is_ready=lambda: False)]
         assert switched() == [DISCOVER_FEATURE, SIMILAR_FEATURE, MIXES_FEATURE]
-        self.world.feed.configured = False
-        assert switched() == [DISCOVER_FEATURE, MIXES_FEATURE]

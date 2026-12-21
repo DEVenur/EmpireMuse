@@ -20,14 +20,12 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import artist_key
 from empiremuse.rules.track_counts import day_of, next_day_in
 from empiremuse.rules.user_playlists import Item
-from empiremuse.utils.music.deezer_song import REST_S, DeezerDown
+from empiremuse.utils.deezer_gate import REFRESH_WAIT_S, DeezerDown
 from empiremuse.utils.radio.track_feed import FeedUnavailable
 from empiremuse.utils.turns import Turn
 
 logger = logging.getLogger(__name__)
 
-PAUSE_S = 0.5  # entre duas buscas: no máximo 2 por segundo
-TURN_WAIT_S = 5.0  # curto: quem espera a mesma música no autoplay fica atrás desta espera
 FAILURES_IN_A_ROW = 3  # buscas seguidas sem resposta que dizem que o Deezer está fora, e não que um nome deu erro
 RETRY_AFTER_S = 30 * 60
 MIDNIGHT_SLACK_S = 1.0
@@ -170,21 +168,16 @@ class Mixes:
                 continue
             tries += 1
             try:
-                song = await self._find(name)
+                song = await self._pool.deezer_songs.find(name, Turn.REFRESH, REFRESH_WAIT_S)
             except DeezerDown:
                 failures += 1
                 if failures == FAILURES_IN_A_ROW:
                     raise SourceDown from None
-                await self._sleep(REST_S + 1)
+                if left := self._pool.deezer_gate.rest_left():  # cada falha com o seu descanso, e só o que falta dele
+                    await self._sleep(left + 1)
                 continue
             failures = 0
             if song is not None and song.id not in found:
                 found[song.id] = deezer_item(song)
                 artists[artist_key(name.artist)] += 1
         return tuple(found.values())
-
-    async def _find(self, name: Track) -> Any:
-        try:
-            return await self._pool.deezer_songs.find(name, Turn.REFRESH, TURN_WAIT_S)
-        finally:
-            await self._sleep(PAUSE_S)

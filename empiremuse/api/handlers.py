@@ -147,12 +147,12 @@ class MetaHandler(ApiHandler):
     def _switched(self, client_id: str) -> list[str]:
         """As que dependem de uma variável do bot."""
         playlists, linked, discover = self.ctx.playlists, self.ctx.linked_accounts, self.ctx.discover
-        similar, activity = self.ctx.similar, self.ctx.activity
+        activity = self.ctx.activity
         return [
             *([PLAYLISTS_FEATURE] if playlists is not None else ()),
             *([LINKED_ACCOUNTS_FEATURE] if linked is not None else ()),
             *([DISCOVER_FEATURE] if discover is not None else ()),
-            *([SIMILAR_FEATURE] if similar is not None and similar.configured else ()),
+            *([SIMILAR_FEATURE] if self.ctx.similar is not None else ()),
             *([MIXES_FEATURE] if self.ctx.mixes is not None else ()),
             *([ACTIVITY_FEATURE] if activity is not None and activity.is_ours(client_id) else ()),
         ]

@@ -31,7 +31,7 @@ from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.linked_lists import LinkedLists
 from empiremuse.player.discover import Discover
 from empiremuse.player.mixes import Mixes
-from empiremuse.player.similar import SimilarList
+from empiremuse.player.similar import SimilarHome
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import parse_cover_hosts
@@ -195,7 +195,7 @@ class ApiTestCase(AsyncHTTPTestCase):
             playlists=self.make_playlists(),
             linked_accounts=self.make_linked_accounts(),
             discover=Discover(self.pool, self.counts, refs, search.unsafe_links, clock=self.clock),
-            similar=SimilarList(self.pool),
+            similar=SimilarHome(self.pool),
             mixes=Mixes(self.pool, wall_clock=self.wall),
             activity=self.make_activity(activity_store, live_links),
             live_links=live_links,

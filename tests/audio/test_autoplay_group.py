@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from empiremuse.utils.music.deezer_song import DeezerDown
+from empiremuse.utils.deezer_gate import DeezerDown
 from empiremuse.utils.music.models import next_song
 from empiremuse.utils.music.models.autoqueue_steps import _aq_report_failure
 from empiremuse.utils.music.models.next_song import choose_song
-from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
+from empiremuse.utils.radio.lastfm_feed import LastFmMissing, LastFmUnavailable
 from empiremuse.wavelink import TrackLoadError
 from tests.support.player_world import BOT_ID
 from tests.support.taste_world import TasteWorld, artist_of, track
@@ -54,9 +54,9 @@ async def test_with_deezer_down_the_song_goes_by_name():
 @pytest.mark.parametrize("state", ["unknown", "down", "without_key", "broken"])
 async def test_without_lastfm_the_reserve_starts_from_the_song_now(state, caplog):
     world = TasteWorld(node=["Reserva"])
-    world.feed.configured = state != "without_key"
     world.lastfm = {
         "down": LastFmUnavailable(),
+        "without_key": LastFmMissing(),
         "broken": RuntimeError("https://ws.audioscrobbler.com/?api_key=SEGREDO&track=Agora"),
     }.get(state)
 
@@ -64,7 +64,6 @@ async def test_without_lastfm_the_reserve_starts_from_the_song_now(state, caplog
         found = await chosen(world)
 
     assert found.title == "Reserva" and world.searched == ["dzrec:Agora"]
-    assert world.asked == ([] if state == "without_key" else ["Agora"])
     assert "SEGREDO" not in caplog.text and "Agora" not in caplog.text
 
 

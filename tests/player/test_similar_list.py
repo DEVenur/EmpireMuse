@@ -7,15 +7,16 @@ from types import SimpleNamespace as NS
 import pytest
 
 from empiremuse.player.discover import DiscoverUnavailable
-from empiremuse.player.similar import NOTHING, TOTAL_S, SimilarList
+from empiremuse.player.similar import NOTHING, SEARCHES, TOTAL_S, SimilarHome
 from empiremuse.rules.group_taste import Asked, Similar, Taste, refuse, song_played
 from empiremuse.rules.radio_shuffle import Track
-from empiremuse.utils.music.deezer_song import DeezerDown
-from empiremuse.utils.radio.lastfm_feed import LastFmBusy, LastFmUnavailable
+from empiremuse.utils.deezer_gate import DeezerDown
+from empiremuse.utils.radio.lastfm_feed import LastFmBusy, LastFmMissing, LastFmUnavailable
+from empiremuse.utils.turns import Turn
 from tests.support.live_world import LiveWorld
 from tests.support.player_world import BOT_ID
 from tests.support.simulated_loop import simulated_run
-from tests.support.taste_world import TasteWorld, artist_of, track
+from tests.support.taste_world import DeezerWorld, TasteWorld, artist_of, by, track
 
 pytestmark = pytest.mark.critical
 
@@ -27,7 +28,7 @@ class CallWorld(TasteWorld, LiveWorld):
 
     def __init__(self, *args, people=(1, 2, 3), similar=None, **more):
         super().__init__(*args, people=people, similar={"Agora": NAMES} if similar is None else similar, **more)
-        self.list = SimilarList(self.pool)
+        self.list = SimilarHome(self.pool)
 
     async def titles(self, user_id=1, guild_id=None):
         return [song.title for song in (await self.list.read(user_id, guild_id)).songs]
@@ -42,7 +43,7 @@ async def test_the_eight_nearest_come_in_the_order_of_the_score_and_everyone_in_
     assert mine == theirs and mine.track is world.player.current
     assert [song.title for song in mine.songs] == NAMES[:8]
     assert world.asked == ["Agora"]  # duas pessoas, uma leitura
-    assert mine.songs[0].source == "deezer" and mine.songs[0].cover_url
+    assert mine.songs[0].source == "deezer" and mine.songs[0].cover_url and mine.provider == "last.fm"
 
 
 @pytest.mark.asyncio
@@ -113,7 +114,7 @@ async def test_a_song_that_enters_the_queue_during_the_wait_stays_out():
 async def test_what_is_near_a_refused_song_goes_down():
     names = {name: Track(artist_of(name), name) for name in ("Recusada", "Agora")}
     world = CallWorld(similar={"Agora": NAMES, "Recusada": ["P0", *(f"x{n}" for n in range(4))]})
-    await world.pool.similar_songs.read(names["Recusada"], None, 0)
+    await world.pool.similar_songs.read(names["Recusada"], Turn.AUTOPLAY, 0)
     assert (await world.titles())[0] == "P0"
 
     world.player.taste = refuse(Taste(), names["Recusada"])
@@ -178,15 +179,111 @@ async def test_two_of_an_artist_at_most_and_a_song_deezer_does_not_have_gives_it
     assert len(titles) == 8 and titles[:3] == ["A0", "A1", "D0"] and not {"A2", "B0"} & set(titles)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("error", [LastFmUnavailable(), LastFmBusy()])
-async def test_last_fm_down_is_a_failure_and_the_log_has_no_names(error, caplog):
-    world = CallWorld()
-    world.lastfm = error
-    with caplog.at_level(logging.DEBUG), pytest.raises(DiscoverUnavailable):
-        await world.titles()
+class DeezerCall(DeezerWorld, LiveWorld):
+    """A call em que o Last.fm não ajuda: "Banda" toca, e a rádio dela tem ``rows``."""
 
-    assert world.searched == [] and "Agora" not in caplog.text
+    def __init__(self, rows=None, **more):
+        rows = [(f"Banda {n}", f"D{n}", 1000 - n) for n in range(20)] if rows is None else rows
+        super().__init__({"Banda": rows}, people=(1, 2), **more)
+        self.list = SimilarHome(self.pool)
+        self.player.current = by("Banda", "Agora", 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [LastFmUnavailable(), LastFmBusy(), LastFmMissing()], ids=["down", "busy", "no_key"])
+async def test_without_last_fm_the_list_is_the_one_of_deezer_and_the_cards_ask_nothing(error):
+    world = DeezerCall()
+    world.lastfm = error
+
+    found = await world.list.read(1, None)
+
+    assert found.provider == "deezer" and [song.title for song in found.songs] == [f"D{n}" for n in range(8)]
+    assert world.asked_paths == ["search", "artist/1/radio"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_song_of_the_same_artist_does_not_empty_the_list():
+    world = DeezerCall()
+    world.player.taste = refuse(Taste(), Track("Banda", "Recusada"))
+
+    assert len((await world.list.read(1, None)).songs) == 8
+
+
+@pytest.mark.asyncio
+async def test_only_with_both_sources_down_it_is_a_failure_and_the_log_has_no_names(caplog):
+    world = DeezerCall()
+    world.deezer = TimeoutError("Banda")
+    with caplog.at_level(logging.DEBUG), pytest.raises(DiscoverUnavailable):
+        await world.list.read(1, None)
+
+    assert "Banda" not in caplog.text and "Agora" not in caplog.text
+
+
+def test_a_last_fm_that_hangs_leaves_time_for_deezer():
+    async def scene():
+        world = DeezerCall()
+
+        async def hangs(asked, turn, wait_s):
+            await asyncio.Event().wait()
+
+        world.feed.similar_tracks = hangs
+        world.player.taste = Taste(asked=(Asked(Track("Banda", "Pedida"), 2),))
+        return await world.list.read(1, None), asyncio.get_running_loop().time()
+
+    found, took = simulated_run(scene())
+    assert len(found.songs) == 8 and found.provider == "deezer" and took < TOTAL_S
+
+
+@pytest.mark.asyncio
+async def test_a_new_song_stops_the_reading_of_the_old_one_and_each_player_has_one():
+    """T-1127, M2: as leituras de quem trocava de música sem parar se somavam."""
+    world, reading = CallWorld(), []
+
+    async def find(wanted, turn, wait_s):
+        reading.append(wanted.title)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            reading.remove(wanted.title)
+
+    world.pool.deezer_songs.find = find
+    world.similar = {f"M{n}": [f"M{n} {k}" for k in range(12)] for n in range(5)}
+    asking = []
+    for n in range(5):
+        world.player.current = track(f"M{n}")
+        asking += [asyncio.create_task(world.list.read(person, None)) for person in (1, 2)]
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert sorted(reading) == [f"M{n} {k}" for k in range(4)]
+
+    assert [task.result() for task in asking[:8]] == [NOTHING] * 8
+    for task in asking[8:]:
+        task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_the_search_stops_when_the_song_changes_even_if_nobody_asks_again():
+    world, asked = CallWorld(), []
+
+    async def changes(wanted, turn, wait_s):
+        asked.append(wanted)
+        world.player.current = track("Outra")
+
+    world.pool.deezer_songs.find = changes
+
+    assert await world.list.read(1, None) == NOTHING and len(asked) == 4  # só a leva que já estava no ar
+
+
+@pytest.mark.asyncio
+async def test_an_answer_makes_sixteen_searches_at_most():
+    names = [f"N{n}" for n in range(30)]
+    world = CallWorld(similar={"Agora": names}, missing=names)
+
+    assert await world.titles() == [] and len(world.searched) == SEARCHES
+
+    world.pool.deezer_songs.known = lambda name: name.title == "N20" or None
+    world.missing.discard("N20")
+    assert await world.titles() == ["N20"]  # a que já está na memória não conta
 
 
 @pytest.mark.asyncio

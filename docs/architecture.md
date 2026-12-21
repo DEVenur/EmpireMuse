@@ -219,14 +219,16 @@ Os métodos mais longos do player (KI-29b) seguem o mesmo padrão do `/play`: `i
 `empiremuse.utils.music.models` (`logging.getLogger(__package__)` nos módulos-folha).
 
 - **Autoplay pelo gosto da call** (`rules/group_taste.py`, regra pura): quem ouve é a call, nunca uma pessoa. Os pontos de partida são a música de
-  agora e a última pedida por cada pessoa que ainda está na call (até 4, com o mesmo peso no total); o Last.fm dá as parecidas de cada um
-  (`utils/music/similar_songs.py`) e o Deezer acha a música pelo nome (`utils/music/deezer_song.py`). Sem Last.fm (sem chave, fora do ar ou música que ele não
-  conhece) valem as recomendações da própria fonte da música. A memória (pedidos, últimas 50, recusas) vive só no player; uma sessão retomada a
+  agora e a última pedida por cada pessoa que ainda está na call (até 4, com o mesmo peso no total); o Last.fm ou, sem ele (sem chave, fora do ar, conta
+  recusada ou música que ele não conhece), o Deezer dá as parecidas de cada um (`utils/music/similar_songs.py`), e o Deezer acha a música pelo nome
+  (`utils/music/deezer_song.py`). Só quando nenhuma lista ajuda valem as recomendações da própria fonte, a partir das músicas pedidas. As janelas (50
+  músicas, 4 artistas) só diminuem depois de tentar os lugares melhores (a ordem está em `models/next_song.py`). A memória (pedidos, últimas 50, recusas) vive só no player; uma sessão retomada a
   refaz com `played`, sem campo novo. `queue_autoplay` guarda no máximo uma música. O balde do Last.fm é um só para o bot, na ordem de `utils/turns.py`:
-  autoplay, telas, listas das rádios. O log leva só o tipo da falha.
+  autoplay, telas, listas das rádios. Tudo o que o bot pergunta ao Deezer por conta própria passa por `utils/deezer_gate.py`, na mesma ordem: 5 por
+  segundo, no máximo 1 das listas em segundo plano (que têm essa parte garantida diante das telas), e um descanso de 60 s para todos depois de uma falha. O log leva só o tipo da falha.
 - **A home do player** (`PLAYER_DISCOVER`; `player/discover.py`, `similar.py` e `mixes.py`, rotas em `api/handlers_discover.py`): "Parecidas" usa o mesmo motor
-  do autoplay, sem sorteio, a partir da música que toca na call de quem pede; a ordem é calculada a cada resposta e nada fica por pessoa, servidor ou
-  call. Os mixes (`rules/mixes.py`) saem das listas das rádios 24 h, com o dia e o gênero como semente; uma tarefa de fundo os monta na subida e na
+  do autoplay, sem sorteio, a partir da música que toca na call de quem pede; a ordem é calculada a cada resposta, com uma leitura por player
+  (a da música anterior para), e nada fica guardado por pessoa, servidor ou call. Os mixes (`rules/mixes.py`) saem das listas das rádios 24 h, com o dia e o gênero como semente; uma tarefa de fundo os monta na subida e na
   virada do dia UTC, e um pedido só lê o que está pronto. Os dois vivem só na memória e somem no `hardreset`.
 
 - **Faixas parciais** (Spotify/Deezer): o player busca equivalentes nas `partial_providers` do node
@@ -482,7 +484,7 @@ Outros arquivos locais: `.app_commands_sync_data/<id>.json` (hash e hora da últ
 | **App de RPC (Rich Presence)** | `empiremuse/web_app.py`, `empiremuse/utils/music/models/player_state.py` | Aplicativo desktop [EmpireCommunity/EmpireMuse-RPC-app](https://github.com/EmpireCommunity/EmpireMuse-RPC-app) (origem: upstream, GPL-3.0); URLs em `empiremuse/utils/branding.py`. |
 | **Spotify** | `empiremuse/utils/music/audio_sources/spotify.py` | API oficial por *client credentials* (`SPOTIFY_CLIENT_ID/SECRET`); só metadados, o áudio vem de outra fonte. Veja `known-issues.md`. O perfil (`/user/…`) não usa a API: `audio_sources/spotify_profile.py` lê até 10 playlists da página pública, que pode mudar sem aviso. Os links são lidos só por `rules/spotify_links.py`. |
 | **Deezer** | `empiremuse/utils/music/audio_sources/deezer.py` | API pública sem credenciais; metadados. |
-| **Last.fm** | `empiremuse/utils/music/lastfm_tools.py`, `empiremuse/utils/music/lastfm_view.py`, `empiremuse/cogs/lastfm.py` | Scrobble e perfil; exige `LASTFM_KEY/SECRET`. As parecidas do autoplay e da home e as estações de artistas dependem do mesmo cliente. |
+| **Last.fm** | `empiremuse/utils/music/lastfm_tools.py`, `empiremuse/utils/music/lastfm_view.py`, `empiremuse/cogs/lastfm.py` | Scrobble e perfil; exige `LASTFM_KEY/SECRET`. As parecidas do autoplay e da home e as estações de artistas o usam quando ele responde (senão, o Deezer). |
 | **YouTube / SoundCloud (yt-dlp)** | `CustomYTDL` (`empiremuse/utils/music/models/helpers.py`), `BotPool.__init__` em `empiremuse/utils/client.py` | `allowed_extractors` restrito a YouTube/SoundCloud no pool; extração sem download. |
 | **YouTube OAuth** | `empiremuse/cogs/ll_yt_oauth.py` | Autenticação do plugin `youtube-plugin` do Lavalink. A geração de `poToken` (`nodriver`, `Node.refresh_potoken`) foi removida. |
 | **Discord** | `disnake` (2.12.2 do PyPI, `requirements.txt:1`) | Slash/prefix/menus de contexto; `AutoShardedBot`. |

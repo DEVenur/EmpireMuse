@@ -14,8 +14,10 @@ from empiremuse.rules.mixes import drawn, genres_from
 from empiremuse.rules.radio_genres import Artist, Genre
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import artist_key
-from empiremuse.utils.music.deezer_song import DeezerDown, DeezerSong, DeezerSongs
+from empiremuse.utils.deezer_gate import REST_S, DeezerDown, DeezerGate
+from empiremuse.utils.music.deezer_song import DeezerSong, DeezerSongs
 from empiremuse.utils.radio.track_feed import FeedResult, FeedUnavailable
+from empiremuse.utils.turns import Turn
 from tests.support.simulated_loop import simulated_run
 
 pytestmark = pytest.mark.critical
@@ -35,6 +37,7 @@ class Radio:
         self.songs, self.few, self.down, self.searched = songs, set(), False, []
         self.loop = asyncio.get_running_loop()
         self.pool = NS(radio=NS(deezer=NS(genre_tracks=self.genre_tracks)), deezer_songs=NS(find=self.find))
+        self.pool.deezer_gate = NS(rest_left=lambda: REST_S)
         self.mixes = Mixes(self.pool, wall_clock=lambda: NOON + self.loop.time())
 
     async def genre_tracks(self, genre):
@@ -44,7 +47,9 @@ class Radio:
         return FeedResult([Track(f"{genre.id} artista {n // 3}", f"{genre.id} música {n}") for n in range(count)])
 
     async def find(self, name, turn, wait_s):
+        assert turn is Turn.REFRESH  # nunca na frente de quem ouve ou olha
         self.searched.append((name, self.loop.time()))
+        await asyncio.sleep(0.5)  # a vez na porta do Deezer
         if self.down:
             raise DeezerDown
         number = str(abs(hash(name.title)))
@@ -209,23 +214,29 @@ def test_a_source_down_keeps_what_is_ready_and_is_asked_again_in_half_an_hour(do
 
 
 @pytest.mark.regression
-def test_one_name_that_times_out_does_not_stop_the_build():
+def test_one_name_that_times_out_costs_one_rest_and_the_build_goes_on():
+    """A porta e a montagem não esperam o mesmo descanso duas vezes."""
+
     async def scene(world):
-        requests = []
+        requests, at = [], []
 
         async def request(path, params):
             requests.append(params["q"])
+            at.append(world.loop.time())
             if params["q"] == requests[0]:
                 raise TimeoutError
-            artist, title = re.findall(r'"([^"]+)"', params["q"])
+            artist, title = re.fullmatch(r"(.+ artista \d+) (.+)", params["q"]).groups()
             return {"data": [{"id": len(requests), "title": title, "artist": {"id": 1, "name": artist}}]}
 
-        world.pool.deezer_songs = DeezerSongs(request, clock=world.loop.time)
+        gate = world.pool.deezer_gate = DeezerGate(request, clock=world.loop.time)
+        world.pool.deezer_songs = DeezerSongs(gate, clock=world.loop.time)
         async with asyncio.timeout(600):
             await world.mixes._build(world.shown()[0])
-        return len(world.shown()[1])
+        return len(world.shown()[1]), at[1] - at[0]
 
-    assert run(scene) == 8
+    ready, rested = run(scene)
+
+    assert ready == 8 and REST_S <= rested <= REST_S + 2
 
 
 def test_the_hardreset_empties_the_shelf_and_builds_again():

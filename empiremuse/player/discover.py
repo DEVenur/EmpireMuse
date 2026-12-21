@@ -20,6 +20,7 @@ from empiremuse.rules.node_links import DEEZER
 from empiremuse.rules.user_playlists import Item
 from empiremuse.utils.music.deezer_song import DeezerSong, read_song
 from empiremuse.utils.track_counts import CountsUnavailable, TrackCounts
+from empiremuse.utils.turns import Turn
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ TOP_BRASIL = "playlist/1111141961/tracks"  # a lista oficial do Deezer: ``chart/
 CHART_MAX = 50
 CHART_FOR_S = 6 * 3600.0
 RETRY_AFTER_S = 60.0  # depois de uma falha o site só é chamado de novo passado isto
-SITE_TIMEOUT_S = 10.0
+TURN_WAIT_S = 5.0  # a resposta tem mais 5 s: alguém espera na tela
 
 UnsafeLinks = Callable[[int, Iterable[str]], Awaitable[frozenset[str] | Refused]]
 Rows = list[dict[str, Any]]
@@ -88,8 +89,8 @@ class Discover:
 
     async def _read_chart(self) -> None:
         try:
-            async with asyncio.timeout(SITE_TIMEOUT_S):
-                songs = chart_songs(await self._pool.deezer.request(TOP_BRASIL, {"limit": CHART_MAX}))
+            asked = self._pool.deezer_gate.ask(TOP_BRASIL, {"limit": CHART_MAX}, Turn.SIMILAR, TURN_WAIT_S)
+            songs = chart_songs(await asked)
         except Exception as error:  # noqa: BLE001 - só o tipo vai ao log
             logger.warning("Descobrir: a parada do Deezer não foi lida (%s)", type(error).__name__)
             songs = ()

@@ -1,6 +1,6 @@
 """A fonte da rádio personalizada (item 8, R5, contrato §3 e §4): o pool de faixas de uma estação e o sorteio sem repetir faixa nem artista por perto.
 
-- **Pool:** os hits de um gênero vêm do Deezer (``hub.deezer``) e os de cada artista do Last.fm (``hub.lastfm``), já por popularidade; playlists vêm do
+- **Pool:** os hits de um gênero vêm do Deezer (``hub.deezer``) e os de cada artista do Last.fm ou do Deezer (``hub.artists``), já por popularidade; playlists vêm do
   ``playlist_tracks`` que as portas fornecem (a mesma leitura da R1), deduplicadas e cortadas em 300 faixas com até 30 por artista (``build_pool``).
 - **Sorteio:** ``next_pick`` com o histórico só na memória; em gênero e artistas a música mais popular pesa mais (``popularity_weights``). A faixa que NÃO resolve (nenhum stream tocável) entra no cache negativo de 24 h
   (``global.radio_resolved``) e sai do sorteio; falha da BUSCA (nó fora, 429, ``TransientResolve``) só conta na sequência; a que resolve é guardada ali por 7 dias; cinco falhas seguidas pausam a estação ("sem faixas tocáveis") e a nova tentativa fica por conta de quem chama.
@@ -79,7 +79,7 @@ class Loaded:
 async def load_pool(
     hub: RadioHub, station: CustomStation, playlist_tracks: PlaylistTracks, rng: random.Random | None = None
 ) -> Loaded:
-    """O pool da estação. ``EmptyStation`` sem faixas; ``FeedUnavailable`` (com ``LastFmMissing``) sobe para quem chama mostrar (gênero e artistas)."""
+    """O pool da estação. ``EmptyStation`` sem faixas; ``FeedUnavailable`` sobe para quem chama mostrar (gênero e artistas)."""
     if station.kind == KIND_PLAYLISTS:
         names = list(station.source.get("playlists", ()))[:PLAYLIST_NAMES_MAX]
         loaded = Loaded(build_pool(await playlist_tracks(names), rng or random.Random()))
@@ -90,7 +90,7 @@ async def load_pool(
         fed = await hub.deezer.genre_tracks(genre)
         loaded = Loaded(fed.tracks, weights=popularity_weights(fed.tracks), complete=fed.complete)
     elif station.kind == KIND_ARTISTS:
-        fed = await hub.lastfm.artists_tracks(list(station.source.get("artists", ())))
+        fed = await hub.artists.artists_tracks(list(station.source.get("artists", ())))
         loaded = Loaded(fed.tracks, fed.unknown, popularity_weights(fed.tracks), fed.complete)
     else:
         raise EmptyStation

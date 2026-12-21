@@ -8,6 +8,7 @@ cada função devolve uma nova, e ela nunca vai ao banco, ao log nem à API.
 from __future__ import annotations
 
 import random
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import NamedTuple
@@ -21,12 +22,27 @@ GROUP_MAX = 4  # as pessoas que pediram por último
 GROUP_WEIGHT = 3.0  # do grupo inteiro, em partes iguais
 NOW_ASKED_WEIGHT, NOW_CHOSEN_WEIGHT = 2.0, 1.0  # a música de agora: pedida por alguém, ou escolhida pelo bot
 POPULAR, UNPOPULAR = 1.5, 0.5  # o fator da mais e da menos tocada de uma lista
-UNHEARD_SHARE = 4  # um quarto de cada lista, o menos tocado, sai
+# O menos tocado de cada lista sai: um quarto no Last.fm; metade no Deezer, que traz também músicas desconhecidas de artistas conhecidos.
+LASTFM, DEEZER = "last.fm", "deezer"  # de onde veio uma lista
+LASTFM_UNHEARD, DEEZER_UNHEARD = 1 / 4, 1 / 2
+FARTHEST = 0.5  # o quanto é parecida a última de uma lista que só tem a ordem
+COMMON_SHARE = 1 / 3  # a parte de uma lista que faz de uma gravação (ao vivo) o normal dela
+NEVER_COMMON = frozenset({"karaoke"})
 REFUSED_FOR = 10  # músicas até a recusa parar de pesar
 REFUSED_LAST = 2  # as recusas que puxam para baixo o que é parecido com elas
 REFUSED_WEIGHT = 2.0
 ARTIST_OUT_AT = 2  # recusas que tiram o artista até o fim do player
 BEST = 10  # o sorteio é entre as melhores
+
+
+class Windows(NamedTuple):
+    """Quantas das últimas músicas, e de quantas delas o artista, não podem voltar."""
+
+    songs: int
+    artists: int
+
+
+WINDOWS = (Windows(TRACK_WINDOW, ARTIST_WINDOW), Windows(25, 2), Windows(12, 1))  # as da vez e as do aperto, em ordem
 
 
 class Similar(NamedTuple):
@@ -35,6 +51,14 @@ class Similar(NamedTuple):
     song: Track
     match: float
     plays: int
+
+
+class SimilarList(NamedTuple):
+    """As parecidas com uma música. ``unheard``: a parte dela, a menos tocada, que só entra quando falta música."""
+
+    songs: Sequence[Similar]
+    unheard: float = LASTFM_UNHEARD
+    provider: str = LASTFM
 
 
 class Asked(NamedTuple):
@@ -125,6 +149,16 @@ def group_of(taste: Taste, here: Collection[int] | None) -> frozenset[int]:
     return people if here is None else people & frozenset(here) or people
 
 
+def requests(taste: Taste, here: Collection[int] | None) -> list[Track]:
+    """A música mais nova de cada pessoa do grupo, de quem pediu por último para quem pediu antes."""
+    group = group_of(taste, here)
+    newest: dict[int, Track] = {}
+    for entry in reversed(taste.asked):
+        if entry.user_id in group:
+            newest.setdefault(entry.user_id, entry.song)
+    return list(newest.values())
+
+
 def seeds(now: Track | None, taste: Taste, here: Collection[int] | None) -> list[Seed]:
     """De onde parte a recomendação: a música de agora e a mais nova de cada pessoa do grupo. Quem pediu a de agora já
     pesa por ela, e uma mais velha dessa pessoa não entra no lugar."""
@@ -134,16 +168,23 @@ def seeds(now: Track | None, taste: Taste, here: Collection[int] | None) -> list
         asked = any(song_key(entry.song) == now_key for entry in taste.asked)
         if asked or now_key not in taste.gone:
             found.append(Seed(now, NOW_ASKED_WEIGHT if asked else NOW_CHOSEN_WEIGHT))
-    group = group_of(taste, here)
-    newest: dict[int, Track] = {}
-    for entry in reversed(taste.asked):
-        if entry.user_id in group:
-            newest.setdefault(entry.user_id, entry.song)
-    songs = [song for song in newest.values() if song_key(song) != now_key][:GROUP_MAX]
+    songs = [song for song in requests(taste, here) if song_key(song) != now_key][:GROUP_MAX]
     return [*found, *(Seed(song, GROUP_WEIGHT / len(songs)) for song in songs)]
 
 
 # ---------------------------------------------------------------------- nota
+
+
+def by_place(songs: Sequence[tuple[Track, int]]) -> list[Similar]:
+    """As ``(música, reproduções)`` de uma fonte que só diz a ordem: a primeira é a mais parecida, e a última, a metade dela."""
+    step = (1 - FARTHEST) / max(1, len(songs) - 1)
+    return [Similar(song, 1 - step * place, plays) for place, (song, plays) in enumerate(songs)]
+
+
+def usual_marks(songs: Collection[Track]) -> set[str]:
+    """As gravações que são o normal de uma lista: no sertanejo, o sucesso É a versão ao vivo."""
+    found = Counter(mark for song in songs for mark in recording_marks(song))
+    return {mark for mark, times in found.items() if times >= len(songs) * COMMON_SHARE} - NEVER_COMMON
 
 
 def _closeness(similar: Iterable[Similar]) -> dict[SongKey, float]:
@@ -156,10 +197,10 @@ def _closeness(similar: Iterable[Similar]) -> dict[SongKey, float]:
     return found
 
 
-def _popularity(similar: Sequence[Similar]) -> dict[SongKey, float]:
-    """O fator de cada música pelo lugar dela nesta lista, sem o quarto menos tocado: no mundo, uma música brasileira perderia sempre."""
+def _popularity(similar: Sequence[Similar], unheard: float) -> dict[SongKey, float]:
+    """O fator de cada música pelo lugar dela nesta lista, sem a parte menos tocada: no mundo, uma música brasileira perderia sempre."""
     places = sorted(similar, key=lambda row: -row.plays)
-    kept = places[: len(places) - len(places) // UNHEARD_SHARE]
+    kept = places[: len(places) - int(len(places) * unheard)]
     step = (POPULAR - UNPOPULAR) / max(1, len(kept) - 1)
     place: dict[int, int] = {}  # quem empata em reproduções fica no mesmo lugar
     found: dict[SongKey, float] = {}
@@ -169,24 +210,29 @@ def _popularity(similar: Sequence[Similar]) -> dict[SongKey, float]:
 
 
 def ranked(
-    sources: Sequence[Seed], similar: Mapping[SongKey, Sequence[Similar]], against: Iterable[Sequence[Similar]] = ()
+    sources: Sequence[Seed],
+    similar: Mapping[SongKey, SimilarList],
+    against: Iterable[SimilarList] = (),
+    *,
+    unheard: bool = False,
 ) -> list[Scored]:
     """As candidatas da maior para a menor nota: a soma, por ponto de partida, de peso x parecida x popularidade, menos o que é parecido com as
     recusas (``against``). ``similar``: a lista de cada ponto de partida, por ``song_key``. A que é ao vivo, cover ou karaokê só entra pela lista
-    de uma que também é."""
+    de uma que também é, ou em que isso é o normal. ``unheard``: com as menos tocadas de cada lista."""
     scores: dict[SongKey, float] = {}
     songs: dict[SongKey, Track] = {}
     for seed in sources:
-        rows = similar.get(song_key(seed.song), ())
-        close, popular, allowed = _closeness(rows), _popularity(rows), recording_marks(seed.song)
+        rows, cut, _ = similar.get(song_key(seed.song), SimilarList(()))
+        close, popular = _closeness(rows), _popularity(rows, 0 if unheard else cut)
+        allowed = recording_marks(seed.song) | usual_marks([row.song for row in rows])
         for row in rows:
             key = song_key(row.song)
             if key not in popular or recording_marks(row.song) - allowed:
                 continue
             songs.setdefault(key, row.song)
             scores[key] = scores.get(key, 0.0) + seed.weight * close[key] * popular.pop(key)
-    for rows in against:
-        for key, close_to in _closeness(rows).items():
+    for refused in against:
+        for key, close_to in _closeness(refused.songs).items():
             if key in scores:
                 scores[key] -= REFUSED_WEIGHT * close_to
     found = [Scored(songs[key], score) for key, score in scores.items() if score > 0]
@@ -196,28 +242,37 @@ def ranked(
 # ---------------------------------------------------------------------- escolha
 
 
-def open_songs(songs: Iterable[Track], taste: Taste, out: Collection[SongKey] = ()) -> list[Track]:
-    """As que podem tocar agora, na mesma ordem. Fora das recusas e de ``out`` (a de agora, a fila), que nunca abrem, valem as janelas das rádios:
-    nenhuma das últimas 50 músicas nem dos últimos 4 artistas, e as janelas caem pela metade enquanto não sobra nenhuma. Uma candidata sem artista
-    (as recomendações do SoundCloud) é comparada só pelo título."""
+def open_songs(
+    songs: Iterable[Track], taste: Taste, out: Collection[SongKey], windows: Windows | None = WINDOWS[0]
+) -> list[Track]:
+    """As que podem tocar agora, na mesma ordem. Nunca abrem: as recusas e ``out`` (a de agora, a fila). Fora disso, valem as janelas; sem elas
+    (``None``, o último recurso), vem primeiro a que nunca tocou, e antes a do artista que tocou há mais tempo, para não girar entre duas músicas. Uma
+    candidata sem artista (as recomendações do SoundCloud) é comparada só pelo título."""
     closed = {*taste.gone, *out}
     closed |= {("", title) for _, title in closed}
     barred = {artist_key(entry.song.artist) for entry in taste.refused}
     barred |= {artist for artist, times in taste.refusals.items() if times >= ARTIST_OUT_AT}
     left = [song for song in songs if (key := song_key(song)) not in closed and (not key[0] or key[0] not in barred)]
-    tracks, artists = TRACK_WINDOW, ARTIST_WINDOW
-    while left:
-        played = {song_key(song) for song in taste.recent[-tracks:]} if tracks else set()
-        near = {artist_key(song.artist) for song in taste.recent[-artists:]} - {""} if artists else set()
-        if found := [song for song in left if song_key(song) not in played and artist_key(song.artist) not in near]:
-            return found
-        tracks, artists = tracks // 2, artists // 2
-    return []
+    if windows is None:
+        songs_at = {song_key(song): place for place, song in enumerate(taste.recent)}
+        artists_at = {artist_key(song.artist): place for place, song in enumerate(taste.recent)}
+        return sorted(
+            left, key=lambda song: (songs_at.get(song_key(song), -1), artists_at.get(artist_key(song.artist), -1))
+        )
+    played = {song_key(song) for song in taste.recent[-windows.songs :]}
+    near = {artist_key(song.artist) for song in taste.recent[-windows.artists :]} - {""}
+    return [song for song in left if song_key(song) not in played and artist_key(song.artist) not in near]
 
 
-def pick(found: Sequence[Scored], taste: Taste, out: Collection[SongKey], rng: random.Random) -> Track | None:
+def pick(
+    found: Sequence[Scored],
+    taste: Taste,
+    out: Collection[SongKey],
+    rng: random.Random,
+    windows: Windows = WINDOWS[0],
+) -> Track | None:
     """A próxima música: sorteada, pelo peso da nota, entre as melhores que podem tocar agora."""
-    best = open_songs([scored.song for scored in found], taste, out)[:BEST]
+    best = open_songs([scored.song for scored in found], taste, out, windows)[:BEST]
     if not best:
         return None
     return weighted(best, rng, {track_key(scored.song): scored.score for scored in found})

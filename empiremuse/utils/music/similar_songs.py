@@ -1,77 +1,132 @@
-"""As músicas parecidas com uma música, pelo Last.fm, com memória para o bot inteiro.
+"""As músicas parecidas com uma música, da primeira fonte que tem uma lista: o Last.fm ou, sem ele, o Deezer. Com memória para o bot inteiro.
 
-A lista é de uma música, nunca de uma pessoa nem de um servidor. Só memória: some no reinício e no ``hardreset``. Quem chama só manda música que
-pode ser contada para fora (``song_of``). Nada daqui registra nomes.
+- **Last.fm:** a lista é da música. Desligado, fora do ar, sem chave, sem vez ou sem a música, a lista vem do Deezer.
+- **Deezer:** a lista é do artista (as músicas dele e dos próximos): o lugar nela diz o quanto é parecida, e o ``rank``, o quanto é conhecida.
+
+A lista nunca é de uma pessoa nem de um servidor. Só memória: some no reinício e no ``hardreset``. Quem chama só manda música que pode ser contada para
+fora (``song_of``). Nada daqui registra nomes.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Hashable
 from typing import NamedTuple
-from weakref import WeakValueDictionary
 
 from cachetools import TLRUCache
 
-from empiremuse.rules.group_taste import Similar
-from empiremuse.rules.radio_hits import fold
+from empiremuse.rules.group_taste import DEEZER, DEEZER_UNHEARD, SimilarList, by_place
+from empiremuse.rules.radio_hits import fold, wanted_song
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import artist_key
+from empiremuse.utils.deezer_gate import DeezerBusy, DeezerDown
+from empiremuse.utils.music.deezer_song import DeezerSongs
 from empiremuse.utils.radio.lastfm_feed import LastFmBusy, LastFmFeed, LastFmMissing, LastFmUnavailable
-from empiremuse.utils.turns import Turn
+from empiremuse.utils.turns import OneAtATime, Turn
 
-SONGS_MAX = 2000
+SONGS_MAX, ARTISTS_MAX = 2000, 300
 KNOWN_FOR_S = 24 * 3600
 EMPTY_FOR_S = 6 * 3600
 FAILED_FOR_S = 60
+LASTFM_ANSWER_S = 3.0  # depois disso a lista vem do Deezer: a tela inteira só tem 10 s
+NOTHING = SimilarList((), DEEZER_UNHEARD, DEEZER)
+
+
+class SimilarUnavailable(Exception):
+    """Nenhuma fonte deu uma lista, e o Deezer não chegou a responder: pode ser que exista."""
 
 
 class _Kept(NamedTuple):
-    songs: list[Similar] | None  # ``None``: a leitura falhou
+    found: SimilarList | None  # ``None``: a leitura falhou
     for_s: float
 
 
-def _key(song: Track) -> tuple[str, str]:
+def _song_id(song: Track) -> tuple[str, str]:
     """A gravação conta: o Last.fm dá listas diferentes para a versão ao vivo e a de estúdio."""
     return artist_key(song.artist), fold(song.title) or song.title.casefold()
 
 
-class SimilarSongs:
-    def __init__(self, feed: LastFmFeed, *, clock: Callable[[], float] = time.monotonic) -> None:
-        self._feed = feed
-        self._kept: TLRUCache = TLRUCache(SONGS_MAX, ttu=lambda _key, kept, now: now + kept.for_s, timer=clock)
-        self._reading: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+class _Lists:
+    """A memória de uma fonte. Duas perguntas iguais ao mesmo tempo fazem uma leitura só."""
 
-    @property
-    def configured(self) -> bool:
-        return self._feed.configured
+    def __init__(self, size: int, clock: Callable[[], float]) -> None:
+        self._kept: TLRUCache = TLRUCache(size, ttu=lambda _key, kept, now: now + kept.for_s, timer=clock)
+        self._reading = OneAtATime()
 
-    def forget_all(self) -> None:
+    def clear(self) -> None:
         self._kept.clear()
 
-    def known(self, song: Track) -> list[Similar]:
-        """A lista que já está na memória, sem perguntar nada; vazia se não há."""
-        kept = self._kept.get(_key(song))
-        return (kept.songs or []) if kept else []
+    def known(self, key: Hashable) -> SimilarList:
+        kept = self._kept.get(key)
+        return (kept.found if kept else None) or NOTHING
 
-    async def read(self, song: Track, turn: Turn, wait_s: float) -> list[Similar]:
-        """A lista de ``song``, vazia se o Last.fm não a conhece. ``LastFmUnavailable``: falhou, está sem chave ou a vez não chegou em ``wait_s``."""
-        key = _key(song)
-        async with self._reading.setdefault(key, asyncio.Lock()):
+    async def read(
+        self, key: Hashable, turn: Turn, ask: Callable[[], Awaitable[SimilarList | None]]
+    ) -> SimilarList | None:
+        """A lista ``key``, da memória ou de ``ask``; ``None`` = a fonte falhou há pouco. O que ``ask`` levanta não é lembrado."""
+        async with self._reading.reading(key, turn):
             kept = self._kept.get(key)
             if kept is None:
-                kept = await self._ask(song, turn, wait_s)
-                self._kept[key] = kept
-        if kept.songs is None:
-            raise LastFmUnavailable
-        return kept.songs
+                found = await ask()
+                known_for = FAILED_FOR_S if found is None else KNOWN_FOR_S if found.songs else EMPTY_FOR_S
+                kept = self._kept[key] = _Kept(found, known_for)
+        return kept.found
 
-    async def _ask(self, song: Track, turn: Turn, wait_s: float) -> _Kept:
+
+class SimilarSongs:
+    def __init__(self, lastfm: LastFmFeed, deezer: DeezerSongs, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._lastfm, self._deezer = lastfm, deezer
+        self._by_song, self._by_artist = _Lists(SONGS_MAX, clock), _Lists(ARTISTS_MAX, clock)
+
+    def forget_all(self) -> None:
+        self._by_song.clear()
+        self._by_artist.clear()
+
+    def known(self, song: Track) -> SimilarList:
+        """A lista que já está na memória, sem perguntar nada; vazia se não há."""
+        found = self._by_song.known(_song_id(song))
+        return found if found.songs else self._by_artist.known(self._deezer.known_artist(song.artist))
+
+    async def read(self, song: Track, turn: Turn, wait_s: float) -> SimilarList:
+        """A lista de ``song``, vazia se nenhuma fonte a conhece. ``wait_s``: o quanto esperar a vez em cada fonte."""
+        found = await self._from_lastfm(song, turn, wait_s)
+        return found if found is not None and found.songs else await self._from_deezer(song, turn, wait_s)
+
+    async def _from_lastfm(self, song: Track, turn: Turn, wait_s: float) -> SimilarList | None:
+        async def ask() -> SimilarList | None:
+            try:
+                async with asyncio.timeout(wait_s + LASTFM_ANSWER_S):
+                    return SimilarList(await self._lastfm.similar_tracks(song, turn, wait_s))
+            except LastFmBusy, LastFmMissing:
+                raise  # nada foi perguntado: não é uma falha a lembrar
+            except LastFmUnavailable, TimeoutError:
+                return None
+
         try:
-            songs = await self._feed.similar_tracks(song, turn, wait_s)
-        except LastFmBusy, LastFmMissing:
-            raise  # nada foi perguntado: não é uma falha a lembrar
+            return await self._by_song.read(_song_id(song), turn, ask)
         except LastFmUnavailable:
-            return _Kept(None, FAILED_FOR_S)
-        return _Kept(songs, KNOWN_FOR_S if songs else EMPTY_FOR_S)
+            return None
+
+    async def _from_deezer(self, song: Track, turn: Turn, wait_s: float) -> SimilarList:
+        try:
+            artist_id = await self._deezer.artist_of(song, turn, wait_s)
+            if artist_id is None:
+                return NOTHING
+
+            async def ask() -> SimilarList | None:
+                try:
+                    rows = await self._deezer.radio(artist_id, turn, wait_s)
+                except DeezerBusy:
+                    raise
+                except DeezerDown:
+                    return None
+                near = by_place([(s.names, rank) for s, rank in rows if wanted_song(s.title)])
+                return SimilarList(near, DEEZER_UNHEARD, DEEZER)
+
+            found = await self._by_artist.read(artist_id, turn, ask)
+        except DeezerDown:
+            found = None
+        if found is None:
+            raise SimilarUnavailable
+        return found

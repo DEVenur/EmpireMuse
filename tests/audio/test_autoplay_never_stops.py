@@ -12,8 +12,9 @@ import pytest
 from empiremuse.utils.music.models import next_song
 from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
 from empiremuse.wavelink import TrackNotFound
+from empiremuse.utils.turns import Turn
 from tests.support.player_world import BOT_ID
-from tests.support.taste_world import TasteWorld, artist_of, track
+from tests.support.taste_world import TasteWorld, artist_of, by, track
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.critical, pytest.mark.regression]
 
@@ -29,12 +30,6 @@ SOURCES = {
     "deezer": ("https://www.deezer.com/track/3135{}", True, True),
     "soundcloud": ("https://soundcloud.com/artista/{}", True, True),
 }
-
-
-def by(artist, title, **more):
-    found = track(title, BOT_ID, **more)
-    found.author = found.info["author"] = artist
-    return found
 
 
 class Sites(TasteWorld):
@@ -72,6 +67,13 @@ class Sites(TasteWorld):
         self.player.current = self.player.last_track = song
         self.player.song_started(song)
         self.player.refuse_current()
+        self.player.played.append(song)
+
+    def plays(self, song):
+        """Uma música toca até o fim."""
+        self.player.current = self.player.last_track = song
+        self.player.song_started(song)
+        self.player.drop_suggestion()
         self.player.played.append(song)
 
     async def next(self):
@@ -136,11 +138,31 @@ async def test_the_refused_artist_waits_for_every_other_start():
     assert (await world.next()).title == "Outra de Antiga"
 
 
+async def test_a_start_with_two_songs_does_not_turn_around_while_another_has_more():
+    """T-1134, call 3: a partida da música do bot só dava duas, do mesmo artista, e elas se repetiam para sempre."""
+    world, heard = Sites("deezer", "down"), []
+    others = [f"Outra {n}" for n in range(10)]
+
+    async def recommended(query, **_):
+        if query == "dzrec:Pedido da Bia":
+            return [track(title, BOT_ID) for title in others]
+        return [by("Benito", "O Maior Não"), by("Benito", "Perdeu o Cara")] if query.startswith("dzrec:") else []
+
+    world.player.node.get_tracks = recommended
+    for title, person in (("Pedido da Bia", 2), ("Pedido da Ana", 1)):
+        world.plays(track(title, person))
+    for _ in range(12):
+        heard.append((await world.next()).title)
+        world.plays(by(artist_of(heard[-1]) if heard[-1] in others else "Benito", heard[-1]))
+
+    assert len(set(heard)) == 12, heard
+
+
 async def test_a_song_like_the_refused_one_comes_before_the_refused_artist():
     """Tudo o que o Last.fm traz é parecido com as recusas: isso pesa contra, mas não cala o autoplay."""
     world = Sites("spotify", similar={"Primeira": [SIMILAR], "Segunda": [SIMILAR]})
     world.plays_and_is_refused("Primeira")
-    await world.pool.similar_songs.read(next_song.song_of(world.player.current), None, 0)
+    await world.pool.similar_songs.read(next_song.song_of(world.player.current), Turn.AUTOPLAY, 0)
     world.plays_and_is_refused("Segunda")
 
     assert (await world.next()).info["title"] == SIMILAR

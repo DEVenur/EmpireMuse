@@ -46,6 +46,7 @@ def test_the_same_song_whatever_the_accents_and_the_guests(found, same):
 def test_the_recordings_of_a_song_share_one_key():
     keys = {song_key(Track("Queen", t)) for t in ("One Vision", "One Vision (Live)", "One Vision - Remastered 2011")}
     assert len(keys) == 1
+    assert song_key(Track("Jorge e Mateus", "Propaganda")) == song_key(Track("Jorge & Mateus", "Propaganda"))
 
 
 @pytest.mark.parametrize(

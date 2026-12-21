@@ -39,7 +39,7 @@ from empiremuse.player.linked_lists import LinkedLists, channel_extractor
 from empiremuse.player.mixes import Mixes
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
-from empiremuse.player.similar import SimilarList
+from empiremuse.player.similar import SimilarHome
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, parse_cover_hosts
 from empiremuse.rules.user_playlists import limits_of
 from empiremuse.utils.expiring import on_the_loop
@@ -149,7 +149,7 @@ def start_external_api(
         if config.get("LINKED_ACCOUNTS")
         else None,
         discover=discover,
-        similar=SimilarList(pool) if discover else None,
+        similar=SimilarHome(pool) if discover else None,
         mixes=Mixes(pool, wall_clock=wall_clock) if discover else None,
         activity=ActivityInstances(pool, activity_store, clock, on_end=live_links.poke)
         if config.get("ACTIVITY_ENABLED")
