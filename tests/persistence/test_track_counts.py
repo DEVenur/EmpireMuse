@@ -105,6 +105,19 @@ async def test_private_unheard_or_unknown_at_the_start_or_at_the_end_does_not_co
     assert at_the_end.docs() == at_the_start.docs() == []
 
 
+@pytest.mark.parametrize("unheard", [everyone_left, everyone_deafened])
+async def test_a_song_that_starts_unheard_does_not_count_even_if_someone_joins(stage, unheard):
+    world = stage()
+
+    async def someone_comes(server):
+        await world.fire("on_voice_state_update", server.join(1), NS(channel=None), NS(channel=server.channel))
+
+    await unheard(world, world.worlds[0])
+    await world.play(middle=someone_comes)
+
+    assert world.total() == 0
+
+
 async def closed_and_opened(stage, world):
     """Os dois eventos chegam juntos: quando o primeiro é visto, a call já voltou a ser pública."""
     before = NS(id=world.channel.id, overwrites={"everyone": "fechada"})
@@ -278,7 +291,9 @@ async def test_the_list_changes_once_a_day_and_the_plays_of_today_wait_for_tomor
     restarted = TrackCounts(world.pool, enabled=True, wall_clock=lambda: world.wall)
 
     assert len(before) == 10
-    assert await world.counts.top() == await restarted.top() == before
+    assert await world.counts.top() == before
+    again = await restarted.top()
+    assert set(again) == set(before) and again != before  # as mesmas músicas, com outro sorteio dentro do degrau
     world.wall += DAY
     assert len(await world.counts.top()) == 11
 

@@ -233,7 +233,11 @@ class ForYouTest(DiscoverCase):
         self.items("for-you")
         assert [call[1] for call in self.site.calls if call[0] == "top"] == ["conta-da-pessoa", "outra-conta"]
 
+        shown, searched = self.items("for-you")[0]["ref"], self.ctx.player_refs.keep(ME, [tune("b")])[0]
         self.link(account="", key="")
+        self.ctx.discover.forget_user(ME)  # o que o desvínculo chama
+        assert self.ctx.player_refs.get(ME, shown) is None  # a música já mostrada não entra mais na fila
+        assert self.ctx.player_refs.get(ME, searched) is not None
         assert body_of(self.ask("for-you"))["linked"] is False
         assert self.ctx.discover._yours == {}
 

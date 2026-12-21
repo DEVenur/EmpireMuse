@@ -95,6 +95,10 @@ class RefStore:
         self._users.pop(user_id, None)
         self._lists.pop(user_id, None)
 
+    def forget_lists(self, user_id: int) -> None:
+        """Só as das listas de descobrir: o que a pessoa buscou fica."""
+        self._lists.pop(user_id, None)
+
     def forget_all(self) -> None:
         self._users.clear()
         self._lists.clear()

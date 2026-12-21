@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
@@ -125,6 +126,7 @@ class TrackCounts:
         self._wipes = 0  # quantos ``hardreset``: o que começou antes de um não deixa nada depois dele
         self._ranked: tuple[Item, ...] = ()
         self._ranked_day = ""
+        self._salt = secrets.token_bytes(16)  # da ordem dentro do degrau; outro a cada início do bot, nunca guardado
         self._hidden: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------------ a faixa que toca (síncrono, nunca levanta)
@@ -263,7 +265,7 @@ class TrackCounts:
     async def _read(self, today: str) -> None:
         wipes = self._wipes
         rows = await self._ask("sum_days", first=days_before(today, WINDOW_DAYS), before=today, at_least=SHOWN_FROM)
-        order = ranking({row["_id"]: row["n"] for row in rows}, today)
+        order = ranking({row["_id"]: row["n"] for row in rows}, today, self._salt)
         newest = {row["_id"]: row["newest"] for row in rows}
         wanted = {"_id": {"$in": [newest[key] for key in order]}}
         docs = await self._ask("query_data", filter=wanted, projection=SONG_FIELDS)
