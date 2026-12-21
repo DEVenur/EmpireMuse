@@ -136,8 +136,10 @@ class PlayerWriteHandler(DataHandler):
             logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
         if isinstance(result, Refused) and result.fields.get("reason") == "join_failed" and touched[-1:] == [True]:
-            # o bot caiu, mas uma música do pedido já tocou ou outra pessoa a tirou: a recusa também convidaria a pedir de novo
-            return replace(entered[0], track_id=None, queue_version=None, pending=True)
+            # o bot caiu, mas uma música do pedido já tocou ou outra pessoa a tirou: a recusa também convidaria a pedir de novo.
+            # O desfazer não vai na resposta: a troca da fila já foi desfeita
+            fields = {name: value for name, value in entered[0].fields.items() if name != "undo"}
+            return replace(entered[0], track_id=None, queue_version=None, fields=fields, pending=True)
         return result
 
 
