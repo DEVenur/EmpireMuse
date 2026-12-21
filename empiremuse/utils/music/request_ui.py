@@ -106,7 +106,8 @@ def notice_payload(tr: Tr, bot_id: int) -> dict[str, Any]:
 
 async def sync_notice(player: Any, now: float) -> Optional[float]:
     """O aviso existe só enquanto há pedidos: sai com o último, e o próximo pedido manda um novo, que chama a atenção do DJ. Entre dois avisos
-    novos passam ``NOTICE_GAP_S``; devolve quanto falta para o que ainda espera por isso. Falhar aqui nunca estraga um pedido."""
+    novos passam ``NOTICE_GAP_S``; devolve quanto falta para o que ainda espera por isso, também para
+    tentar de novo o que não saiu. Falhar aqui nunca estraga um pedido."""
     book = player.requests
     if book.closed or not book.items:
         notice, book.notice = book.notice, None
@@ -121,6 +122,7 @@ async def sync_notice(player: Any, now: float) -> Optional[float]:
                 book.notice = await channel.send(**payload, allowed_mentions=disnake.AllowedMentions.none())
         except Exception as error:  # noqa: BLE001 - o aviso é cortesia; só o tipo vai ao log
             logger.warning("Aviso de pedidos não enviado (%s)", type(error).__name__)
+            return NOTICE_GAP_S
     return None
 
 

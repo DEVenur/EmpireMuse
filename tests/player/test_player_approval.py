@@ -529,6 +529,80 @@ async def test_a_new_notice_warns_the_dj_again_but_not_before_the_gap_ends():
 
 
 @pytest.mark.regression
+async def test_a_notice_that_was_not_sent_is_tried_again_after_the_gap():
+    world, waited = call(), []
+    _, send = with_chat(world)
+    send.side_effect = [RuntimeError("x"), send.return_value]
+
+    async def sleep(seconds):
+        waited.append(seconds)
+        await world.expire.wait()
+
+    world.service.sleep = sleep
+    await ask(world)
+    await settle()
+    send.assert_awaited_once()
+    assert waited == [request_ui.NOTICE_GAP_S]
+    world.expire = asyncio.Event()
+    world.now += request_ui.NOTICE_GAP_S
+    world.player.requests.changed.set()
+    await settle()
+    assert send.await_count == 2 and world.player.requests.notice is send.return_value
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("place", ["channel", "thread", "forum_post"])
+async def test_the_cleanup_of_the_channel_keeps_the_notice(place):
+    world = call()
+    notice, _ = with_chat(world)
+    await ask(world)
+    await settle()
+    notice.id, player, left = 7, world.player, []
+    chat = [
+        NS(id=uid, pinned=place == "thread", is_system=lambda: False, type=None, channel=NS(id=60)) for uid in (7, 8)
+    ]
+
+    async def purge(*, check):
+        left.extend(message.id for message in chat if not check(message))
+
+    if place != "channel":
+        player.text_channel = Mock(spec=disnake.Thread, id=60, owner_id=player.bot.user.id, message_count=2)
+        player.text_channel.parent = Mock(spec=disnake.ForumChannel) if place == "forum_post" else None
+    player.text_channel.purge, player.last_message_id, player.message = purge, None, None
+    await LavalinkPlayer.channel_cleanup(player)
+    assert left == [7]
+
+
+async def test_the_wait_for_the_end_of_a_request_ends_with_the_request():
+    world, waits = call(), []
+
+    async def sleep(_):
+        waits.append(asyncio.current_task())
+        await world.expire.wait()
+
+    world.service.sleep = sleep
+    request = await ask(world)
+    await settle()
+    await world.do.request_decide(DJ, request, False)
+    await settle()
+    assert len(waits) == 1 and waits[0].cancelled()
+
+
+async def test_a_bot_that_enters_and_fails_after_with_only_a_request_plays_nothing(monkeypatch, idle):
+    world = call(current=None, queue=[])
+    world.guild.me.voice = world.player.channel_id = None
+
+    async def enters_and_fails(*_):
+        world.guild.me.voice, world.player.channel_id = NS(channel=world.channel), 50
+        raise ConnectionError
+
+    monkeypatch.setattr("empiremuse.player.enqueue.join_voice", enters_and_fails)
+    with pytest.raises(ConnectionError):
+        await world.do.enqueue(ME, [song("x", 1)])
+    assert pending(world) == [(1, "x")] and "next" not in world.player.done
+
+
+@pytest.mark.regression
 async def test_a_request_during_the_end_of_the_bot_leaves_no_task_behind():
     world = call()
     message, _ = with_chat(world)

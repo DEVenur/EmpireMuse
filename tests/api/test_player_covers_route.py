@@ -74,6 +74,8 @@ class PlayerCoverTest(ApiTestCase):
         assert self.cover("t", "de-3").code == 200
         world.leave(3)
         assert self.cover("t", "de-3").code == 404
+        world.now += 60  # venceu, também antes de sair da lista
+        assert self.cover("t", f"de-{ME}").code == 404
 
     def test_a_activity_ve_so_a_call_do_servidor_dela(self):
         here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)
