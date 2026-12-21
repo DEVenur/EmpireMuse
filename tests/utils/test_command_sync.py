@@ -51,12 +51,17 @@ class FakeHTTP:
         self.get_error = get_error
         self.answer = answer  # função que estraga a resposta do PUT
         self.puts = []
+        self.deletes = []
+        self.delete_errors = {}  # por servidor
+        self.unreachable = set()  # servidores sem o bot
         self.gets = 0
 
     def _read(self, scope):
         self.gets += 1
         if self.get_error:
             raise self.get_error
+        if scope in self.unreachable:
+            raise http_error(403, 50001)
         return copy.deepcopy(self.published.get(scope, []))
 
     def _write(self, scope, payload):
@@ -89,6 +94,13 @@ class FakeHTTP:
     async def bulk_upsert_guild_commands(self, application_id, guild_id, payload):
         await asyncio.sleep(0)
         return self._write(guild_id, payload)
+
+    async def delete_guild_command(self, application_id, guild_id, command_id):
+        await asyncio.sleep(0)
+        if error := self.delete_errors.get(guild_id):
+            raise error
+        self.deletes.append((guild_id, command_id))
+        self.published[guild_id] = [c for c in self.published[guild_id] if c["id"] != command_id]
 
 
 class SyncBot(commands.InteractionBot):
@@ -604,3 +616,122 @@ def test_a_reserve_never_has_player_and_a_reload_does_not_repeat_it():
     activity.teardown(main)
     assert main.get_slash_command("player") is None
     assert with_activity(main).get_slash_command("player").guild_ids == (HOME,)
+
+
+# ---------------------------------------------------------------------- /player sai dos servidores que deixaram a lista
+
+OTHER = 555_000_000_000_000_002
+LISTED = f"{HOME},{OTHER}"
+STRANGE = {"id": "7", "type": 9, "name": "novidade"}  # de um tipo que não sabemos reenviar
+
+
+async def published_player(marker, guilds=LISTED):
+    """O Discord e a marca depois de o ``/player`` ter saído em ``guilds``."""
+    http = FakeHTTP([ENTRY_POINT])
+    assert await with_activity(SyncBot(http), guilds=guilds).sync_app_commands(force=True) == []
+    http.puts.clear()
+    return http, marker.read_bytes()
+
+
+def player_scopes(http):
+    return {scope for scope, commands in http.published.items() for c in commands if c["name"] == "player"}
+
+
+def recorded(marker):
+    return command_sync.decode_player_guilds(marker.read_bytes())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "guilds", "stays"),
+    [(True, str(OTHER), {OTHER}), (False, LISTED, set()), (True, "", set()), (True, "all", {None})],
+    ids=["left_the_list", "switch_off", "empty_list", "all"],
+)
+async def test_player_leaves_the_servers_out_of_the_list_and_nothing_else_there_changes(marker, enabled, guilds, stays):
+    http, _ = await published_player(marker)
+    assert recorded(marker) == (HOME, OTHER)
+    rest = [ENTRY_POINT, STRANGE, {"id": "8", "type": 2, "name": "player"}]
+    http.published[HOME] += copy.deepcopy(rest)
+
+    assert await with_activity(SyncBot(http), enabled, guilds).sync_app_commands(force=True) == []
+
+    assert player_scopes(http) - {HOME} == stays
+    assert http.published[HOME] == rest
+    assert [scope for scope, _ in http.puts] == ([None] if guilds == "all" else [])  # o servidor nunca recebe um PUT
+    assert recorded(marker) == tuple(guild for guild in stays if guild)
+
+    http.deletes.clear()
+    await with_activity(SyncBot(http), enabled, guilds).sync_app_commands(force=True)
+    assert http.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_a_failure_in_the_middle_keeps_the_marker_and_player_is_never_twice_in_a_server(marker):
+    http, before = await published_player(marker)
+    http.delete_errors[OTHER] = http_error(500, 0)
+
+    [failure] = await with_activity(SyncBot(http), guilds="all").sync_app_commands(force=True)
+
+    assert str(OTHER) in failure and marker.read_bytes() == before
+    assert player_scopes(http) == {OTHER}  # ainda não é global: apareceria duas vezes lá
+
+    http.delete_errors.clear()
+    assert await with_activity(SyncBot(http), guilds="all").sync_app_commands(force=True) == []
+    assert (player_scopes(http), recorded(marker)) == ({None}, ())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["bot_left", "unknown_guild", "already_deleted"])
+async def test_a_server_that_is_gone_is_dropped_without_an_error(marker, caplog, cause):
+    http, _ = await published_player(marker)
+    if cause == "bot_left":
+        http.unreachable.add(HOME)
+    else:
+        http.delete_errors[HOME] = http_error(404, 10004 if cause == "unknown_guild" else 10063)
+
+    assert await with_activity(SyncBot(http), guilds=str(OTHER)).sync_app_commands(force=True) == []
+
+    assert recorded(marker) == (OTHER,)
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_listed_server_without_the_bot_does_not_stop_the_record_of_the_others(marker):
+    http = FakeHTTP()
+    http.unreachable.add(HOME)
+
+    assert await with_activity(SyncBot(http), guilds=LISTED).sync_app_commands(force=True) == []
+    assert recorded(marker) == (OTHER,)
+
+
+@pytest.mark.asyncio
+async def test_an_old_marker_still_works_and_the_old_version_reads_the_new_one(marker):
+    http, new = await published_player(marker)
+    fields = json.loads(new)
+    assert isinstance(fields["hash"], str) and command_sync.decode_marker(new) == fields["hash"]
+
+    del fields["player_guilds"]
+    marker.write_text(json.dumps(fields), encoding="utf-8")
+    assert await with_activity(SyncBot(http), guilds=str(HOME)).sync_app_commands(force=True) == []
+
+    assert (http.deletes, recorded(marker)) == (
+        [],
+        (HOME,),
+    )  # sem a lista não se sabe do outro: nada é apagado às cegas
+
+
+@pytest.mark.parametrize(
+    "raw", [b"{quebrado", b"[]", b"7", b'{"player_guilds": 7}', b'{"player_guilds": ["1", true, -1]}']
+)
+def test_a_marker_without_a_valid_list_has_no_servers(raw):
+    assert command_sync.decode_player_guilds(raw) == ()
+
+
+@pytest.mark.asyncio
+async def test_a_main_that_becomes_a_reserve_also_takes_player_away(marker):
+    http, _ = await published_player(marker)
+
+    await reserve_bot(http).clear_remote_commands()
+
+    assert (player_scopes(http), recorded(marker)) == (set(), ())
+    assert identities(http.published[None]) == [(4, "Launch")]

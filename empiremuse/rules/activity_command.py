@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+COMMAND = "player"
 ALL = "all"
 EVERYWHERE = (ALL,)
 _SNOWFLAKE = re.compile(r"[1-9][0-9]{14,19}", re.ASCII)

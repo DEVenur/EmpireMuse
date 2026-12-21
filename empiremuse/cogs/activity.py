@@ -20,7 +20,7 @@ from disnake.ext import commands
 from disnake.webhook.async_ import async_context
 
 from empiremuse.i18n import localized
-from empiremuse.rules.activity_command import EVERYWHERE, command_guilds
+from empiremuse.rules.activity_command import COMMAND, EVERYWHERE, command_guilds
 from empiremuse.utils.app_profile import public_panel_url
 
 if TYPE_CHECKING:
@@ -28,7 +28,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-COMMAND = "player"
 LAUNCH_ACTIVITY = 12
 # O Discord só aceita a primeira resposta em 3 s: o que sobra da abertura fica para o idioma (até 0,8 s) e a mensagem com o link.
 LAUNCH_SECONDS = 1.2
