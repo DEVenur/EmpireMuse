@@ -42,6 +42,7 @@ CACHE_TTL_S = 600
 FAILURE_TTL_S = 60
 CACHE_ENTRIES = 256
 PER_MINUTE = 20
+NOBODY = 0  # quem apagou os dados
 PER_PERSON = 4  # destes, quantos podem ser da mesma pessoa
 WINDOW_S = 60
 QUEUE_WAIT_S = 10.0  # quanto alguém espera a vez (um pedido por vez)
@@ -169,6 +170,12 @@ class SpotifyProfileReader:
         self._read.forget(user_id)
         self._failed.forget(user_id)
 
+    def forget_person(self, person: Optional[int]) -> None:
+        """Os pedidos dela (``None``: os de todos) seguem contando no limite do processo, sem dizer de quem foram."""
+        for index, (at, who) in enumerate(self._started):
+            if person is None or who == person:
+                self._started[index] = (at, NOBODY)
+
     def _over_the_limit(self, person: int) -> bool:
         now = self._clock()
         return sum(who == person and now - at < WINDOW_S for at, who in self._started) >= PER_PERSON
@@ -220,7 +227,7 @@ class SpotifyProfileReader:
             return profile
         finally:
             # o pedido conta a partir de quando terminou, depois de ter saído (um por vez: é o último registrado)
-            self._started[-1] = (self._clock(), person)
+            self._started[-1] = (self._clock(), self._started[-1][1])  # quem foi esquecido no meio não volta
         self._failed[user_id] = UNAVAILABLE
         return self._unavailable(reason)
 
@@ -240,3 +247,9 @@ def profile_reader(cover_hosts: object) -> SpotifyProfileReader:
     if _READER is None:
         _READER = SpotifyProfileReader(parse_cover_hosts(cover_hosts))
     return _READER
+
+
+def forget_person(person: Optional[int] = None) -> None:
+    """O apagamento de dados e, sem ``person``, o ``hardreset``: ninguém fica no limite de pedidos."""
+    if _READER is not None:
+        _READER.forget_person(person)

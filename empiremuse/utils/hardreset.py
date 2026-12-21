@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music import session_store
+from empiremuse.utils.music.audio_sources import spotify_profile
 from empiremuse.utils.radio.premium import GLOBAL_DB, PREMIUM_DB
 
 if TYPE_CHECKING:
@@ -59,6 +60,7 @@ def _forget_memory(pool: BotPool) -> None:
     pool.servers.forget_all()
     pool.user_prefix_cache.clear()
     pool.guild_prefix_cache.clear()
+    spotify_profile.forget_person()
     sessions = getattr(pool, "panel_sessions", None)
     if sessions is not None:  # sessões do painel e da API: memória e coleção (ou arquivo local) saem juntas
         sessions.forget_all()

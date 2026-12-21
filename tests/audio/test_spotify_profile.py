@@ -354,6 +354,29 @@ async def test_one_person_reads_one_profile_at_a_time():
     assert len(asked) == 2
 
 
+@pytest.mark.critical
+@pytest.mark.parametrize("erased", [1, None])
+@pytest.mark.asyncio
+async def test_the_erasure_takes_the_person_out_of_the_limit_also_during_a_request(monkeypatch, erased):
+    gate, entered = asyncio.Event(), asyncio.Event()
+
+    async def slow(url):
+        entered.set()
+        await gate.wait()
+        return page([])
+
+    profiles = SpotifyProfileReader(HOSTS, fetch=slow, clock=Clock())
+    monkeypatch.setattr(module, "_READER", profiles)
+    reading = asyncio.ensure_future(profiles.read("ana", 1))
+    await until_asked([reading], entered)
+    module.forget_person(erased)
+    gate.set()
+    await reading
+    await profiles.read("bia", 2)
+
+    assert [who for _, who in profiles._started] == [0, 2]  # o limite do processo ainda conta os dois
+
+
 @pytest.mark.asyncio
 async def test_one_request_at_a_time_and_who_waited_uses_the_same_answer(monkeypatch):
     gate, entered, running, peak, asked = asyncio.Event(), asyncio.Event(), 0, 0, []
