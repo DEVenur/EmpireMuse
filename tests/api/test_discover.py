@@ -272,4 +272,4 @@ class DiscoverRoutesTest(DiscoverCase):
         self.pool.bots = [NS(application_id=1, is_ready=lambda: False)]
         assert switched() == [DISCOVER_FEATURE, SIMILAR_FEATURE, MIXES_FEATURE]
         self.world.feed.configured = False
-        assert switched() == [DISCOVER_FEATURE]
+        assert switched() == [DISCOVER_FEATURE, MIXES_FEATURE]

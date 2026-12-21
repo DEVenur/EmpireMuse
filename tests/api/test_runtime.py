@@ -104,15 +104,15 @@ def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("configured", [False, True])
-async def test_os_mixes_so_sao_montados_com_a_chave_do_last_fm(pool, configured):
-    pool.track_counts, pool.loop = TrackCounts(pool, enabled=True), asyncio.get_running_loop()
+@pytest.mark.parametrize(("enabled", "configured"), [(False, True), (True, False), (True, True)])
+async def test_os_mixes_so_dependem_da_opcao_descobrir(pool, enabled, configured):
+    pool.track_counts, pool.loop = TrackCounts(pool, enabled=enabled), asyncio.get_running_loop()
     pool.similar_songs = SimpleNamespace(configured=configured)
     with patch("empiremuse.api.runtime.Mixes.start") as started:
         status, _ = start(pool)
     status.server.stop()
 
-    assert started.called is configured
+    assert started.called is enabled
 
 
 @pytest.mark.regression

@@ -164,7 +164,7 @@ def start_external_api(
     pool.player_control.add_change_listener(ctx.live_links.poke)
     pool.panel_api_server = server
     pool.player_covers = ctx.player_covers  # o encerramento do pool para as buscas em voo
-    if ctx.mixes is not None and ctx.similar is not None and ctx.similar.configured:
+    if ctx.mixes is not None:
         pool.mixes = ctx.mixes  # o encerramento do pool para a montagem
         ctx.mixes.start(pool.loop)
     logger.info("API do painel externo ativa em %s:%d (/api/v1).", settings.bind, settings.port)

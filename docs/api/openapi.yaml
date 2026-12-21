@@ -3525,7 +3525,7 @@ paths:
       operationId: listDiscoverMixes
       summary: Os mixes de hoje
       description: |
-        Só tem mixes com `player-mixes` em `/meta.features` (`PLAYER_DISCOVER` e a chave do Last.fm do bot). Aceita a sessão do painel e a da Activity. Até 8 por dia UTC, 4 de gêneros internacionais e 4 de brasileiros, com 15 a 30 músicas populares cada um: os mesmos para todo mundo, e nada do que alguém ouviu é lido.
+        Só tem mixes com `player-mixes` em `/meta.features` (`PLAYER_DISCOVER`). Aceita a sessão do painel e a da Activity. Até 8 por dia UTC, 4 de gêneros internacionais e 4 de brasileiros, com 15 a 30 músicas populares cada um: os mesmos para todo mundo, e nada do que alguém ouviu é lido.
 
         O bot os monta em segundo plano e cada um aparece quando fica pronto; na virada do dia os de ontem ficam até todos os novos estarem prontos, e `day` diz de que dia eles são. `items` vazio: nenhum está pronto, e a tela esconde a seção. A API não dá o nome: o texto é da tela, pelo `id`, com um genérico para o que ela não conhece.
 

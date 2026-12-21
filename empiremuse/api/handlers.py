@@ -46,7 +46,7 @@ FEATURES = [
 PLAYLISTS_FEATURE = "player-playlists"  # só com ``USER_PLAYLISTS`` ligada
 LINKED_ACCOUNTS_FEATURE = "linked-accounts"  # só com ``LINKED_ACCOUNTS`` ligada
 DISCOVER_FEATURE = "player-discover"  # só com ``PLAYER_DISCOVER`` ligada
-SIMILAR_FEATURE, MIXES_FEATURE = "player-similar", "player-mixes"  # também precisam da chave do Last.fm do bot
+SIMILAR_FEATURE, MIXES_FEATURE = "player-similar", "player-mixes"
 STATUS_NAME_MAX = 80  # ``str(bot.user)`` aparado: o nome é texto externo para quem consome
 STATUS_COMMIT_LENGTH = 12
 _COMMIT = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
@@ -151,7 +151,8 @@ class MetaHandler(ApiHandler):
             *([PLAYLISTS_FEATURE] if playlists is not None else ()),
             *([LINKED_ACCOUNTS_FEATURE] if linked is not None else ()),
             *([DISCOVER_FEATURE] if discover is not None else ()),
-            *((SIMILAR_FEATURE, MIXES_FEATURE) if similar is not None and similar.configured else ()),
+            *([SIMILAR_FEATURE] if similar is not None and similar.configured else ()),
+            *([MIXES_FEATURE] if self.ctx.mixes is not None else ()),
         ]
 
 
