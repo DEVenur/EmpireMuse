@@ -11,7 +11,7 @@ import pytest
 from disnake.ext import commands
 
 from empiremuse.player.call import look, read_standing, resolve_call
-from empiremuse.player.results import Actor, Done, Refused
+from empiremuse.player.results import Actor, Done, Refused, Voted
 from empiremuse.player.service import PlayerControlService
 from empiremuse.player.votes import call_listeners
 from empiremuse.utils.client import BotCore
@@ -76,7 +76,7 @@ class Pool:
         self.bots, self.config, self.loop = [], {"OWNER_IDS": "", "YOUTUBE_TRACK_COOLDOWN": 0}, None
         self.radio = NS(jukebox=None)
         self.now = 1000.0
-        self.service = PlayerControlService(self, now=lambda: self.now)
+        self.service = self.player_control = PlayerControlService(self, now=lambda: self.now)
 
     def get_all_bots(self):
         return self.bots
@@ -113,7 +113,13 @@ class Pool:
 
 async def event(bot, name, *args):
     bot.dispatch(name, *args)
-    await asyncio.sleep(0)
+    for _ in range(5):  # o tratador e a conta dos votos que ele refaz
+        await asyncio.sleep(0)
+
+
+def connection(bot, *, closed):
+    """O estado da conexão que o disnake mostra em ``get_shard``."""
+    bot.get_shard = lambda shard_id: NS(is_closed=lambda: closed)
 
 
 def shard_guild(shard):
@@ -158,13 +164,53 @@ async def test_one_shard_down_refuses_only_its_servers():
     assert resolve_call(pool, 1) == "ambiguous_call"
 
 
-async def test_the_first_server_of_a_shard_that_started_empty_can_be_controlled():
+@pytest.mark.parametrize("arrival", ["guild_available", "guild_join"])
+@pytest.mark.parametrize("closed", [False, True])
+async def test_a_server_that_arrives_without_shard_ready_counts_only_with_the_connection_open(arrival, closed):
+    """O primeiro servidor de um shard vazio, ou os que chegam depois da espera do READY, não têm ``shard_ready``; o aviso atrasado de
+    um servidor depois da queda não põe o shard de pé."""
     pool = Pool()
     bot = pool.add()
     guild = pool.ready(bot, shard_guild(0), [1])
-    assert not bot.gateway_up(guild.id)
-    await event(bot, "guild_join", guild)
-    assert bot.gateway_up(guild.id)
+    connection(bot, closed=closed)
+    await event(bot, arrival, guild)
+    assert bot.gateway_up(guild.id) is not closed
+
+
+async def one_vote_of_four(pool, bot):
+    """Um voto para pular, de quatro pessoas, e a queda do shard logo depois."""
+    guild = pool.ready(bot, shard_guild(0), [1, 2, 3, 4])
+    connection(bot, closed=False)
+    player = pool.play(bot, guild)
+    player.current.requester = 4
+    await event(bot, "shard_ready", 0)
+    assert isinstance(await pool.service.vote_skip(Actor(1, guild_id=guild.id, bot_id=900), expected_track="a"), Voted)
+    await event(bot, "shard_disconnect", 0)
+    return guild.id, player
+
+
+@pytest.mark.parametrize("back", ["shard_ready", "shard_resumed", "guild_available", "guild_join"])
+async def test_votes_wait_for_the_shard_and_are_counted_when_it_returns(back):
+    pool = Pool()
+    bot = pool.add()
+    guild_id, player = await one_vote_of_four(pool, bot)
+    pool.ready(bot, guild_id, [1, 2])  # quem ficou: um voto de dois basta
+    await pool.service.settle(player)
+    assert call_listeners(player) is None and player.done == []
+    # qualquer servidor que prova que o shard voltou vale para todos os players dele
+    await event(bot, back, 0 if back.startswith("shard") else pool.ready(bot, guild_id + 1, [5]))
+    assert player.done == ["track_end", "next"]
+
+
+async def test_votes_of_a_server_that_arrives_after_its_shard_are_counted_when_it_arrives():
+    pool = Pool()
+    bot = pool.add()
+    guild_id, player = await one_vote_of_four(pool, bot)
+    bot._connection._remove_guild(bot.get_guild(guild_id))
+    await event(bot, "shard_ready", 0)
+    assert player.done == []
+    await event(bot, "guild_available", pool.ready(bot, guild_id, [1, 2]))
+    assert player.done == ["track_end", "next"]
 
 
 async def test_after_a_new_ready_roles_voice_and_voters_are_the_new_ones():

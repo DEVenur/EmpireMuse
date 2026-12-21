@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 import disnake
 from disnake.ext import commands
@@ -390,6 +390,10 @@ class PlayerControlService:
             return
         async with self._hold(player):
             await self._settle_locked(player)
+
+    async def settle_all(self, players: Iterable[Any]) -> None:
+        """O shard voltou: refaz a conta de cada player com votos abertos. A falha de um vai ao log e não segura os outros."""
+        await asyncio.gather(*(self._settle_later(player) for player in players if player.votes.ballots))
 
     async def _settle_later(self, player: Any) -> None:
         try:

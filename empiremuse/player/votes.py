@@ -14,7 +14,10 @@ def _deafened(member: Any) -> bool:
 
 
 def call_listeners(player: Any) -> Optional[list[Listener]]:
-    """As pessoas na call, lidas agora do cache do bot que toca; ``None`` se ele está fora de uma call (caiu e vai voltar)."""
+    """As pessoas na call, lidas agora do cache do bot que toca; ``None`` se não dá para contar: ele está fora de uma call
+    (caiu e vai voltar) ou o shard do servidor caiu e o cache pode estar velho."""
+    if not player.bot.gateway_up(player.guild_id):
+        return None
     channel = bot_channel(player.bot, player.guild_id)
     if channel is None:
         return None
