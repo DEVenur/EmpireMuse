@@ -1,6 +1,7 @@
 """Os hits de um gênero pelo Deezer: quem entra pela parada, cache, e a fonte fora sem derrubar a rádio. Sem rede: o ``fetch`` é um dublê."""
 
 import asyncio
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -180,3 +181,19 @@ async def test_radios_that_start_together_share_the_requests(world):
     await asyncio.gather(*(world.titles(OPEN) for _ in range(5)))
 
     assert sorted(world.calls) == sorted(PAGES)
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_lists_the_version_before_saved_stay_as_they_are_for_a_rollback(world):
+    """Ela lê só linhas de 4 campos: uma de 5 na chave dela deixaria a rádio sem músicas por 24 h."""
+    await world.titles(OPEN)
+    ((name, table),) = world.db.tables.items()
+    old = {
+        key.replace("deezer2:", "deezer:"): {**doc, "tracks": [["Um", "Grande", 900, 1]]} for key, doc in table.items()
+    }
+    world.db.tables[name] = saved = deepcopy(old)
+
+    assert len(await world.titles(OPEN)) == 5
+
+    assert old and {key: saved[key] for key in old} == old
