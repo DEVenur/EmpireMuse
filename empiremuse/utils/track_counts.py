@@ -129,7 +129,7 @@ class TrackCounts:
         self._indexed = False
         self._reading = asyncio.Lock()
         self._wipes = 0  # quantos ``hardreset``: o que começou antes de um não deixa nada depois dele
-        self._held = False  # um ``hardreset`` está apagando: nada novo vai ao banco
+        self._holds = 0  # quantos ``hardreset`` estão apagando: com algum, nada novo vai ao banco
         self._ranked: tuple[Item, ...] = ()
         self._ranked_day = ""
         self._hidden: frozenset[str] = frozenset()
@@ -202,7 +202,7 @@ class TrackCounts:
 
     def _count(self, guild_id: int, song: Item) -> None:
         self._turn_day()
-        if self._held or (guild_id, song.item_id) in self._counted:
+        if self._holds or (guild_id, song.item_id) in self._counted:
             return
         self._counted.add((guild_id, song.item_id))
         self._spawn(self._save(self._day, song, self._wipes))
@@ -307,16 +307,20 @@ class TrackCounts:
         return [Hidden(row["_id"], str(row.get("url") or "")) for row in rows if is_key(row.get("_id"))]
 
     async def hold(self) -> None:
-        """O ``hardreset``, antes de apagar: o que ainda não chegou ao banco não grava mais, nada novo é contado até ``forget_all``, e
-        o que já está gravando termina antes, para o apagamento levar tudo. Sem prazo: o apagamento espera o mesmo banco."""
-        self._held = True
+        """O ``hardreset``, antes de apagar: o que ainda não chegou ao banco não grava mais, nada novo é contado até o ``release`` dele, e
+        o que já está gravando termina antes, para o apagamento levar tudo. Sem prazo: o apagamento espera o mesmo banco. Cada ``hold``
+        tem um ``release``, mesmo cancelado; com dois ``hardreset`` juntos, a contagem só volta quando os dois terminam."""
+        self._holds += 1
         self._wipes += 1
         while self._tasks:
             await asyncio.wait(set(self._tasks))
 
+    def release(self) -> None:
+        """O fim de um ``hold``, com ou sem sucesso."""
+        self._holds = max(0, self._holds - 1)
+
     def forget_all(self) -> None:
-        """O ``hardreset``: o banco foi apagado, e o que estava na memória também sai. Volta a contar."""
-        self._held = False
+        """O ``hardreset``: o banco foi apagado, e o que estava na memória também sai."""
         self._playing.clear()
         self._counted.clear()
         self._ranked, self._ranked_day = (), ""

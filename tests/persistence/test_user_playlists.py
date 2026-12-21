@@ -284,6 +284,27 @@ async def test_a_playlist_made_after_the_erasure_stays_even_with_the_clock_set_b
     assert await saved(world) == {new.id}
 
 
+async def test_a_playlist_made_between_two_erasures_written_back_late_leaves_even_with_the_clock_set_back(world):
+    await world.store.create(writer(world), "Antiga")
+    world.parede.avancar(1)
+    await world.service.erase_user(ALVO, source="slash")
+    world.parede.avancar(-30)  # o relógio de parede voltou entre os dois apagamentos
+    world.relogio.avancar(1)
+    between = await world.store.create(writer(world), "Entre os dois")
+    doc = await world.database.find_doc(between.id, db_name=PLAYLISTS_DB, collection="global")
+    world.parede.avancar(1)
+    world.relogio.avancar(1)
+    await world.service.erase_user(ALVO, source="slash")
+
+    await gravar(
+        world, "global", PLAYLISTS_DB, between.id, dict(doc)
+    )  # outro processo gravou de volta o que tinha lido
+    world.gate.set()
+    await world.service.wait_rechecks()
+
+    assert await saved(world) == set()
+
+
 # ---------------------------------------------------------------------- favoritas
 
 

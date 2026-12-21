@@ -408,22 +408,91 @@ def ready_for_a_hardreset(world, tmp_path, monkeypatch):
 async def test_a_count_still_writing_when_the_hardreset_starts_leaves_nothing_after_it(stage, tmp_path, monkeypatch):
     world = stage()
     ready_for_a_hardreset(world, tmp_path, monkeypatch)
-    gate, make = asyncio.Event(), world.pool.database.ensure_ttl_index
+    gate, writing, add = asyncio.Event(), asyncio.Event(), world.pool.database.add_one
 
-    async def slow(*args, **kwargs):
+    async def slow(*args, **kwargs):  # já passou da conferência do ``hardreset``: está gravando
+        writing.set()
         await gate.wait()
-        return await make(*args, **kwargs)
+        return await add(*args, **kwargs)
 
-    monkeypatch.setattr(world.pool.database, "ensure_ttl_index", slow)
+    monkeypatch.setattr(world.pool.database, "add_one", slow)
     await heard_to_the_end(world)
+    await writing.wait()
     reset = asyncio.ensure_future(hard_reset(world.pool, author_id=1))
-    while not world.counts._held and not reset.done():
+    while not world.counts._holds and not reset.done():
         await asyncio.sleep(0)
     gate.set()
     await reset
     await world.saved()
     assert world.docs() == []
 
+    await world.play()
+    assert world.total() == 1
+
+
+async def cancelled_while_draining(world, monkeypatch):
+    gate, add = asyncio.Event(), world.pool.database.add_one
+
+    async def slow(*args, **kwargs):
+        await gate.wait()
+        return await add(*args, **kwargs)
+
+    monkeypatch.setattr(world.pool.database, "add_one", slow)
+    await heard_to_the_end(world)
+    reset = asyncio.ensure_future(hard_reset(world.pool, author_id=1))
+    while not world.counts._holds and not reset.done():
+        await asyncio.sleep(0)
+    reset.cancel()
+    await asyncio.gather(reset, return_exceptions=True)
+    gate.set()
+    await world.saved()
+
+
+async def failed_forgetting_the_radios(world, monkeypatch):
+    def broken():
+        raise RuntimeError
+
+    world.pool.radio.forget_all = broken
+    with pytest.raises(RuntimeError):
+        await hard_reset(world.pool, author_id=1)
+
+
+@pytest.mark.parametrize("stopped", [cancelled_while_draining, failed_forgetting_the_radios])
+async def test_a_hardreset_cancelled_or_failed_never_leaves_the_count_stopped(stage, tmp_path, monkeypatch, stopped):
+    world = stage()
+    ready_for_a_hardreset(world, tmp_path, monkeypatch)
+    await stopped(world, monkeypatch)
+    before = world.total()
+
+    await world.play(url=video(1))
+    assert world.total() == before + 1
+
+
+async def test_two_hardresets_at_once_keep_the_count_stopped_until_both_end(stage, tmp_path, monkeypatch):
+    world = stage()
+    ready_for_a_hardreset(world, tmp_path, monkeypatch)
+    both, gate, wipe, wipes = asyncio.Event(), asyncio.Event(), world.pool.database.wipe, []
+
+    async def overlapping(*args, **kwargs):
+        """O primeiro apaga só quando o segundo já segurou a contagem; o segundo espera o portão."""
+        wipes.append(1)
+        if len(wipes) == 1:
+            await both.wait()
+        else:
+            both.set()
+            await gate.wait()
+        return await wipe(*args, **kwargs)
+
+    monkeypatch.setattr(world.pool.database, "wipe", overlapping)
+    first = asyncio.ensure_future(hard_reset(world.pool, author_id=1))
+    second = asyncio.ensure_future(hard_reset(world.pool, author_id=1))
+    await first
+    await world.play()  # durante o apagamento do segundo
+    counted_meanwhile = world.docs()
+    gate.set()
+    await second
+
+    assert counted_meanwhile == []
     await world.play()
     assert world.total() == 1
 

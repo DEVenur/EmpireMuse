@@ -114,6 +114,7 @@ class ErasureTombstones:
         erased_at = self._erased_at.get(int(user_id))
         if erased_at is not None and now - erased_at >= self._ttl:
             del self._erased_at[int(user_id)]
+            self._ended_ms.pop(int(user_id), None)  # o id e a hora saem juntos
             erased_at = None
         return read_is_stale(erased_at, float("-inf") if read_at is None else read_at, now, self._ttl)
 
@@ -478,7 +479,9 @@ class ErasureService:
     # ------------------------------------------------------------------ passada 2
 
     def _schedule_recheck(self, user_id: int, snapshot: _Snapshot) -> None:
-        erased_ms = int(self._wall_clock() * 1000)  # ainda com o lock: nada novo do membro foi gravado antes disto
+        # ainda com o lock: nada novo do membro foi gravado antes disto. Depois do fim do apagamento anterior, mesmo com o relógio de
+        # volta: senão uma playlist feita entre os dois, gravada de volta atrasada, passaria pela passada 2 deste
+        erased_ms = self.tombstones.not_before(user_id, int(self._wall_clock() * 1000))
         self.tombstones.ended(
             user_id, erased_ms
         )  # o que for gravado depois fica acima desta hora, mesmo com o relógio de volta
