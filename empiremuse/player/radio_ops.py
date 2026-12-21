@@ -13,6 +13,7 @@ from typing import Any, Optional, Union
 
 from empiremuse.player.bring import bring_player, join, join_voice
 from empiremuse.player.call import Call, look, resolve_call, voice_guild
+from empiremuse.player.next_state import state_of
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 
@@ -26,6 +27,7 @@ CODES: dict[str, tuple[str, Optional[str]]] = {
     "jukebox.radio.player_closed": ("no_player", None),
     "jukebox.radio.no_local_node": ("node_unavailable", None),
     "jukebox.radio.restricted": ("forbidden", "restricted"),
+    "jukebox.radio.dj_only": ("forbidden", "not_dj"),
     "jukebox.radio.vote.not_eligible": ("forbidden", "not_eligible"),
     "jukebox.radio.vote.running": ("busy", "vote_running"),
     "jukebox.radio.vote.cooldown": ("cooldown", "vote"),
@@ -106,6 +108,7 @@ class RadioOps:
         async def check(bot: Any, channel_id: int) -> None:
             nonlocal found
             await jukebox.check_live(guild_id, channel_id, bot, station)
+            await jukebox.check_dj(bot.get_guild(guild_id).get_member(actor.user_id), bot, guild_id)
             if not found:
                 await jukebox.find_station(actor.user_id, station)
                 found = True
@@ -151,7 +154,7 @@ class RadioOps:
         left = await self._leave_radio_by(self.pool.radio.jukebox.leave, call.player, place.member)
         if not isinstance(left, Refused):
             self._changed()
-        return left or Done(None, call.player.queue.version)
+        return left or Done(getattr(call.player.current, "unique_id", None), call.player.queue.version)
 
     async def _leave_radio_by(self, leave: Callable[..., Awaitable[None]], player: Any, member: Any) -> Any:
         """Sai da rádio pela porta dela: ``None`` se saiu, a votação aberta ou a recusa."""
@@ -164,6 +167,8 @@ class RadioOps:
         return None
 
     def _radio_vote(self, player: Any, action: str) -> Voted:
-        """A votação que acabou de abrir; quem pediu já é o primeiro voto."""
+        """A votação que acabou de abrir; quem pediu já é o primeiro voto. Se ela já acabou, a troca pode estar a caminho: ``pending``."""
         vote = self.pool.radio.jukebox.vote_view(player)
-        return Voted(action, vote.votes, vote.needed) if vote is not None else Voted(action, 1, 1)
+        if vote is None:
+            return Voted(action, 1, 1, pending=True)
+        return Voted(action, vote.votes, vote.needed, **state_of(player))

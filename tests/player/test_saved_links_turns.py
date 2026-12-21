@@ -112,15 +112,32 @@ def test_the_place_opens_only_when_the_thread_does_and_the_wait_ends_as_busy(mon
     async def scene():
         dns = Dns(monkeypatch, 0.12, hang=["p1", "p2"], hang_s=12.0)
         first = asyncio.gather(dns.play(ONE, 1), dns.play(TWO, 1))
-        early, late = await asyncio.gather(dns.play(THREE, 20, 1.0), dns.play(THREE + 1, 20, 6.0))
+        early, late = await asyncio.gather(dns.play(THREE, 20, 1.0), dns.play(THREE + 1, 20, 7.0))
         return await first, early, late, dns.asked
 
     first, (early, waited), (late, took), asked = simulated_run(scene())
 
-    assert [left_out for left_out, _ in first] == [1, 1]
+    assert [answer for answer, _ in first] == [BUSY] * 2
     assert (early, waited) == (BUSY, pytest.approx(LINKS_TURN_WAIT_S))
-    assert (late, took) == (0, pytest.approx(6.0 + 20 * 0.12))  # os 8 s só correm a partir da primeira vaga
+    assert (late, took) == (0, pytest.approx(5.0 + 20 * 0.12))  # os 8 s só correm a partir da primeira vaga
     assert not [host for host in asked if host.startswith("p3-")]
+
+
+def test_one_site_with_a_slow_dns_is_busy_and_not_a_bad_link(monkeypatch):
+    async def scene():
+        return await Dns(monkeypatch, 5.5).play(ONE, 1)
+
+    assert simulated_run(scene())[0] == BUSY
+
+
+@pytest.mark.parametrize("held_s", [5.9, 9.9])
+def test_the_wait_for_the_turn_and_the_check_end_in_fourteen_seconds(monkeypatch, held_s):
+    async def scene():
+        dns = Dns(monkeypatch, 0.5, hang=["p1", "p2"], hang_s=held_s)
+        *_, (_, took) = await asyncio.gather(dns.play(ONE, 1), dns.play(TWO, 1), dns.play(THREE, 200))
+        return took
+
+    assert simulated_run(scene()) <= 14.0  # o painel desiste em 20 s, e a música ainda precisa entrar na fila
 
 
 def test_what_was_not_checked_in_time_stays_out_and_the_site_with_more_songs_goes_first(monkeypatch):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, replace
 from typing import Any, Optional
 
@@ -12,12 +13,19 @@ from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
 from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, not_found, validation_failed
 from empiremuse.api.idempotency import Reply
-from empiremuse.api.live import detached_reason, read_guild_data
+from empiremuse.api.live import detached_reason
 from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
-from empiremuse.api.writes_player import Enqueue, Placement, parse_action, parse_enqueue, parse_resolve, parse_search
-from empiremuse.player.call import Call, look, others_in_queue, resolve_call
+from empiremuse.api.writes_player import (
+    Placement,
+    parse_action,
+    parse_decision,
+    parse_enqueue,
+    parse_resolve,
+    parse_search,
+)
+from empiremuse.player.call import Call, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.saved import saved_cover
 from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
@@ -50,7 +58,7 @@ class PlayerHandler(ApiHandler):
             self._detached(detached_reason(call))
             return
         try:
-            guild_data = await read_guild_data(call)
+            guild_data = await read_guild_data(call.bot, call.guild_id)
         except TimeoutError:
             raise ApiError(503, BOT_UNAVAILABLE) from None  # banco lento: o painel tenta de novo
         # daqui até a resposta não há ``await``: a sessão e a call conferidas agora valem para o que sai
@@ -89,26 +97,50 @@ class PlayerWriteHandler(DataHandler):
             return Actor(int(self.session.user.id), "panel")
         return Actor(int(self.session.user.id), "activity", place.guild_id)
 
+    @property
+    def scope(self) -> str:
+        """O servidor da Activity na impressão da ``Idempotency-Key``. O painel não tem um: a repetição do clique é o mesmo pedido, mesmo se
+        a pessoa trocou de call."""
+        return str(self.actor().guild_id or "")
+
     def require_idempotency_key(self) -> None:
         """Para o que põe música na fila: sem a chave, um pedido repetido a poria duas vezes."""
         if IDEMPOTENCY_HEADER not in self.request.headers:
             raise validation_failed("idempotency_key")
 
-    async def put_in_queue(self, actor: Actor, tracks: list[Any], placement: Placement) -> Result:
-        """Pela porta única (``enqueue``), que decide tudo."""
+    async def run_enqueue(self, body: Any, add: Callable[[list[bool]], Awaitable[Result]]) -> None:
+        """Um pedido que põe música na fila. ``add`` recebe o ``touched`` do ``put_in_queue``: o que parou com a fila mudada não é feito
+        de novo pela mesma chave."""
+        touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
+
+        async def work() -> Reply:
+            return enqueue_reply(await add(touched))
+
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
+
+    async def put_in_queue(self, actor: Actor, tracks: list[Any], placement: Placement, touched: list[bool]) -> Result:
+        """Pela porta única (``enqueue``), que decide tudo. ``touched`` recebe o que o ``on_write`` do serviço diz."""
         entered: list[Done] = []
 
-        async def on_queue(result: Any) -> None:
+        async def on_queue(_player: Any, result: Done) -> None:
             entered.append(result)
 
         try:
-            return await self.ctx.pool.player_control.enqueue(actor, tracks, **asdict(placement), announce=on_queue)
+            result: Result = await self.ctx.pool.player_control.enqueue(
+                actor, tracks, **asdict(placement), announce=on_queue, on_write=touched.append
+            )
         except Exception as error:
             if not entered:
                 raise
-            # a música já está na fila e o que falhou foi o bot entrar ou tocar: um erro aqui convidaria a pedir de novo
+            # a música já está na fila (ou o pedido, com o DJ), com o bot na call: um erro aqui convidaria a pedir de novo
             logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
+        if isinstance(result, Refused) and result.fields.get("reason") == "join_failed" and touched[-1:] == [True]:
+            # o bot caiu, mas uma música do pedido já tocou ou outra pessoa a tirou: a recusa também convidaria a pedir de novo.
+            # O desfazer não vai na resposta: a troca da fila já foi desfeita
+            fields = {name: value for name, value in entered[0].fields.items() if name != "undo"}
+            return replace(entered[0], track_id=None, queue_version=None, fields=fields, pending=True)
+        return result
 
 
 class PlayerActionsHandler(PlayerWriteHandler):
@@ -133,7 +165,8 @@ class PlayerActionsHandler(PlayerWriteHandler):
                 result = Refused(BOT_UNAVAILABLE)  # nada ficou guardado: a pessoa pode pedir de novo
             return action_reply(op, result)
 
-        await self.run_write(body, work)
+        # uma ação que parou no meio pode ter valido: repetir pularia duas músicas
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: True)
 
 
 class PlayerQueueHandler(PlayerWriteHandler):
@@ -146,17 +179,30 @@ class PlayerQueueHandler(PlayerWriteHandler):
         order = parse_enqueue(body)
         self.require_idempotency_key()
 
+        async def add(touched: list[bool]) -> Result:
+            actor = self.actor()
+            tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
+            if tracks is None:
+                raise not_found()
+            return await self.put_in_queue(actor, tracks, order.placement, touched)
+
+        await self.run_enqueue(body, add)
+
+
+class PlayerRequestHandler(PlayerWriteHandler):
+    """``POST /player/requests/{id}``: o DJ aceita ou recusa um pedido; quem o fez só o retira (``approve: false``)."""
+
+    own_limit = "player_actions"
+
+    async def post(self, request_id: str) -> None:
+        body = self.json_body()
+        approve = parse_decision(body)
+
         async def work() -> Reply:
-            return enqueue_reply(await self._enqueue(order))
+            decided = await self.ctx.pool.player_control.request_decide(self.actor(), request_id, approve)
+            return action_reply("request_decide", decided)
 
         await self.run_write(body, work)
-
-    async def _enqueue(self, order: Enqueue) -> Result:
-        actor = self.actor()
-        tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
-        if tracks is None:
-            raise not_found()
-        return await self.put_in_queue(actor, tracks, order.placement)
 
 
 class PlayerEnginesHandler(PlayerWriteHandler):
@@ -202,8 +248,9 @@ class PlayerResolveHandler(PlayerFindHandler):
 
 
 class PlayerCoverHandler(PlayerWriteHandler):
-    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa (``t``), de um ``ref`` dela (``r``) ou de uma
-    música de uma playlist dela (``p``). Todo o resto é o mesmo ``404``, para ninguém descobrir por aqui o que toca em outra call."""
+    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa ou de um pedido que ela vê (``t``), de um ``ref`` dela
+    (``r``) ou de uma música de uma playlist dela (``p``). Todo o resto é o mesmo ``404``, para ninguém descobrir por aqui o que toca em
+    outra call."""
 
     own_limit = "player_covers"
 
@@ -215,6 +262,8 @@ class PlayerCoverHandler(PlayerWriteHandler):
             link = await self._saved(ident)
         else:
             track = self._track(kind, ident)
+            if track is None and kind == "t":
+                track = await self.ctx.pool.player_control.requested_track(self.actor(), ident)
             link = cover_link(track) if track is not None else None
         if link is None:
             raise not_found()
@@ -260,6 +309,7 @@ def player_routes() -> list[tuple[str, Any, str]]:
         ("/player/stream", PlayerStreamHandler, "/player/stream"),
         ("/player/actions", PlayerActionsHandler, "/player/actions"),
         ("/player/queue", PlayerQueueHandler, "/player/queue"),
+        ("/player/requests/([A-Za-z0-9_-]{1,64})", PlayerRequestHandler, "/player/requests/{id}"),
         ("/player/engines", PlayerEnginesHandler, "/player/engines"),
         ("/player/search", PlayerSearchHandler, "/player/search"),
         ("/player/resolve", PlayerResolveHandler, "/player/resolve"),

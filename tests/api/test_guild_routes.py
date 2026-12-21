@@ -17,6 +17,7 @@ PLAYER_VALUES = {
     "autoplay": True,
     "check_other_bots_in_vc": False,
     "enable_restrict_mode": False,
+    "queue_approval": False,
 }
 EXPORT = "/guilds/100/links/export"
 
@@ -173,6 +174,15 @@ class SettingsWriteTest(DataApiCase):
         assert self.world.server_settings(100)["default_player_volume"] == 60
         assert self.world.server_settings(100)["autoplay"] is True
         assert self.world.p100.called("process_save_queue") == [{}]  # o efeito do painel genérico também roda
+
+    def test_a_aprovacao_do_dj_liga_e_um_painel_que_nao_a_conhece_nao_a_desliga(self):
+        on = self.call("PUT", PLAYER, player_body(self.version_of(PLAYER, "player"), queue_approval=True))
+        older = player_body(self.version_of(PLAYER, "player"))
+        del older["values"]["queue_approval"]
+        kept = self.call("PUT", PLAYER, older)
+
+        assert [body_of(answer)["values"]["queue_approval"] for answer in (on, kept)] == [True, True]
+        assert self.world.server_settings(100)["queue_approval"] is True
 
     def test_registra_a_acao_do_painel_com_o_mesmo_rotulo_do_generico_e_sem_o_usuario(self):
         version = self.version_of(PLAYER, "player")

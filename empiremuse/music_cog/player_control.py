@@ -40,7 +40,9 @@ UNCHANGED = {
     "queue_shuffle_min": "legacy.queue.shuffle_min",
     "queue_reverse_min": "legacy.queue.reverse_min",
     "dj_limit": "player.control.dj_limit",
+    "already_requested": "player.requests.already",
 }
+NO_ROOM = {"own_requests": "player.requests.own_limit", "requests": "player.requests.limit"}
 SIMPLE = {
     "no_free_bot": "player.there_are_no_bots_available",
     "not_seekable": "playback.seek.livestream",
@@ -50,6 +52,7 @@ SIMPLE = {
     "queue_changed": "player.control.queue_changed",
     "undo_expired": "player.control.undo_expired",
     "bot_unavailable": "player.control.bot_unavailable",
+    "not_found": "player.requests.gone",
 }
 
 
@@ -132,6 +135,8 @@ def placement_note(tr: Translate, done: Done, player: Any, *, asked: bool = Fals
 def _busy(tr: Translate, reason: Optional[str]) -> Exception:
     if reason == "loading":
         return GenericError(tr("legacy.checks.queue_loading"))
+    if reason == "vote_running":
+        return GenericError(tr("jukebox.radio.vote.running"))
     if reason == "in_flight":
         return commands.MaxConcurrencyReached(1, commands.BucketType.member)
     return GenericError(tr("player.control.busy"))
@@ -190,7 +195,7 @@ def refusal(tr: Translate, refused: Refused, *, action: str = "skip", op: str = 
     if code == "unchanged" and reason in UNCHANGED:
         return GenericError(tr(UNCHANGED[reason], limit=fields.get("limit", 0)))
     if code == "queue_full":
-        return GenericError(tr("legacy.play.queue_full", count=fields.get("limit", 0)))
+        return GenericError(tr(NO_ROOM.get(reason or "", "legacy.play.queue_full"), count=fields.get("limit", 0)))
     if code == "radio_active" and reason == "discarded":
         return GenericError(tr("jukebox.radio.discarded"))
     if code == "queue_changed" and reason == "vote_needed":

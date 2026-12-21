@@ -37,8 +37,9 @@ RESOLVE_WAIT_S = 15.0  # uma playlist grande demora mais que uma busca
 REQUEST_MAX_S = 30.0  # o nó não sabe que ninguém espera mais: o pedido segura a vaga até terminar, no máximo isto
 SEARCHES, SEARCHES_PER_CALL = 4, 2
 RESULTS_PER_ENGINE = 10
-# a conferência dos links que vêm do banco: o prazo a partir da primeira vaga do pedido e, antes, o da espera por ela. O painel espera 20 s
-LINKS_WAIT_S, LINKS_TURN_WAIT_S = 8.0, 10.0
+# a conferência dos links que vêm do banco: o prazo a partir da primeira vaga do pedido e, antes, o da espera por ela. O painel espera 20 s, e
+# depois dela ainda vêm a trava da fila e a entrada na call
+LINKS_WAIT_S, LINKS_TURN_WAIT_S = 8.0, 6.0
 
 OK, FAILED, TIMEOUT = "ok", "failed", "timeout"
 
@@ -253,6 +254,8 @@ class PlayerSearch:
                             limit.reschedule(asyncio.get_running_loop().time() + self._links_wait_s)
                         if await self._safe_site(group[0], looking):
                             del bad[host]
+                        elif not all(asked.done() for asked in looking):  # o filtro desistiu antes de o DNS responder
+                            late = True
         except TimeoutError:
             late = True
         if bad:  # só a conta: o site é o artista, e a playlist é particular

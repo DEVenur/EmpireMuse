@@ -102,6 +102,13 @@ async def rest(player: Any) -> None:
         await playback_steps.go_idle(player)
 
 
+async def rest_if_forgotten(player: Any) -> None:
+    """Um player que entrou na call sem música para tocar, só com um pedido que espera o DJ: o tempo ocioso começa, se ainda não corre."""
+    busy = player.locked or player.radio_mode is not None or player.station is not None
+    if not busy and getattr(player, "idle_task", None) is None:
+        await rest(player)
+
+
 def find_in_queue(player: Any, track_id: str) -> Optional[tuple[Any, int, bool]]:
     """A música ``track_id`` na fila (ou nas sugestões do autoplay, se a fila está vazia): (música, posição, é do autoplay)."""
     source, autoplay = (player.queue, False) if player.queue else (player.queue_autoplay, True)

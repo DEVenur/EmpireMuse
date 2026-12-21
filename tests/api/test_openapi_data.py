@@ -24,6 +24,7 @@ PLAYER_VALUES = {
     "autoplay": True,
     "check_other_bots_in_vc": False,
     "enable_restrict_mode": False,
+    "queue_approval": False,
 }
 
 

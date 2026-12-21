@@ -59,6 +59,7 @@ class PlayState:
         "track_url",
         "tracks",
         "radio_epoch",
+        "radio_pass",
         "txt",
         "urls",
         "user_data",
@@ -127,6 +128,7 @@ class PlayState:
         self.track_url = None
         self.tracks = None
         self.radio_epoch = None
+        self.radio_pass = None
         self.txt = None
         self.urls = None
         self.user_data = None

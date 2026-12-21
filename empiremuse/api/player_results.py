@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from empiremuse.api.errors import BOT_UNAVAILABLE, FORBIDDEN, ApiError
+from empiremuse.api.errors import BOT_UNAVAILABLE, FORBIDDEN, NOT_FOUND, ApiError
 from empiremuse.api.idempotency import Reply
 from empiremuse.player.results import Done, Refused, Result, Voted
 
@@ -38,6 +38,7 @@ STATUS: dict[str, int] = {
         409,
     ),
     FORBIDDEN: 403,
+    NOT_FOUND: 404,  # um pedido que não existe mais ou não é de quem pergunta
     **dict.fromkeys(("out_of_range", "url_refused", "no_results", "engine_unavailable"), 422),
     **dict.fromkeys(("stage_locked", "cooldown"), 429),
     **dict.fromkeys(("node_unavailable", BOT_UNAVAILABLE), 503),
@@ -72,13 +73,13 @@ def _state(result: Done | Voted, pending: bool) -> dict[str, Any]:
 
 
 def action_reply(op: str, result: Result) -> Reply:
-    """``pending``: a música seguinte ainda carrega e o estado novo chega pela conexão ao vivo. A rádio carrega sempre depois da resposta."""
+    """``pending``: a música seguinte ainda carrega e o estado novo chega pela conexão ao vivo. A rádio que começou carrega sempre
+    depois da resposta; a votação aberta não muda o que toca."""
     if isinstance(result, Refused):
         raise refusal(result)
     if isinstance(result, Voted):
-        radio = op in ("radio_play", "radio_leave")
         vote = {"action": result.action, "votes": result.votes, "needed": result.needed}
-        return Reply(200, {"result": "voted", "vote": vote, **_state(result, result.pending or radio)})
+        return Reply(200, {"result": "voted", "vote": vote, **_state(result, result.pending)})
     body: dict[str, Any] = {"result": "done", **_state(result, result.pending or op == "radio_play")}
     body.update({name: result.fields[name] for name in ("undo", "added", "skipped") if name in result.fields})
     if result.dj_granted:
@@ -94,5 +95,5 @@ def enqueue_reply(result: Result) -> Reply:
     body["pending"] = result.pending
     if not result.pending:
         body["queue_version"] = result.queue_version
-    body.update({name: fields[name] for name in ("position", "undo") if name in fields})
+    body.update({name: fields[name] for name in ("position", "undo", "request") if name in fields})
     return Reply(200, body)

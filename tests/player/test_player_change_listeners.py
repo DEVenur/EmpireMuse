@@ -1,5 +1,6 @@
 """Quem ouve as mudanças do player (a tela ao vivo) é avisado depois do efeito, com o lock livre; uma recusa não avisa ninguém."""
 
+from contextlib import nullcontext
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -50,6 +51,22 @@ async def test_a_refusal_tells_nobody():
 
     assert all(isinstance(result, Refused) for result in refused)
     assert seen == []
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("door", ["panel", "command"])
+async def test_the_songs_that_leave_the_queue_because_the_bot_did_not_enter_are_told(monkeypatch, door):
+    world = World(current=None, queue=[])
+    player, seen = world.player, []
+    world.guild.me.voice = player.channel_id = None
+    world.service.add_change_listener(lambda: seen.append((len(player.queue), player.control_lock.busy)))
+    monkeypatch.setattr("empiremuse.player.enqueue.join_voice", AsyncMock(side_effect=ConnectionError))
+    connect = AsyncMock(side_effect=ConnectionError) if door == "command" else None
+
+    with pytest.raises(ConnectionError) if connect else nullcontext():
+        await world.do.enqueue(ME, [song("x", 1)], connect=connect)
+
+    assert seen == [(1, False), (0, False)]
 
 
 async def test_a_vote_that_passes_because_someone_left_tells():

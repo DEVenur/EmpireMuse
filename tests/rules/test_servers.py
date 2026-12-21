@@ -106,6 +106,7 @@ def test_valid_main_document_is_copied_field_by_field():
         "check_other_bots_in_vc": True, "skin": "default", "static_skin": "static", "skin_chosen": False, "static_skin_chosen": False, "language": "pt-BR",
         "jukebox_auto_delete": False,
         "jukebox_text_requests": True,
+        "queue_approval": False,
     }  # fmt: skip
 
 

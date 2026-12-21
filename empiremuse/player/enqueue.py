@@ -7,31 +7,49 @@ vêm depois dele, para um pedido não segurar o dos outros. "Tocar agora" termin
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Hashable, MutableMapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, Optional
 
 from empiremuse.player import effects
 from empiremuse.player.authority import control_power, real_dj
 from empiremuse.player.bring import join, join_voice
-from empiremuse.player.call import Call, look, resolve_call, voice_guild
+from empiremuse.player.call import Call, bot_channel, look, resolve_call, voice_guild
 from empiremuse.player.next_state import state_after
-from empiremuse.player.preparing import PREPARING_S, Preparing
-from empiremuse.player.queue_ops import NOT_DJ, refill, remember_undo
-from empiremuse.player.queue_rules import arrange, queue_limit
+from empiremuse.player.preparing import Preparing
+from empiremuse.player.queue_ops import (
+    NOT_DJ,
+    Gone,
+    back_to_history,
+    confirm_leaving,
+    forget_history,
+    refill,
+    remember_undo,
+    songs_limit,
+)
+from empiremuse.player.queue_rules import arrange
+from empiremuse.player.requests import Asking
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
+from empiremuse.rules.servers import approval_on
 
 if TYPE_CHECKING:
     from empiremuse.player.control_lock import OnWait
-    from empiremuse.player.service import Announce, Ctx
+    from empiremuse.player.service import Ctx
+
+logger = logging.getLogger(__name__)
 
 Connect = Callable[[Any], Awaitable[Any]]
+Answer = Optional[Callable[[Any, Done], Awaitable[Any]]]
 
 
 @dataclass(frozen=True)
 class Order:
-    """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``radio_epoch``: o do player quando o comando
-    passou pela porta da rádio; uma rádio que começou depois descarta o pedido. ``admitted``: o ``admit`` já gastou o intervalo dele."""
+    """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``leave_radio``: ela confirmou que a rádio pare.
+    ``radio_epoch``: o do player quando ela pediu ou confirmou; uma rádio que começou depois descarta o pedido e continua. ``on_write``: chamado
+    com ``True`` logo antes de a fila ou os pedidos mudarem e com ``False`` se tudo o que entrou saiu
+    sem tocar: nada do pedido ficou."""
 
     tracks: tuple[Any, ...]
     now: bool = False
@@ -39,14 +57,8 @@ class Order:
     replace: bool = False
     leave_radio: bool = False
     radio_epoch: Optional[int] = None
-    admitted: bool = False
-
-
-def _forget_history(player: Any, ids: set[str]) -> None:
-    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só."""
-    for items in (player.played, player.failed_tracks):
-        if any(track.unique_id in ids for track in items):
-            refill(items, [track for track in items if track.unique_id not in ids])
+    on_write: Optional[Callable[[bool], Any]] = None
+    asking: Optional[Asking] = None
 
 
 class EnqueueOps:
@@ -56,31 +68,17 @@ class EnqueueOps:
     now: Callable[[], float]
     _creating: MutableMapping[int, asyncio.Lock]
     preparing: Preparing
-    _admitted: dict[Hashable, float]
-    _admit: Callable[..., Awaitable[Optional[Refused]]]
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
     _find_or_bring: Callable[..., Awaitable[Any]]
     _changed: Callable[[], None]
     _leave_radio_by: Callable[..., Awaitable[Any]]
+    _ask_dj: Callable[..., Awaitable[Result]]
+    _asking: set[Asking]
 
     def creating(self, guild_id: int) -> asyncio.Lock:
         """A vaga de criar o player do servidor: um pedido por vez."""
         return self._creating.setdefault(guild_id, asyncio.Lock())
-
-    async def admit(self, actor: Actor, request: Hashable, *, now: bool = False) -> Optional[Refused]:
-        """O pedido de um comando, antes de a rádio parar por ele: as regras de quem pode e o intervalo, gasto aqui. O ``enqueue`` com o
-        mesmo ``request`` não o gasta de novo, então um pedido recusado nunca deixa a call sem a rádio e sem a música."""
-
-        async def body(ctx: Ctx) -> Optional[Refused]:
-            if refused := self._may_ask(ctx, Order((), now)) or await self._admit(ctx):
-                return refused
-            at = self.now()
-            kept = {who: until for who, until in self._admitted.items() if until > at}
-            self._admitted = kept | {request: at + PREPARING_S}
-            return None
-
-        return await self._guarded(actor, "enqueue", body)
 
     async def enqueue(
         self,
@@ -95,23 +93,30 @@ class EnqueueOps:
         expected_queue: Optional[str] = None,
         connect: Optional[Connect] = None,
         request: Optional[Hashable] = None,
-        announce: Announce = None,
+        announce: Answer = None,
+        on_write: Optional[Callable[[bool], Any]] = None,
         on_wait: OnWait = None,
     ) -> Result:
         """Põe ``tracks`` na fila. ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
         primeiros viram o fim da fila (``placed: "queue"``) e o ``replace`` é recusado. Sem player na call, traz o bot. ``connect``: o
-        comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o ``Done`` com a música já na fila, antes de tocar."""
+        comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
+        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado com
+        ``True`` logo antes de a fila mudar: até ali o pedido não deixou nada. Se o bot não consegue entrar na call, o que o pedido pôs sai,
+        e ele é chamado com ``False`` se era tudo. Com ``queue_approval`` no servidor, o pedido de quem não é DJ de verdade espera o DJ
+        (``placed: "request"``): nada entra na fila nem para a rádio."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
-        admitted = self._admitted.pop(request, 0.0) > self.now()
-        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch, admitted)
+        asking = Asking(frozenset({actor.user_id, *(track.requester for track in tracks)}))
+        self._asking.add(asking)
+        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch, on_write, asking)
         run = (actor, order, expected_queue, connect, announce, on_wait)
         guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self.pool, actor.user_id)
         try:
             result = await self._bring_and_add(guild_id, request, run)
             refused = isinstance(result, Refused)
         finally:
+            self._asking.discard(asking)
             await self.preparing.finish(request, refused=refused)
         return result
 
@@ -136,6 +141,10 @@ class EnqueueOps:
             return None if may_bring else Refused(found)
 
         async def body(ctx: Ctx) -> Optional[Refused]:
+            if refused := self._may_ask(ctx, order):
+                return refused
+            if self._waits_for_dj(ctx):
+                return None  # a rádio e a fila cheia não recusam um pedido que espera o DJ
             limit = await self._limit(ctx, order)
             return limit if isinstance(limit, Refused) else None
 
@@ -160,7 +169,7 @@ class EnqueueOps:
         order: Order,
         expected_queue: Optional[str],
         connect: Optional[Connect],
-        announce: Announce,
+        announce: Answer,
         on_wait: OnWait,
     ) -> Result:
         async def start(ctx: Ctx, now: bool) -> Optional[Refused]:
@@ -168,7 +177,7 @@ class EnqueueOps:
             refused, playing = None, getattr(ctx.player.current, "unique_id", None)
             try:
                 if announce is not None:
-                    await announce(done(ctx))
+                    await announce(ctx.player, done(ctx))
             finally:
                 refused = await self._begin(ctx, playing, now, connect)
             return refused
@@ -185,11 +194,13 @@ class EnqueueOps:
         result = await self._guarded(actor, "enqueue", body, expected_queue=expected_queue, on_wait=on_wait, found=call)
         if not isinstance(result, Done):
             return result
+        if result.fields["placed"] == "request":
+            return await self._wait_for_dj(accepted[0], result, connect, announce)
         if result.fields["placed"] != "now" and result.fields["added"]:
             if refused := await start(accepted[0], False):
                 return refused
         elif not result.fields["added"] and announce is not None:
-            await announce(result)
+            await announce(accepted[0].player, result)
         after = done(accepted[0])
         return replace(result, track_id=after.track_id, queue_version=after.queue_version, pending=after.pending)
 
@@ -199,11 +210,8 @@ class EnqueueOps:
         """Depois da resposta, com a música já na fila: entra na call e toca. ``now``: termina a música ``playing``, só se ela
         ainda toca, não está acabando sozinha e quem pediu continua na call; senão a pedida espera a vez dela, que é a próxima."""
         player, call = ctx.player, ctx.call
-        if player.is_closing or call.bot.music.players.get(call.guild_id) is not player:
-            return Refused("no_player")  # alguém parou o player durante a resposta
-        if not player.is_connected:
-            entering = connect(player) if connect is not None else join_voice(player, ctx.place.channel)
-            await join(player, entering, self.now())
+        if refused := await self._enter(ctx, connect, locked=now):
+            return refused
         if player.current is None:
             await player.process_next()
             if not now:
@@ -220,9 +228,61 @@ class EnqueueOps:
         ctx.acted = True  # também se a resposta falhou
         return None
 
+    async def _enter(self, ctx: Ctx, connect: Optional[Connect], *, locked: bool = False) -> Optional[Refused]:
+        """O ``_join``. Se ele não deu certo, avisa que o player mudou: o que o pedido pôs saiu, ou a música toca. Com o lock (``locked``)
+        quem avisa é o ``_guarded``."""
+        entered = False
+        try:
+            refused = await self._join(ctx, connect)
+            entered = refused is None
+            return refused
+        finally:
+            if not entered and not locked:
+                self._changed()
+
+    async def _join(self, ctx: Ctx, connect: Optional[Connect]) -> Optional[Refused]:
+        """Entra na call, se o bot ainda não está nela. Se ele não entrou, o que o pedido pôs sai (``take_back``): nada espera por ele. O
+        comando recebe o erro, que diz o motivo à pessoa; os outros, a recusa."""
+        player, call = ctx.player, ctx.call
+        if player.is_closing or call.bot.music.players.get(call.guild_id) is not player:
+            return Refused("no_player")  # alguém parou o player durante a resposta
+        if player.is_connected:
+            return None
+        entering = connect(player) if connect is not None else join_voice(player, ctx.place.channel)
+        try:
+            await join(player, entering, self.now())
+        except BaseException as error:
+            if bot_channel(call.bot, call.guild_id) is not None:
+                # entrou e falhou depois, como ao virar orador no palco: a música toca
+                if player.current is None and player.queue:
+                    await player.process_next()
+                raise
+            if ctx.take_back is not None:
+                ctx.take_back()
+            if connect is not None or not isinstance(error, Exception):
+                raise
+            logger.error("O bot não entrou na call de quem pediu uma música (%s)", type(error).__name__)
+            return Refused("bot_unavailable", {"reason": "join_failed"})
+        return None
+
+    async def _wait_for_dj(self, ctx: Ctx, result: Done, connect: Optional[Connect], announce: Answer) -> Result:
+        """Responde e entra na call, onde o DJ decide. O bot que entrou sem nada para tocar tem o tempo ocioso dele, também se a resposta
+        falhou."""
+        player, refused = ctx.player, None
+        try:
+            if announce is not None:
+                await announce(player, result)
+        finally:
+            try:
+                refused = await self._enter(ctx, connect)
+            finally:
+                if player.is_connected:
+                    await effects.rest_if_forgotten(player)
+        return refused or result
+
     @staticmethod
     def _may_ask(ctx: Ctx, order: Order) -> Optional[Refused]:
-        """Quem pode pedir assim; acerta em ``ctx.spec`` o que o ``_admit`` confere e gasta."""
+        """Quem pode pedir assim; acerta em ``ctx.spec`` o que o ``_admit`` confere."""
         dj = real_dj(ctx.standing)
         if order.replace and not dj:
             return NOT_DJ
@@ -231,18 +291,19 @@ class EnqueueOps:
         now = order.now and dj
         if (now or order.replace) and ctx.player.locked:
             return Refused("busy", {"reason": "loading"})
-        ctx.spec = replace(ctx.spec, stage=now, bucket=None if order.admitted else ctx.spec.bucket)
+        ctx.spec = replace(ctx.spec, stage=now)
         return None
 
+    @staticmethod
+    def _waits_for_dj(ctx: Ctx) -> bool:
+        return approval_on(ctx.guild_data) and not real_dj(ctx.standing)
+
     async def _limit(self, ctx: Ctx, order: Order) -> int | Refused:
-        """Até quantas músicas a fila vai para quem pede, ou por que este pedido não entra: quem pode, a rádio e a fila cheia."""
+        """Até quantas músicas a fila vai para quem pede, ou por que este pedido não entra: a rádio e a fila cheia."""
         player = ctx.player
-        if refused := self._may_ask(ctx, order):
-            return refused
         if player.radio_mode is not None and not order.leave_radio and order.radio_epoch is None:
-            return Refused("radio_confirm_required")
-        option = ctx.call.bot.config["QUEUE_MAX_ENTRIES"]
-        limit = queue_limit(option, owner=option > 0 and await ctx.call.bot.is_owner(ctx.place.member))
+            return confirm_leaving(player)
+        limit = await songs_limit(ctx)
         return Refused("queue_full", {"limit": limit}) if self._full(player, order, limit) else limit
 
     @staticmethod
@@ -258,6 +319,10 @@ class EnqueueOps:
     ) -> Result:
         """Quem pode, onde a música entra e quanto cabe; tudo o que muda a fila é feito de uma vez, sem espera no meio."""
         player, dj = ctx.player, real_dj(ctx.standing)
+        if refused := self._may_ask(ctx, order):
+            return refused
+        if self._waits_for_dj(ctx):
+            return await self._ask_dj(ctx, order)
         limit = await self._limit(ctx, order)
         if isinstance(limit, Refused):
             return limit
@@ -265,30 +330,56 @@ class EnqueueOps:
         now = order.now and dj
         index = 0 if now else order.position - 1 if dj and order.position > 0 else None
 
-        def too_late() -> Optional[Refused]:
+        def too_late(epoch: Optional[int]) -> Optional[Refused]:
             """O que mudou enquanto a rádio parava ou o pedido era conferido."""
             if isinstance(place := look(ctx.call, ctx.actor.user_id), str):
                 return Refused(place)
-            if player.radio_mode is not None or order.radio_epoch not in (None, player.radio_epoch):
+            if player.radio_mode is not None or epoch not in (None, player.radio_epoch):
                 return Refused("radio_active", {"reason": "discarded"})
             return Refused("queue_full", {"limit": limit}) if self._full(player, order, limit) else None
 
         async def effect() -> Optional[Refused]:
-            leaving = player.radio_mode is not None and order.leave_radio
-            if leaving:
-                if refused := await self._leave_live(ctx):
-                    return refused
-                ctx.acted = True  # a rádio parou, mesmo se a música não puder mais entrar
-            if refused := too_late():
-                if leaving:
+            epoch, stopped = order.radio_epoch, False
+            if order.leave_radio:
+                if player.radio_mode is not None:
+                    if refused := await self._leave_live(ctx, order.radio_epoch):
+                        return refused
+                    stopped = player.radio_mode is None
+                    ctx.acted = stopped  # a rádio parou, mesmo se a música não puder mais entrar
+                if player.radio_mode is None and player.station is None:
+                    epoch = None  # a rádio que ela confirmou parou, agora ou sozinha: a mudança era essa
+            if refused := too_late(epoch):
+                if stopped:
                     await effects.rest(player)
                 return refused
             before = [] if order.replace else list(player.queue)
             waiting = {track.unique_id for track in before}
             queue, tracks = arrange(before, order.tracks, index, limit, may_move=dj)
             taken = list(enumerate(player.queue)) if order.replace else []
+            gone: Gone = []
+
+            def take_back() -> None:
+                """Só o que ainda é deste pedido: a fila pode ter mudado enquanto o bot entrava."""
+                undo = player.queue_undo
+                swapped = order.replace and undo is not None and undo.id == ctx.fields["undo"]["id"]
+                old = waiting | {track.unique_id for _, track in taken}
+                asked, queued = {track.unique_id for track in tracks}, {track.unique_id for track in player.queue}
+                mine = asked - (set() if swapped else old)
+                left = queued & mine
+                rest = [track for track in player.queue if track.unique_id not in mine]
+                refill(player.queue, [*(track for _, track in taken), *rest] if swapped else rest)
+                back_to_history(gone, left)
+                if swapped:
+                    player.queue_undo = None
+                # uma que já tocou, ou que outra ação tirou e pode devolver, ainda é efeito do pedido
+                if order.on_write is not None and asked <= queued and swapped is order.replace:
+                    order.on_write(False)
+
             if tracks:
-                _forget_history(player, {track.unique_id for track in tracks})
+                if order.on_write is not None:
+                    order.on_write(True)
+                ctx.take_back = take_back
+                gone += forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
                 ctx.acted = True  # também se o começo da música, logo abaixo, falhar
             placed = "queue" if index is None else "now" if now else "position"
@@ -303,9 +394,13 @@ class EnqueueOps:
 
         return await self._commit(ctx, None, effect, promote=power.would_promote and bool(self._fresh(player, order)))
 
-    async def _leave_live(self, ctx: Ctx) -> Optional[Refused]:
-        """A rádio ao vivo para pela porta dela: DJ na hora, os outros por votação (a música não entra enquanto ela não passa)."""
-        left = await self._leave_radio_by(self.pool.radio.jukebox.leave_for_music, ctx.player, ctx.place.member)
+    async def _leave_live(self, ctx: Ctx, epoch: Optional[int]) -> Optional[Refused]:
+        """A rádio ao vivo para pela porta dela: DJ na hora, os outros por votação (a música não entra enquanto ela não passa). Se já não é
+        a que a pessoa confirmou (``epoch``), ela segue."""
+        leave = partial(
+            self.pool.radio.jukebox.leave_for_music, still_valid=lambda: epoch in (None, ctx.player.radio_epoch)
+        )
+        left = await self._leave_radio_by(leave, ctx.player, ctx.place.member)
         if isinstance(left, Voted):
             ctx.acted = True  # a votação abriu: quem ouve as mudanças a mostra já
             return Refused("radio_active", {"reason": "vote_opened", "votes": left.votes, "needed": left.needed})
