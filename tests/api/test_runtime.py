@@ -81,7 +81,7 @@ def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(p
 def test_destruir_o_usuario_tira_os_pedidos_dele_que_esperam_o_dj(pool):
     status, _ = start(pool)
     player = SimpleNamespace(requests=RequestBook())
-    player.requests.replace(tuple(Request(str(uid), uid, (), float("inf")) for uid in (1001, 2)))
+    player.requests.items = tuple(Request(str(uid), uid, (), float("inf"), 0) for uid in (1001, 2))
     pool.get_all_bots = lambda: [SimpleNamespace(music=SimpleNamespace(players={1: player}))]
 
     async def destroy():  # o apagamento sempre corre no loop do bot

@@ -115,9 +115,8 @@ async def sync_notice(player: Any, now: float) -> Optional[float]:
         if (left := book.next_notice - now) > 0:
             return left
         book.next_notice = now + NOTICE_GAP_S
-        channel = player.text_channel
         try:
-            if channel is not None:
+            if (channel := player.text_channel) is not None:
                 payload = notice_payload(player.tr, player.bot.user.id)
                 book.notice = await channel.send(**payload, allowed_mentions=disnake.AllowedMentions.none())
         except Exception as error:  # noqa: BLE001 - o aviso é cortesia; só o tipo vai ao log
