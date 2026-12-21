@@ -37,6 +37,10 @@ RESOLVE_WAIT_S = 15.0  # uma playlist grande demora mais que uma busca
 REQUEST_MAX_S = 30.0  # o nó não sabe que ninguém espera mais: o pedido segura a vaga até terminar, no máximo isto
 SEARCHES, SEARCHES_PER_CALL = 4, 2
 RESULTS_PER_ENGINE = 10
+LINK_CHECKS, LINKS_WAIT_S = (
+    2,
+    8.0,
+)  # a conferência dos links que vêm do banco: sites por vez no bot inteiro e o prazo de cada pedido
 
 OK, FAILED, TIMEOUT = "ok", "failed", "timeout"
 
@@ -88,12 +92,15 @@ class PlayerSearch:
         *,
         search_wait_s: float = SEARCH_WAIT_S,
         resolve_wait_s: float = RESOLVE_WAIT_S,
+        links_wait_s: float = LINKS_WAIT_S,
         location: Location = short_link_target,
         guard: Guard = ensure_public_url,
     ) -> None:
         self._pool, self._refs = pool, refs
         self._search_wait_s, self._resolve_wait_s = search_wait_s, resolve_wait_s
         self._location, self._guard = location, guard
+        self._links_wait_s, self._link_seats = links_wait_s, asyncio.Semaphore(LINK_CHECKS)
+        self._link_checks: set[asyncio.Task[bool]] = set()
         self._seats = Seats(SEARCHES, SEARCHES_PER_CALL)
         self._jobs: dict[int, asyncio.Task[Answer]] = {}
 
@@ -227,20 +234,34 @@ class PlayerSearch:
         return answer if isinstance(answer, Refused) else opened[0]
 
     async def unsafe_links(self, urls: Iterable[str]) -> frozenset[str]:
-        """Destes links, já lidos por ``rules/player_links``, os que o filtro de IP recusa. Uma consulta de DNS por site."""
+        """Destes links, já lidos por ``rules/player_links``, os que o filtro de IP recusa e os que ele não conferiu a tempo. Uma consulta
+        de DNS por site, ``LINK_CHECKS`` ao mesmo tempo no bot inteiro: o Bandcamp tem um site por artista, e a fila do DNS é a do ``/play``."""
         by_host: dict[str, list[str]] = {}
         for url in urls:
             by_host.setdefault(urlsplit(url).netloc, []).append(url)
+        if not by_host:
+            return frozenset()
+        deadline = asyncio.get_running_loop().time() + self._links_wait_s
+        checks = {asyncio.create_task(self._safe_site(group[0], deadline)): group for group in by_host.values()}
+        self._link_checks.update(checks)
+        for check in checks:
+            check.add_done_callback(self._link_checks.discard)
+        done, _ = await asyncio.wait(checks, timeout=self._links_wait_s)
+        return frozenset(
+            url for check, group in checks.items() if check not in done or not check.result() for url in group
+        )
 
-        async def refused(group: list[str]) -> list[str]:
+    async def _safe_site(self, url: str, deadline: float) -> bool:
+        """A consulta que passa do prazo não é cancelada: ela segura a vaga até terminar. A que ainda espera a vaga desiste."""
+        async with self._link_seats:
+            if asyncio.get_running_loop().time() >= deadline:
+                return False
             try:
-                await self._guard(group[0])
+                await self._guard(url)
             except UnsafeUrl as error:
                 log_refusal(error)
-                return group
-            return []
-
-        return frozenset(url for group in await asyncio.gather(*map(refused, by_host.values())) for url in group)
+                return False
+            return True
 
     async def _open(
         self, actor: Actor, url: str, show: Callable[[Found], Answer], *, want_list: bool = False
