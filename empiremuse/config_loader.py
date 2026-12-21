@@ -104,6 +104,10 @@ DEFAULT_CONFIG = {
     "USER_FAV_MAX_NAME_LENGTH": 35,
     "USER_FAV_MAX_URL_LENGTH": 90,
     "MAX_USER_INTEGRATIONS": 10,
+    # Playlists de cada pessoa, no painel e na Activity. Desligadas até a Política de Privacidade que fala delas estar publicada.
+    "USER_PLAYLISTS": False,
+    "MAX_USER_PLAYLISTS": 25,
+    "MAX_PLAYLIST_ITEMS": 200,
     "EXTRA_HINTS": "",
     "HINT_RATE": 4,
     "IGNORE_SKINS": "",
@@ -324,6 +328,8 @@ def load_config():
         "USER_FAV_MAX_NAME_LENGTH",
         "USER_FAV_MAX_URL_LENGTH",
         "MAX_USER_INTEGRATIONS",
+        "MAX_USER_PLAYLISTS",
+        "MAX_PLAYLIST_ITEMS",
         "PRESENCE_INTERVAL",
         "HINT_RATE",
         "MONGO_TIMEOUT",
@@ -407,6 +413,7 @@ def load_config():
         "USE_YTM_TRACKINFO_SCROBBLE",
         "FORCE_USE_DEEZER_CLIENT",
         "ENABLE_SONGREQUEST_MENTION",
+        "USER_PLAYLISTS",
     ]:
         if isinstance(
             CONFIG[i], bool

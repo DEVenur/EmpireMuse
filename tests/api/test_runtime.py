@@ -64,6 +64,23 @@ def test_uma_acao_do_player_acorda_as_conexoes_ao_vivo(pool):
         status.server.stop()
 
 
+@pytest.mark.parametrize(
+    ("config", "limits"),
+    [
+        ({}, None),
+        ({"USER_PLAYLISTS": False, "MAX_USER_PLAYLISTS": 5}, None),
+        ({"USER_PLAYLISTS": True, "MAX_USER_PLAYLISTS": 5, "MAX_PLAYLIST_ITEMS": 10}, (5, 10)),
+    ],
+)
+def test_as_playlists_de_cada_pessoa_so_ligam_pela_configuracao(pool, config, limits):
+    status, _ = start(pool, **config)
+    try:
+        playlists = status.server.request_callback.settings["default_handler_args"]["ctx"].playlists
+        assert (playlists and tuple(playlists.limits)) == limits
+    finally:
+        status.server.stop()
+
+
 def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(pool):
     status, _ = start(pool)
     try:

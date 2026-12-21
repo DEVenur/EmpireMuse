@@ -34,7 +34,9 @@ from empiremuse.panel.state import SessionSecret, ensure_panel_state
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, parse_cover_hosts
+from empiremuse.rules.user_playlists import limits_of
 from empiremuse.utils.music.player_covers import PlayerCovers
+from empiremuse.utils.user_playlists import UserPlaylists
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -117,6 +119,9 @@ def start_external_api(
         player_refs=refs,
         player_search=PlayerSearch(pool, refs),
         player_covers=PlayerCovers(parse_cover_hosts(config.get("COVER_HOSTS", DEFAULT_COVER_HOSTS))),
+        playlists=UserPlaylists(pool, limits_of(config), wall_clock=wall_clock)
+        if config.get("USER_PLAYLISTS")
+        else None,
     )
     try:
         server = listen(ctx, settings)

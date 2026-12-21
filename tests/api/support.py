@@ -28,7 +28,9 @@ from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import parse_cover_hosts
+from empiremuse.rules.user_playlists import Limits
 from empiremuse.utils.music.player_covers import PlayerCovers
+from empiremuse.utils.user_playlists import UserPlaylists
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
 
 CLIENT_ID = "123456789012345678"
@@ -175,9 +177,14 @@ class ApiTestCase(AsyncHTTPTestCase):
                 ready=lambda: True,
                 wait_s=self.cover_wait_s,
             ),
+            playlists=self.make_playlists(),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)
+
+    def make_playlists(self):
+        """As playlists de cada pessoa, ligadas aqui; no padrão da configuração são ``None`` e as rotas não existem."""
+        return UserPlaylists(self.pool, Limits(), wall_clock=self.wall)
 
     def make_pool(self):
         bot = SimpleNamespace(application_id=CLIENT_ID, is_ready=lambda: False, get_guild=lambda guild_id: None)
@@ -204,7 +211,8 @@ class ApiTestCase(AsyncHTTPTestCase):
         if payload is None and method in ("POST", "PUT", "PATCH"):
             payload = ""
         hdrs.update(headers or {})
-        return self.fetch(API_PREFIX + path, method=method, headers=hdrs, body=payload, raise_error=False)
+        extra = {"allow_nonstandard_methods": True} if method == "DELETE" else {}  # o cliente recusa o corpo no DELETE
+        return self.fetch(API_PREFIX + path, method=method, headers=hdrs, body=payload, raise_error=False, **extra)
 
     def login(self, code=CODE, *, key=SERVICE_KEY, **extra):
         response = self.api("POST", "/sessions", key=key, body={"code": code, "code_verifier": VERIFIER, **extra})

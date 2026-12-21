@@ -43,6 +43,7 @@ FEATURES = [
     "player",
     "player-actions",
 ]
+PLAYLISTS_FEATURE = "player-playlists"  # só com ``USER_PLAYLISTS`` ligada
 STATUS_NAME_MAX = 80  # ``str(bot.user)`` aparado: o nome é texto externo para quem consome
 STATUS_COMMIT_LENGTH = 12
 _COMMIT = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
@@ -136,7 +137,7 @@ class MetaHandler(ApiHandler):
                 "bot_version": self.ctx.bot_version(),
                 "client_id": client_id,
                 "redirect_uri": settings.redirect_uri,
-                "features": FEATURES,
+                "features": [*FEATURES, *([PLAYLISTS_FEATURE] if self.ctx.playlists is not None else ())],
             }
         )
 

@@ -1,0 +1,452 @@
+"""``/playlists...`` (contrato do player, I6): só o dono, ``rev`` só inteiro, o link guardado conferido de novo ao tocar, o apagamento durante
+uma importação e a exportação inteira (PT-29, PT-31, PT-33)."""
+
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from empiremuse.player.results import Refused
+from empiremuse.rules.user_playlists import Limits
+from empiremuse.utils.db import LocalDatabase
+from empiremuse.utils.erasure import ErasureService, ErasureTombstones
+from empiremuse.utils.url_guard import UnsafeUrl
+from empiremuse.utils.user_locks import UserLocks
+from empiremuse.utils.user_playlists import PlaylistsUnavailable, UserPlaylists
+from tests.api.support import ApiTestCase, body_of, error_code
+from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
+from tests.support.audio_node import AudioNode, Listing
+from tests.support.live_world import LiveWorld, tune
+
+pytestmark = pytest.mark.critical
+
+BASE = "/api/v1/playlists"
+ME, OTHER = 1001, 2002
+THUMB = "https://i.ytimg.com/vi/a/hqdefault.jpg"
+LIST = "https://www.youtube.com/playlist?list=PLabc"
+SPEC = load_spec()
+CHECKER = SpecChecker(SPEC)
+
+
+def video(n):
+    return f"https://www.youtube.com/watch?v=video{n:06d}"
+
+
+def tunes(*numbers):
+    return [tune(f"m{n}", 0, url=video(n), thumb=THUMB) for n in numbers]
+
+
+class PlaylistCase(ApiTestCase):
+    limits = Limits(3, 5)
+
+    def make_pool(self):
+        self.world = LiveWorld((ME, OTHER), queue=[tune("antes", OTHER)], dj_role={ME})
+        self.node = AudioNode(
+            "ytsearch", sources=("youtube",), answers={LIST: Listing("Minha lista", tunes(*range(7)))}
+        )
+        self.world.bot.music.nodes = {"n": self.node}
+        pool = self.world.pool
+        pool.bots, pool.spotify, pool.deezer = [], None, None
+        folder = self.enterContext(TemporaryDirectory())
+        pool.database, pool.local_database = LocalDatabase(f"{folder}/a"), LocalDatabase(f"{folder}/b")
+        pool.user_locks, pool.erasure_tombstones = UserLocks(), ErasureTombstones(clock=self.clock)
+        return pool
+
+    def make_playlists(self):
+        return UserPlaylists(self.pool, self.limits, wall_clock=self.wall)
+
+    def setUp(self):
+        super().setUp()
+        self.mine, self.theirs = self.new_session(), self.new_session(user_id=str(OTHER))
+
+    async def guard_url(self, url):
+        if "proibida" in url:
+            raise UnsafeUrl("proibida.bandcamp.com")
+
+    def ask(self, method, path="", body=None, *, session=None, key=None, raw_body=None):
+        """Um pedido, com a resposta conferida contra o contrato; ``self.seen`` guarda (método, rota, status)."""
+        headers = {"Idempotency-Key": key} if key else {}
+        response = self.api(
+            method, f"/playlists{path}", session=session or self.mine, body=body, headers=headers, raw_body=raw_body
+        )
+        head, _, tail = path.lstrip("/").partition("/")
+        fixed = head in ("", "import", "export")
+        template = path if fixed else "/{playlist_id}" + (f"/{tail}" if tail else "")
+        self.seen = CHECKER.check(method, BASE + template, response)
+        return response
+
+    def new(self, name="Festa", songs=(), session=None):
+        """O id de uma playlist com as músicas ``songs``, criada pela API; com músicas, a versão é a 2."""
+        playlist = body_of(self.ask("POST", "", {"name": name}, session=session))["id"]
+        if songs:
+            refs = self.ctx.player_refs.keep(OTHER if session == self.theirs else ME, tunes(*songs))
+            added = self.change(playlist, 1, *({"op": "add", "ref": ref} for ref in refs), session=session)
+            assert added.code == 200, added.body
+        return playlist
+
+    def change(self, playlist, rev, *ops, session=None):
+        return self.ask("PATCH", f"/{playlist}", {"rev": rev, "ops": list(ops)}, session=session)
+
+    def play(self, playlist, *, key="chave-de-teste-1", session=None, **body):
+        return self.ask("POST", f"/{playlist}/play", body, key=key, session=session)
+
+    def items(self, playlist, session=None):
+        return body_of(self.ask("GET", f"/{playlist}", session=session))["items"]
+
+    def tamper(self, playlist, index, **fields):
+        """O documento mexido direto no banco."""
+        table = self.pool.database._connect["global"]["user_playlists"]
+        items = [dict(item) for item in table.find_one({"_id": playlist})["items"]]
+        items[index].update(fields)
+        table.update_one({"_id": playlist}, {"$set": {"items": items}})
+
+    def queue(self):
+        return [track.uri for track in self.world.player.queue]
+
+
+class PlaylistStoreTest(PlaylistCase):
+    def test_criar_mudar_copiar_listar_e_apagar(self):
+        playlist = self.new("  Festa\n de sexta ", (1, 2, 3))
+        items = self.items(playlist)
+        ids = [item["item_id"] for item in items]
+        changed = body_of(
+            self.change(
+                playlist,
+                2,
+                {"op": "move", "item_id": ids[2], "before_id": ids[0]},
+                {"op": "remove", "item_id": ids[1]},
+                {"op": "rename", "name": "Sexta"},
+            )
+        )
+        copy = body_of(self.ask("POST", f"/{playlist}/copy"))
+        listed = body_of(self.ask("GET"))
+
+        assert items[0] == {
+            "item_id": ids[0],
+            "source": "youtube",
+            "title": "Música m1",
+            "author": "Artista",
+            "duration_ms": 200_000,
+            "url": video(1),
+            "has_cover": True,
+        }
+        assert (changed["name"], changed["rev"]) == ("Sexta", 3)
+        assert [item["item_id"] for item in changed["items"]] == [ids[2], ids[0]]
+        assert copy["name"] == "Sexta (2)"
+        assert listed["limits"] == {"playlists": 3, "items": 5}
+        assert sorted((p["name"], p["count"], p["duration_ms"], p["cover_item"]) for p in listed["playlists"]) == [
+            ("Sexta", 2, 400_000, ids[2]),
+            ("Sexta (2)", 2, 400_000, ids[2]),
+        ]
+        assert self.ask("DELETE", f"/{playlist}", {"rev": 3}).code == 204
+        assert self.ask("GET", f"/{playlist}").code == 404
+        assert [item["title"] for item in self.items(copy["id"])] == ["Música m3", "Música m1"]
+
+    def test_a_de_outra_pessoa_e_a_que_nao_existe_sao_o_mesmo_404_em_cada_rota(self):
+        hers = self.new("Dela", (1,), session=self.theirs)
+        item = self.items(hers, session=self.theirs)[0]["item_id"]
+        for playlist in (hers, "0" * 16):
+            answers = [
+                self.ask("GET", f"/{playlist}"),
+                self.change(playlist, 2, {"op": "remove", "item_id": item}),
+                self.change(playlist, 999, {"op": "rename", "name": "Tomada"}),
+                self.ask("DELETE", f"/{playlist}", {"rev": 2}),
+                self.ask("DELETE", f"/{playlist}", {"rev": 999}),
+                self.ask("POST", f"/{playlist}/copy"),
+                self.play(playlist, key=f"chave-{playlist}"),
+                self.api("GET", f"/player/covers/p/{playlist}.{item}?s=96", session=self.mine),
+            ]
+            assert [(a.code, set(body_of(a)["error"])) for a in answers] == [(404, {"code", "request_id"})] * 8
+        assert body_of(self.ask("GET"))["playlists"] == body_of(self.ask("GET", "/export"))["playlists"] == []
+        assert body_of(self.ask("GET", f"/{hers}", session=self.theirs))["rev"] == 2
+        assert self.queue() == ["https://example.com/antes"]
+
+    def test_a_versao_e_so_um_inteiro_e_o_corpo_ruim_diz_o_campo(self):
+        playlist, rename = self.new(songs=(1,)), {"op": "rename", "name": "Outra"}
+        self.ctx.limits.playlists_write.allow = lambda user_id: True
+        for rev in ({"$gt": 0}, {"$ne": None}, [2], "2", 2.0, True, None, 0):
+            for method, extra in (("PATCH", {"ops": [rename]}), ("DELETE", {})):
+                response = self.ask(method, f"/{playlist}", {"rev": rev, **extra})
+                assert (response.code, body_of(response)["error"]["fields"]) == (400, ["rev"]), (method, rev)
+        for ops, field in (
+            ([], "ops"),
+            ([rename] * 51, "ops"),
+            ([{"op": "drop"}], "op"),
+            (["rename"], "op"),
+            ([{**rename, "owner": "2"}], "owner"),
+            ([{"op": "rename", "name": "a"}], "name"),
+            ([{"op": "remove", "item_id": {"$ne": 1}}], "item_id"),
+            ([{"op": "remove", "item_id": "f" * 16}], "item_id"),
+            ([{"op": "move", "item_id": "f" * 16}], "before_id"),
+            ([rename, {"op": "add", "ref": "inventado"}], "ref"),
+        ):
+            response = self.change(playlist, 2, *ops)
+            assert (response.code, body_of(response)["error"]["fields"]) == (400, [field]), ops
+        for body in ({}, {"name": "\u200b\u3164a"}, {"name": ["Festa"]}, {"name": "Festa", "owner": str(OTHER)}):
+            assert self.ask("POST", "", body).code == 400
+        assert body_of(self.ask("GET", f"/{playlist}"))["rev"] == 2
+
+    def test_a_versao_velha_e_409_com_a_de_agora_e_nada_muda(self):
+        playlist = self.new(songs=(1,))
+        old = [
+            self.change(playlist, 1, {"op": "rename", "name": "Outra"}),
+            self.ask("DELETE", f"/{playlist}", {"rev": 1}),
+        ]
+
+        assert [(a.code, body_of(a)["error"]["current_version"]) for a in old] == [(409, "2")] * 2
+        assert body_of(self.ask("GET", f"/{playlist}"))["name"] == "Festa"
+
+    def test_o_ref_de_outra_pessoa_nao_entra_e_o_link_de_fora_e_recusado(self):
+        playlist = self.new()
+        hers = self.ctx.player_refs.keep(OTHER, tunes(1))[0]
+        outside = [tune("r", 0, url="https://example.com/a.mp3"), tune("l", 0, url=LIST)]
+
+        response = self.change(playlist, 1, {"op": "add", "ref": hers})
+        assert (response.code, body_of(response)["error"]["fields"]) == (400, ["ref"])
+        for ref in self.ctx.player_refs.keep(ME, outside):
+            assert error_code(self.change(playlist, 1, {"op": "add", "ref": ref})) == "url_refused"
+        assert self.items(playlist) == []
+
+    def test_os_limites_de_playlists_e_de_musicas(self):
+        playlist = self.new(songs=(1, 2, 3, 4))
+        refs = self.ctx.player_refs.keep(ME, tunes(5, 6))
+        full = self.change(playlist, 2, *({"op": "add", "ref": ref} for ref in refs))
+        self.new()
+        self.new()
+        answers = [
+            full,
+            self.ask("POST", "", {"name": "Quarta"}),
+            self.ask("POST", f"/{playlist}/copy"),
+            self.ask("POST", "/import", {"url": LIST}),
+        ]
+
+        assert [(a.code, body_of(a)["error"]["fields"]) for a in answers] == [(400, ["limit"])] * 4
+        assert len(self.items(playlist)) == 4
+        assert self.node.asked == []  # sem vaga, a lista nem é buscada
+
+    def test_a_exportacao_traz_tudo_e_so_para_o_painel(self):
+        first, second = self.new("Uma", (1, 2)), self.new("Outra", (3,))
+        self.new("Dela", (4,), session=self.theirs)
+
+        exported = {p["id"]: p for p in body_of(self.ask("GET", "/export"))["playlists"]}
+
+        assert exported.keys() == {first, second}
+        assert [item["url"] for item in exported[first]["items"]] == [video(1), video(2)]
+        assert exported[second]["items"][0]["cover_url"] == THUMB
+        activity = self.new_activity_session()
+        assert (self.ask("GET", "/export", session=activity).code, self.ask("GET", session=activity).code) == (401, 200)
+
+    def test_a_capa_de_uma_musica_guardada_e_so_da_dona(self):
+        playlist, webp = self.new(songs=(1,)), b"RIFF\x0e\0\0\0WEBP" + bytes(10)
+        path = f"/player/covers/p/{playlist}.{self.items(playlist)[0]['item_id']}?s=96"
+        asked = []
+
+        async def body(url):
+            asked.append(str(url))
+            return b"\xff\xd8\xff\xe0" + bytes(20)
+
+        async def images(fmt, data):
+            return webp, webp
+
+        self.cover_body, self.cover_images = body, images
+        assert self.api("GET", path, session=self.mine).body == webp
+        assert self.api("GET", path, session=self.theirs).code == 404
+        self.tamper(playlist, 0, cover_url="https://169.254.169.254/latest")
+        assert self.api("GET", path, session=self.mine).code == 404
+        with patch.object(self.ctx.playlists, "get", side_effect=PlaylistsUnavailable):
+            assert self.api("GET", path, session=self.mine).code == 503
+        assert asked == [THUMB]
+
+
+class PlaylistPlayTest(PlaylistCase):
+    def test_no_fim_da_fila_pedida_por_quem_a_tocou(self):
+        playlist = self.new(songs=(1, 2))
+
+        answer = body_of(self.play(playlist))
+        again = body_of(self.play(playlist))  # a mesma chave: a mesma resposta, sem pôr de novo
+
+        assert (answer["added"], answer["skipped"], answer["placed"], again) == (2, 0, "queue", answer)
+        assert self.queue() == ["https://example.com/antes", video(1), video(2)]
+        assert {track.requester for track in list(self.world.player.queue)[1:]} == {ME}
+
+    def test_no_lugar_da_fila_so_o_dj_de_verdade_e_com_desfazer(self):
+        mine, hers = self.new(songs=(1,)), self.new("Dela", (2,), session=self.theirs)
+        version = self.world.player.queue.version
+
+        denied = self.play(hers, session=self.theirs, replace=True, expected_queue=version)
+        blind = self.play(mine, replace=True)
+        assert (denied.code, body_of(denied)["error"]["details"]) == (403, {"reason": "not_dj"})
+        assert (blind.code, body_of(blind)["error"]["fields"]) == (400, ["expected_queue"])
+        assert self.queue() == ["https://example.com/antes"]
+
+        done = self.play(mine, key="chave-de-teste-2", replace=True, expected_queue=version)
+        assert (done.code, "undo" in body_of(done)) == (200, True)
+        assert (self.queue(), self.world.player.current.unique_id) == ([video(1)], "atual")
+
+    def test_o_link_trocado_no_banco_nao_toca(self):
+        playlist, bad = self.new(songs=(1, 2, 3)), ("http://127.0.0.1:2333/v4/info", "https://10.0.0.1/a.mp3")
+        for turn, url in enumerate((*bad, "ytsearch:algo", LIST, {"$ne": 1}, "")):
+            self.tamper(playlist, 0, url=url, source="http")
+            self.world.player.queue.clear()
+            self.world.now += 60  # o intervalo de pedir música
+            answer = body_of(self.play(playlist, key=f"chave-de-teste-{turn}"))
+            assert (answer["added"], answer["skipped"]) == (2, 1), url
+            assert self.queue() == [video(2), video(3)], url
+        assert self.items(playlist)[0]["url"] is None
+
+        self.world.player.queue.clear()
+        for index in (1, 2):  # um site aceito cujo endereço o filtro de IP recusa
+            self.tamper(playlist, index, url=f"https://proibida.bandcamp.com/track/{index}")
+        response = self.play(playlist, key="chave-todas-ruins")
+        assert (response.code, error_code(response), self.queue()) == (422, "url_refused", [])
+
+    def test_a_fonte_e_os_dados_do_no_guardados_nao_sao_usados(self):
+        playlist = self.new(songs=(1,))
+        self.tamper(playlist, 0, source="http", encoded="QAAA", identifier="http://127.0.0.1/")
+
+        self.play(playlist)
+
+        track = self.world.player.queue[-1]
+        assert (track.info["sourceName"], track.info["identifier"], track.id) == ("youtube", "video000001", None)
+
+    def test_sem_a_chave_e_a_playlist_vazia(self):
+        playlist = self.new()
+
+        assert body_of(self.play(playlist, key=None))["error"]["fields"] == ["idempotency_key"]
+        assert error_code(self.play(playlist)) == "no_results"
+
+
+class PlaylistImportTest(PlaylistCase):
+    def test_guarda_a_lista_ate_o_limite_e_diz_quantas_ficaram_de_fora(self):
+        self.node.answers[LIST].tracks[1] = tune("fora", 0, url="https://example.com/a.mp3")
+
+        for url in (LIST, f"{video(1)}&list=PLabc"):  # no vídeo aberto dentro da playlist, a playlist
+            answer = self.ask("POST", "/import", {"url": url})
+            assert (answer.code, body_of(answer)["added"], body_of(answer)["skipped"]) == (201, 5, 2)
+        playlist = body_of(answer)["playlist"]
+
+        assert (playlist["name"], playlist["count"]) == ("Minha lista", 5)
+        assert [item["title"] for item in self.items(playlist["id"])] == [f"Música m{n}" for n in (0, 2, 3, 4, 5)]
+        assert self.ctx.player_refs._users == {}
+
+    def test_uma_musica_so_e_um_site_de_fora_sao_recusados(self):
+        self.node.answers = {video(1): tunes(1)}
+        one = self.ask("POST", "/import", {"url": video(1)})
+        outside = self.ask("POST", "/import", {"url": "https://example.com/lista"})
+
+        assert (one.code, body_of(one)["error"]["details"]) == (422, {"reason": "not_a_list"})
+        assert (outside.code, error_code(outside)) == (422, "url_refused")
+        assert body_of(self.ask("GET"))["playlists"] == []
+
+    def test_o_apagamento_durante_a_importacao_nao_deixa_nada(self):
+        kept = self.new("Dela", session=self.theirs)
+        self.new("Antiga", (1,))
+        self.pool.lastfm_sessions, self.pool.user_prefix_cache = {}, {}
+        self.pool.panel_sessions = self.store
+        service = ErasureService(self.pool, clock=self.clock, wall_clock=self.wall, rpc_closer=lambda user_id: False)
+        load, reports = self.node.get_tracks, []
+
+        async def erased_meanwhile(query, **kw):
+            found = await load(query, **kw)
+            reports.append(await service.erase_user(ME, source="slash"))
+            return found
+
+        self.node.get_tracks = erased_meanwhile
+        try:
+            response = self.ask("POST", "/import", {"url": LIST})
+        finally:
+            for task in service._tasks:
+                task.cancel()
+
+        assert (response.code, error_code(response)) == (401, "session_expired")
+        assert reports[0].counts["user_playlists"] == 1
+        table = self.pool.database._connect["global"]["user_playlists"]
+        assert [doc["_id"] for doc in table.find()] == [kept]
+
+
+class PlaylistRoutesTest(PlaylistCase):
+    limits = Limits(50, 5)
+
+    def test_todo_status_documentado_e_observado(self):
+        self.got, playlist = set(), self.new(songs=(1,))
+        one = f"/{playlist}"
+        self.ctx.idempotency.claim(str(ME), "chave-ocupada", "outro pedido")
+        rename = {"rev": 2, "ops": [{"op": "rename", "name": "Festa"}]}
+        for method, path, body, ok, name in (
+            ("GET", "", None, 200, "summaries"),
+            ("POST", "", {"name": "Nova"}, 201, "create"),
+            ("POST", "/import", {"url": LIST}, 201, "check_room"),
+            ("GET", "/export", None, 200, "all"),
+            ("GET", one, None, 200, "get"),
+            ("PATCH", one, rename, 200, "change"),
+            ("POST", f"{one}/copy", None, 201, "copy"),
+            ("POST", f"{one}/play", {}, 200, "get"),
+        ):
+            self.common(method, path, body, name)
+            self.call(ok, method, path, body, key="chave-boa" + path[-4:].replace("/", "-"))
+        self.refusals(playlist)
+        self.common("DELETE", one, {"rev": 3}, "delete")
+        self.call(409, "DELETE", one, {"rev": 1})
+        self.call(204, "DELETE", one, {"rev": 3})
+
+        assert {item for item in documented(SPEC) if item[1].startswith(BASE)} == self.got
+
+    def call(self, status, method, path, body=None, **kw):
+        for name in ("playlists_read", "playlists_write", "player_resolve", "player_queue"):
+            getattr(self.ctx.limits, name)._hits.clear()
+        response = self.ask(method, path, body, **kw)
+        assert response.code == status, (method, path, response.body)
+        self.got.add(self.seen)
+
+    def common(self, method, path, body, name):
+        """Os status que toda rota tem: sessão, limite, banco fora, falha inesperada, corpo, dono e a chave ocupada."""
+        key = {"key": "chave-dos-status"} if path.endswith("/play") else {}
+        bucket = "playlists_read" if method == "GET" else "playlists_write"
+        spent = SimpleNamespace(allow=lambda user_id: False, retry_after=lambda user_id: 1, _hits={})
+        self.call(401, method, path, body, session="nenhuma", **key)
+        with patch.object(self.ctx.limits, bucket, spent):
+            self.call(429, method, path, body, **key)
+        for error, status in ((PlaylistsUnavailable(), 503), (RuntimeError("falha"), 500)):
+            with patch.object(self.ctx.playlists, name, side_effect=error):
+                self.call(status, method, path, body, **key)
+        if body is not None:
+            self.call(400, method, path, {"extra": 1}, **key)
+            self.call(415, method, path, raw_body="x", **key)
+        if len(path) > len("/import"):
+            self.call(404, method, f"/{'0' * 16}{path[17:]}", body, **key)
+        if method == "POST":
+            self.call(409, method, path, body, key="chave-ocupada")
+
+    def refusals(self, playlist):
+        """O que é só de uma rota."""
+        outside = self.ctx.player_refs.keep(ME, [tune("f", 0, url="https://example.com/a")])[0]
+        self.call(409, "PATCH", f"/{playlist}", {"rev": 1, "ops": [{"op": "rename", "name": "Festa"}]})
+        self.call(422, "PATCH", f"/{playlist}", {"rev": 3, "ops": [{"op": "add", "ref": outside}]})
+        with patch.object(self.ctx.playlists, "limits", Limits(1, 5)):
+            self.call(400, "POST", f"/{playlist}/copy")
+        for code, status in (("forbidden", 403), ("no_results", 422)):
+            with patch.object(self.ctx.player_search, "open_list", return_value=Refused(code)):
+                self.call(status, "POST", "/import", {"url": LIST})
+            with patch.object(self.pool.player_control, "enqueue", return_value=Refused(code)):
+                self.call(status, "POST", f"/{playlist}/play", {}, key="chave-das-recusas")
+
+    def test_60_leituras_e_30_escritas_por_minuto(self):
+        reads = [self.ask("GET").code for _ in range(61)]
+        writes = [self.ask("POST", "", {}).code for _ in range(31)]
+
+        assert reads == [200] * 60 + [429]
+        assert writes == [400] * 30 + [429]
+
+
+class PlaylistsOffTest(PlaylistCase):
+    def make_playlists(self):
+        return None
+
+    def test_desligadas_as_rotas_e_o_recurso_nao_existem(self):
+        saved = f"/player/covers/p/{'a' * 16}.{'a' * 16}?s=96"
+        paths = ["/playlists", "/playlists/export", f"/playlists/{'a' * 16}", saved]
+
+        assert [self.api("GET", path, session=self.mine).code for path in paths] == [404] * 4
+        self.pool.bots = [SimpleNamespace(application_id="123456789012345678", is_ready=lambda: True)]
+        assert "player-playlists" not in body_of(self.api("GET", "/meta"))["features"]

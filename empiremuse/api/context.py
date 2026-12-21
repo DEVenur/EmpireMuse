@@ -25,6 +25,7 @@ from empiremuse.panel.sessions import ActivitySessionStore, SessionStore
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.utils.music.player_covers import PlayerCovers
+from empiremuse.utils.user_playlists import UserPlaylists
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,9 @@ class ApiContext:
     player_refs: RefStore  # as músicas que cada pessoa achou pela busca e por link
     player_search: PlayerSearch
     player_covers: PlayerCovers
+    playlists: Optional[UserPlaylists] = (
+        None  # ``None``: as playlists de cada pessoa estão desligadas e as rotas não existem
+    )
     live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 
     def iso_at(self, store_instant: float) -> str:
