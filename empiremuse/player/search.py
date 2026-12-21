@@ -28,7 +28,7 @@ from empiremuse.rules.search_engines import SEARCH_PROVIDERS, active_engines
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkPlaylist, LavalinkTrack
-from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
+from empiremuse.utils.url_guard import SAVED_LINK_THREADS, UnsafeUrl, ensure_public_url, log_refusal, saved_link_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +37,8 @@ RESOLVE_WAIT_S = 15.0  # uma playlist grande demora mais que uma busca
 REQUEST_MAX_S = 30.0  # o nó não sabe que ninguém espera mais: o pedido segura a vaga até terminar, no máximo isto
 SEARCHES, SEARCHES_PER_CALL = 4, 2
 RESULTS_PER_ENGINE = 10
-# a conferência dos links que vêm do banco: sites por vez no bot inteiro e o prazo de cada pedido
-LINK_CHECKS, LINKS_WAIT_S = 2, 8.0
+# a conferência dos links que vêm do banco: o prazo a partir da primeira vaga do pedido e, antes, o da espera por ela. O painel espera 20 s
+LINKS_WAIT_S, LINKS_TURN_WAIT_S = 8.0, 10.0
 
 OK, FAILED, TIMEOUT = "ok", "failed", "timeout"
 
@@ -54,7 +54,8 @@ Answer = Union[dict[str, Any], Refused]
 Running = list[asyncio.Task[Any]]  # os pedidos ao nó feitos com a vaga
 Job = Callable[[Running], Awaitable[Answer]]
 Location = Callable[[str], Awaitable[Optional[str]]]
-Guard = Callable[[object], Awaitable[None]]
+Guard = Callable[..., Awaitable[None]]
+Lookup = Callable[[str, int], asyncio.Future[list[str]]]
 
 
 class Spot(NamedTuple):
@@ -93,12 +94,14 @@ class PlayerSearch:
         links_wait_s: float = LINKS_WAIT_S,
         location: Location = short_link_target,
         guard: Guard = ensure_public_url,
+        saved_lookup: Lookup = saved_link_lookup,
     ) -> None:
         self._pool, self._refs = pool, refs
         self._search_wait_s, self._resolve_wait_s = search_wait_s, resolve_wait_s
         self._location, self._guard = location, guard
-        self._links_wait_s, self._link_seats = links_wait_s, asyncio.Semaphore(LINK_CHECKS)
-        self._link_checks: set[asyncio.Task[bool]] = set()
+        self._links_wait_s, self._saved_lookup = links_wait_s, saved_lookup
+        # uma vaga por thread do DNS e uma por pessoa: a playlist grande de uma não deixa a de outra sem conferência
+        self._link_seats = Seats(SAVED_LINK_THREADS, 1, turns=True)
         self._seats = Seats(SEARCHES, SEARCHES_PER_CALL)
         self._jobs: dict[int, asyncio.Task[Answer]] = {}
 
@@ -231,35 +234,48 @@ class PlayerSearch:
         answer = await self._open(actor, url, keep, want_list=True)
         return answer if isinstance(answer, Refused) else opened[0]
 
-    async def unsafe_links(self, urls: Iterable[str]) -> frozenset[str]:
-        """Destes links, já lidos por ``rules/player_links``, os que o filtro de IP recusa e os que ele não conferiu a tempo. Uma consulta
-        de DNS por site, ``LINK_CHECKS`` ao mesmo tempo no bot inteiro: o Bandcamp tem um site por artista, e a fila do DNS é a do ``/play``."""
+    async def unsafe_links(self, user_id: int, urls: Iterable[str]) -> frozenset[str] | Refused:
+        """Destes links, já lidos por ``rules/player_links``, os que o filtro de IP recusa e os que ele não conferiu a tempo. ``busy``: o prazo
+        acabou sem nenhum aceito, e recusar os links seria dizer que são ruins sem ter olhado.
+
+        Uma consulta de DNS por site, um site por vez por pessoa (o Bandcamp tem um por artista). O de mais músicas vai primeiro."""
         by_host: dict[str, list[str]] = {}
         for url in urls:
             by_host.setdefault(urlsplit(url).netloc, []).append(url)
-        if not by_host:
-            return frozenset()
-        deadline = asyncio.get_running_loop().time() + self._links_wait_s
-        checks = {asyncio.create_task(self._safe_site(group[0], deadline)): group for group in by_host.values()}
-        self._link_checks.update(checks)
-        for check in checks:
-            check.add_done_callback(self._link_checks.discard)
-        done, _ = await asyncio.wait(checks, timeout=self._links_wait_s)
-        bad = [group for check, group in checks.items() if check not in done or not check.result()]
+        bad, started, late = dict(by_host), False, False
+        try:
+            async with asyncio.timeout(LINKS_TURN_WAIT_S) as limit:
+                for host, group in sorted(by_host.items(), key=lambda site: -len(site[1])):
+                    looking: list[asyncio.Future[Any]] = []
+                    async with self._link_seats.hold(user_id, looking):
+                        if not started:  # o prazo da conferência não corre enquanto a pessoa espera a vez
+                            started = True
+                            limit.reschedule(asyncio.get_running_loop().time() + self._links_wait_s)
+                        if await self._safe_site(group[0], looking):
+                            del bad[host]
+        except TimeoutError:
+            late = True
         if bad:  # só a conta: o site é o artista, e a playlist é particular
-            logger.warning("Links guardados: %d de %d sites recusados ou não conferidos a tempo", len(bad), len(checks))
-        return frozenset(url for group in bad for url in group)
+            logger.warning(
+                "Links guardados: %d de %d sites recusados ou não conferidos a tempo", len(bad), len(by_host)
+            )
+        if late and len(bad) == len(by_host):
+            return Refused("busy", {"reason": "timeout"})
+        return frozenset(url for group in bad.values() for url in group)
 
-    async def _safe_site(self, url: str, deadline: float) -> bool:
-        """A consulta que passa do prazo não é cancelada: ela segura a vaga até terminar. A que ainda espera a vaga desiste."""
-        async with self._link_seats:
-            if asyncio.get_running_loop().time() >= deadline:
-                return False
-            try:
-                await self._guard(url)
-            except UnsafeUrl:
-                return False
-            return True
+    async def _safe_site(self, url: str, looking: list[asyncio.Future[Any]]) -> bool:
+        """``looking`` recebe a consulta: a vaga só volta quando a thread dela termina, mesmo que o filtro já tenha desistido."""
+
+        async def resolve(host: str, port: int) -> list[str]:
+            looking.append(asked := self._saved_lookup(host, port))
+            await asyncio.wait({asked})  # não cancela a consulta: a thread não para no meio
+            return asked.result()
+
+        try:
+            await self._guard(url, resolve=resolve)
+        except UnsafeUrl:
+            return False
+        return True
 
     async def _open(
         self, actor: Actor, url: str, show: Callable[[Found], Answer], *, want_list: bool = False

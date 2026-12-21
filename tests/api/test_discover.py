@@ -4,12 +4,14 @@
 import asyncio
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from empiremuse.api.handlers import DISCOVER_FEATURE, FOR_YOU_FEATURE
 from empiremuse.player.discover import CHART_FOR_S, RETRY_AFTER_S, YOURS_FOR_S
 from empiremuse.player.refs import REFS_PER_USER
+from empiremuse.player.results import Refused
 from empiremuse.utils.db import DBModel, LocalDatabase
 from empiremuse.utils.erasure import ErasureTombstones
 from empiremuse.utils.track_counts import hidden_target
@@ -133,6 +135,14 @@ class DiscoverListsTest(DiscoverCase):
         )
         assert played.code == 200, played.body
         assert self.world.player.queue[-1].uri == video(10)
+
+    @pytest.mark.regression
+    def test_sem_a_vez_de_conferir_os_links_a_resposta_e_tentar_de_novo(self):
+        self.count(*range(15, 26))
+        turn = AsyncMock(return_value=Refused("busy", {"reason": "timeout"}))
+        with patch.object(self.ctx.discover, "_unsafe_links", turn):
+            assert self.ask("top").code == 503
+        assert turn.await_args.args[0] == ME
 
     def test_com_poucas_musicas_a_lista_some(self):
         self.count(*[15] * 9)

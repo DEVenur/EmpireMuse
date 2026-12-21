@@ -16,6 +16,7 @@ from itertools import chain, zip_longest
 from typing import Any, NamedTuple, Optional
 
 from empiremuse.player.refs import RefStore
+from empiremuse.player.results import Refused
 from empiremuse.player.saved import track_of
 from empiremuse.player.snapshot import found_item, plain, safe_link
 from empiremuse.rules.erasure import GLOBAL_DB
@@ -37,7 +38,7 @@ SITE_TIMEOUT_S = 10.0
 KNOWN, SEEDS, YOURS_MAX = 50, 5, 20
 LAST_FM_AT_ONCE = 5
 
-UnsafeLinks = Callable[[Iterable[str]], Awaitable[frozenset[str]]]
+UnsafeLinks = Callable[[int, Iterable[str]], Awaitable[frozenset[str] | Refused]]
 Rows = list[dict[str, Any]]
 
 
@@ -150,7 +151,9 @@ class Discover:
         except CountsUnavailable:
             raise DiscoverUnavailable from None
         tracks = [track for song in songs if (track := track_of(song, user_id)) is not None]
-        unsafe = await self._unsafe_links(track.uri for track in tracks)  # o link veio do banco
+        unsafe = await self._unsafe_links(user_id, (track.uri for track in tracks))  # o link veio do banco
+        if isinstance(unsafe, Refused):  # a vez da pessoa não chegou: nenhum link foi conferido
+            raise DiscoverUnavailable
         return [track for track in tracks if track.uri not in unsafe]
 
     async def chart(self, user_id: int) -> list[Any]:

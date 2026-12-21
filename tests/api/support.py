@@ -128,7 +128,7 @@ class ApiTestCase(AsyncHTTPTestCase):
     async def cover_images(self, fmt, data):
         raise AssertionError("nenhum teste abre o processo das capas pela API")
 
-    async def guard_url(self, url):
+    async def guard_url(self, url, **_):
         """No lugar do filtro que resolve o DNS."""
 
     def get_app(self):

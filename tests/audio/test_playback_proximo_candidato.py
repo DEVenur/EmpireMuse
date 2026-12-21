@@ -211,3 +211,19 @@ async def test_each_song_comes_from_its_own_search():
     assert text.id == "scsearch:https://example.invalid/a"
     assert (again.id, linked.node.get_tracks.await_count) == (links[0].id, 2)  # o mesmo link é buscado uma vez
     assert len(shared.pool.partial_track_cache) == 5
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", [{"title": "Another"}, {"author": "Another"}])
+async def test_songs_that_differ_only_in_title_or_in_authors_do_not_share_a_search(change):
+    player = resolver(None)
+    player.node.get_tracks = AsyncMock(side_effect=lambda query, **kw: [candidate(query)])
+    player.node.partial_providers = ["scsearch:{author} {title}"]
+    player.node.only_use_native_search_providers = False
+    songs = [named("spotify"), named("spotify", **change)]
+
+    for song in songs:
+        await PlayerAutoqueueMixin.resolve_track(player, song)
+
+    assert songs[0].id == "scsearch:Artist Song"
+    assert songs[1].id == "scsearch:{author} {title}".format(**{"author": "Artist", "title": "Song", **change})

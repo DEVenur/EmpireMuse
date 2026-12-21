@@ -4,7 +4,7 @@ uma importação e a exportação inteira (PT-29, PT-31, PT-33)."""
 import asyncio
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -62,7 +62,7 @@ class PlaylistCase(ApiTestCase):
         self.checked, self.while_checking = [], None
         self.mine, self.theirs = self.new_session(), self.new_session(user_id=str(OTHER))
 
-    async def guard_url(self, url):
+    async def guard_url(self, url, **_):
         self.checked.append(url)
         if self.while_checking is not None:
             self.while_checking()
@@ -316,6 +316,14 @@ class PlaylistPlayTest(PlaylistCase):
             self.tamper(playlist, index, url=f"https://proibida.bandcamp.com/track/{index}")
         response = self.play(playlist, key="chave-todas-ruins")
         assert (response.code, error_code(response), self.queue()) == (422, "url_refused", [])
+
+    def test_a_vez_que_nao_chega_e_busy_e_nao_recusa_os_links(self):
+        playlist, turn = self.new(songs=(1,)), AsyncMock(return_value=Refused("busy", {"reason": "timeout"}))
+        with patch.object(self.ctx.player_search, "unsafe_links", turn):
+            response = self.play(playlist)
+
+        assert (response.code, error_code(response)) == (409, "busy")
+        assert (response.headers["Retry-After"], self.queue()) == ("1", ["https://example.com/antes"])
 
     @pytest.mark.regression
     def test_a_call_e_as_regras_do_pedido_vem_antes_da_conferencia_dos_links(self):
