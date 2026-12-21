@@ -88,6 +88,13 @@ class PlaylistsHandler(PlayerWriteHandler):
     def writer(self) -> Writer:
         return self.playlists.writer(self.user_id, self.session_alive)
 
+    async def run_new(self, body: Any, add: Callable[[Writer], Awaitable[Reply]]) -> None:
+        """Um pedido que cria uma playlist, sem versão que impeça a segunda: o que parou, ou falhou, depois de poder ter gravado não é feito
+        de novo pela mesma ``Idempotency-Key``."""
+        touched: list[bool] = []
+        writer = self.writer()._replace(on_write=lambda: touched.append(True))
+        await self.run_write(body, lambda: add(writer), wrote=lambda: bool(touched), refusal_undoes=False)
+
     async def ask(self, asked: Awaitable[T]) -> T:
         """O que o store respondeu, só se a sessão ainda vale."""
         try:
@@ -135,12 +142,12 @@ class PlaylistListHandler(PlaylistsHandler):
 
     async def post(self) -> None:
         body = self.json_body()
-        name, writer = parse_name(body), self.writer()
+        name = parse_name(body)
 
-        async def work() -> Reply:
+        async def add(writer: Writer) -> Reply:
             return Reply(201, self.summary(await self.ask(self.playlists.create(writer, name))))
 
-        await self.run_write(body, work)
+        await self.run_new(body, add)
 
 
 class PlaylistHandler(PlaylistsHandler):
@@ -178,12 +185,10 @@ class PlaylistCopyHandler(PlaylistsHandler):
     """``POST /playlists/{id}/copy``: outra igual, da mesma pessoa."""
 
     async def post(self, playlist_id: str) -> None:
-        writer = self.writer()
-
-        async def work() -> Reply:
+        async def add(writer: Writer) -> Reply:
             return Reply(201, self.summary(await self.ask(self.playlists.copy(writer, playlist_id))))
 
-        await self.run_write({}, work)
+        await self.run_new({}, add)
 
 
 class PlaylistImportHandler(PlaylistsHandler):
@@ -191,10 +196,10 @@ class PlaylistImportHandler(PlaylistsHandler):
 
     async def post(self) -> None:
         body = self.json_body()
-        url, writer = parse_resolve(body), self.writer()
+        url = parse_resolve(body)
         self._spend(self.ctx.limits.player_resolve, self.session.user.id)
 
-        async def work() -> Reply:
+        async def add(writer: Writer) -> Reply:
             await self.ask(self.playlists.check_room(self.user_id))
             found = await self.ctx.player_search.open_list(self.actor(), url)
             self.still_here()  # o apagamento cancela a busca: a resposta é a da sessão que acabou
@@ -211,7 +216,7 @@ class PlaylistImportHandler(PlaylistsHandler):
                 {"playlist": self.summary(new), "added": len(items), "skipped": len(found.tracks) - len(items)},
             )
 
-        await self.run_write(body, work)
+        await self.run_new(body, add)
 
 
 class PlaylistPlayHandler(PlaylistsHandler):

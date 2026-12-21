@@ -92,6 +92,7 @@ class DataHandler(ApiHandler):
         keep: Callable[[Reply], bool] = lambda reply: True,
         scope: str = "",
         wrote: Callable[[], bool] = lambda: False,
+        refusal_undoes: bool = True,
     ) -> None:
         """Executa uma escrita já autorizada. Com ``Idempotency-Key`` (e ``replayable``), a mesma chave com o mesmo pedido
         repete a resposta de sucesso; com outro pedido, ou com o original ainda em andamento, é ``409``.
@@ -100,7 +101,8 @@ class DataHandler(ApiHandler):
         ``keep`` decide, pela resposta que a escrita DE FATO deu, se ela fica guardada para repetição (a resposta sai de
         qualquer jeito); o que não fica guardado libera a chave. ``scope``: o servidor do pedido, quando ele não está no caminho.
         ``wrote``, para a escrita sem versão esperada: ela pode ter gravado? Se sim e ela foi cancelada ou falhou sem uma recusa, a chave
-        fica presa e a repetição é ``409`` com ``reason: unknown``, em vez de gravar de novo.
+        fica presa e a repetição é ``409`` com ``reason: unknown``, em vez de gravar de novo. ``refusal_undoes=False``: uma recusa depois de
+        ``wrote`` não desfaz a gravação, então também prende.
         """
         key = self._idempotency_key() if replayable else None
         # houve ``await`` desde o ``prepare``: um apagamento ou banimento pode ter derrubado a sessão
@@ -130,7 +132,7 @@ class DataHandler(ApiHandler):
             if not self.session_alive():
                 reply = None  # a sessão acabou durante a escrita: a resposta não fica guardada
         except ApiError:
-            refused = True
+            refused = refusal_undoes
             raise
         finally:
             kept = reply if reply is not None and keep(reply) else None

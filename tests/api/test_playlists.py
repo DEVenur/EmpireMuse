@@ -472,6 +472,53 @@ class PlaylistImportTest(PlaylistCase):
         assert [doc["_id"] for doc in table.find()] == [kept]
 
 
+@pytest.mark.regression
+class PlaylistRepeatedTest(PlaylistCase):
+    """Criar, copiar e importar não têm versão: a mesma chave nunca faz a segunda playlist."""
+
+    limits = Limits(9, 5)
+
+    def requests(self):
+        source = self.new("Festa", (1,))
+        return [("", {"name": "Nova"}), (f"/{source}/copy", None), ("/import", {"url": LIST})]
+
+    def stored(self):
+        return len(list(self.pool.database._connect["global"]["user_playlists"].find()))
+
+    def test_a_que_pode_ter_sido_gravada_nao_e_feita_de_novo(self):
+        save = self.pool.database.save_doc_cas
+
+        async def answer_lost(*args, **kwargs):
+            await save(*args, **kwargs)
+            raise ConnectionError("a resposta do banco se perdeu")
+
+        async def session_ended(*args, **kwargs):
+            self.store.destroy_api(self.mine)
+            return await save(*args, **kwargs)
+
+        for turn, (path, body) in enumerate(self.requests()):
+            for failure, status in ((answer_lost, 503), (session_ended, 401)):
+                before, key = self.stored(), f"chave-{turn}-{status}"
+                with patch.object(self.pool.database, "save_doc_cas", failure):
+                    first = self.ask("POST", path, body, key=key)
+                self.mine = self.new_session()
+
+                again = self.ask("POST", path, body, key=key)
+
+                assert (first.code, again.code) == (status, 409), path
+                assert body_of(again)["error"]["details"] == {"reason": "unknown"}, path
+                assert self.stored() == before + 1, path
+
+    def test_a_que_falhou_antes_de_gravar_pode_ser_repetida(self):
+        for turn, (path, body) in enumerate(self.requests()):
+            before, key = self.stored(), f"chave-livre-{turn}"
+            with patch.object(self.pool.database, "query_data", side_effect=ConnectionError("falha")):
+                first = self.ask("POST", path, body, key=key)
+
+            assert (first.code, self.ask("POST", path, body, key=key).code) == (503, 201), path
+            assert self.stored() == before + 1, path
+
+
 class PlaylistRoutesTest(PlaylistCase):
     limits = Limits(50, 5)
 

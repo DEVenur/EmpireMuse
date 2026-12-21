@@ -3120,7 +3120,7 @@ paths:
         - name: Idempotency-Key
           in: header
           required: false
-          description: Opcional; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem criar outra playlist.
+          description: 'Opcional; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem criar outra playlist. `409 conflict` com `reason: unknown` na repetição: o pedido parou depois de poder ter criado a playlist; leia a lista de novo.'
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]{8,64}$"
@@ -3151,7 +3151,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          $ref: "#/components/responses/IdempotencyConflict"
+          $ref: "#/components/responses/PlaylistRepeated"
         "415":
           $ref: "#/components/responses/UnsupportedMedia"
         "429":
@@ -3179,7 +3179,7 @@ paths:
         - name: Idempotency-Key
           in: header
           required: false
-          description: Opcional; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem criar outra playlist.
+          description: 'Opcional; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem criar outra playlist. `409 conflict` com `reason: unknown` na repetição: o pedido parou depois de poder ter criado a playlist; leia a lista de novo.'
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]{8,64}$"
@@ -3428,7 +3428,7 @@ paths:
         - name: Idempotency-Key
           in: header
           required: false
-          description: Opcional; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem criar outra playlist.
+          description: 'Opcional; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem criar outra playlist. `409 conflict` com `reason: unknown` na repetição: o pedido parou depois de poder ter criado a playlist; leia a lista de novo.'
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]{8,64}$"
@@ -3455,7 +3455,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/IdempotencyConflict"
+          $ref: "#/components/responses/PlaylistRepeated"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3582,7 +3582,7 @@ components:
       in: header
       required: false
       description: |
-        Torna a escrita repetível: a mesma chave com o mesmo pedido (usuário, servidor, rota e corpo) devolve a resposta de sucesso guardada, com `Idempotent-Replayed: true`, por 10 minutos (até 100 chaves por usuário). A mesma chave com outro pedido, ou com o original ainda em andamento, é `409 conflict`. Só sucesso é guardado: um erro libera a chave. Um `5xx` não diz se a escrita ocorreu; repita o MESMO pedido com a MESMA chave. Nas rotas do player, que não têm essa versão, um pedido que parou depois de poder ter valido prende a chave até ela vencer: a repetição é `409 conflict` com `details.reason: unknown` e nada é feito de novo. Nas rotas versionadas, preserve também `expected_version` (a versão impede gravar duas vezes). As favoritas de rádio (`POST /account/radio-favorites` e `POST`/`DELETE /guilds/{guild_id}/radio-favorites/{server|mine}`, além do `DELETE` da conta) são por chave de item e NÃO levam `expected_version`: a mesma chave de idempotência identifica a repetição do clique; um novo clique usa uma chave nova. Fora do formato é `400` com `fields: ["idempotency_key"]`.
+        Torna a escrita repetível: a mesma chave com o mesmo pedido (usuário, servidor, rota e corpo) devolve a resposta de sucesso guardada, com `Idempotent-Replayed: true`, por 10 minutos (até 100 chaves por usuário). A mesma chave com outro pedido, ou com o original ainda em andamento, é `409 conflict`. Só sucesso é guardado: um erro libera a chave. Um `5xx` não diz se a escrita ocorreu; repita o MESMO pedido com a MESMA chave. Nas rotas do player e nas que criam uma playlist, que não têm essa versão, um pedido que parou depois de poder ter valido prende a chave até ela vencer: a repetição é `409 conflict` com `details.reason: unknown` e nada é feito de novo. Nas rotas versionadas, preserve também `expected_version` (a versão impede gravar duas vezes). As favoritas de rádio (`POST /account/radio-favorites` e `POST`/`DELETE /guilds/{guild_id}/radio-favorites/{server|mine}`, além do `DELETE` da conta) são por chave de item e NÃO levam `expected_version`: a mesma chave de idempotência identifica a repetição do clique; um novo clique usa uma chave nova. Fora do formato é `400` com `fields: ["idempotency_key"]`.
       schema:
         type: string
         pattern: ^[A-Za-z0-9_-]{8,64}$
@@ -3895,6 +3895,19 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorConflict"
+    PlaylistRepeated:
+      description: "`conflict`: a `Idempotency-Key` foi usada com outro pedido, o pedido original ainda está em andamento ou, com `details.reason: unknown`, ele parou depois de poder ter criado a playlist e nada é feito de novo com esta chave."
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/CacheControl"
+        X-Content-Type-Options:
+          $ref: "#/components/headers/ContentTypeOptions"
+        X-Request-ID:
+          $ref: "#/components/headers/RequestIdOut"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PlayerError"
     PlayerRefused:
       description: "A recusa do serviço do player: `code` diz qual, `details` o motivo e o estado de agora. `409 conflict` é a `Idempotency-Key` usada com outro pedido, ainda em andamento ou, com `reason: unknown`, de um pedido que parou depois de poder ter valido. `busy` traz `Retry-After`, menos com `reason: vote_running` e `reason: replaced`, que ninguém repete sozinho."
       headers:
