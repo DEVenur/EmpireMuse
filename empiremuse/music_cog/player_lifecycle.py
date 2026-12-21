@@ -162,7 +162,7 @@ class PlayerLifecycleMixin:
                 control.preparing.mark(player, request_of(inter))
                 return player
             player = await self.build_player(inter.author, bot, guild, channel, guild_data=guild_data, node=node)
-            control.preparing.mark(player, request_of(inter))
+            control.preparing.mark(player, request_of(inter), made=True)
 
         if not player.static and player.text_channel:
             if message_inter and inter.bot != bot:

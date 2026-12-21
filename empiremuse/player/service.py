@@ -168,7 +168,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self.now = now
         self._in_flight: set[tuple[int, int]] = set()
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
-        self.preparing = Preparing(now)
+        self.preparing = Preparing(now, self.creating)
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
         self._listeners: list[Callable[[], Any]] = []

@@ -9,6 +9,8 @@ from disnake.ext import commands
 
 from empiremuse.music_cog.radio_guard import radio_mode_request
 from empiremuse.i18n import localized
+from empiremuse.music_cog.player_control import control_of
+from empiremuse.player.preparing import request_of
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -180,17 +182,14 @@ class PlayCommandMixin(PlayMenusMixin, PlayResolveMixin, PlayEnqueueMixin):
 
         await self._play_search_tracks(req)
 
-        if isinstance(req.tracks, list):
-            if await self._play_select_tracks(req):
-                return
-
-            if await self._play_ensure_player(req):
-                return
-
-        elif await self._play_ensure_player(req):
+        if isinstance(req.tracks, list) and await self._play_select_tracks(req):
             return
 
-        await self._play_enqueue(req)
+        try:
+            if not await self._play_ensure_player(req):
+                await self._play_enqueue(req)
+        finally:  # sem efeito se o ``enqueue`` já encerrou o pedido
+            await control_of(self).preparing.finish(request_of(req.inter), refused=True)
 
     @play.autocomplete("query")
     async def fav_add_autocomplete(self, inter: disnake.Interaction, query: str):

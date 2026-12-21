@@ -8,6 +8,8 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.logs.webhook import minimal_embed, minimal_report_text
+from empiremuse.music_cog.player_control import control_of
+from empiremuse.player.preparing import request_of
 from empiremuse.rules.jukebox_panel import (
     AUTO_DELETE_DELAY_SECONDS,
     PENDING_COMMAND_CAP_SECONDS,
@@ -453,11 +455,14 @@ class JukeboxMessagesMixin:
             source=source,
         )
         req.reader = reader
-        await _pr_checks(self, req)
-        if req.stopped:
-            return
+        try:
+            await _pr_checks(self, req)
+            if req.stopped:
+                return
 
-        await _pr_enqueue(self, req)
+            await _pr_enqueue(self, req)
+        finally:  # sem efeito se o ``enqueue`` já encerrou o pedido
+            await control_of(self).preparing.finish(request_of(message), refused=True)
 
         await asyncio.sleep(1)
 

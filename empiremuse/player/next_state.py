@@ -20,7 +20,7 @@ def _loading(player: Any) -> bool:
 def state_after(ctx: Ctx) -> dict[str, Any]:
     """O estado do player para o resultado: a música e a fila de agora ou, enquanto a próxima carrega, só ``pending``."""
     player = ctx.player
-    if player.is_closing:
+    if player.is_closing or getattr(player, "closing", None) is not None:  # o ``destroy`` só agenda o fechamento
         return {"track_id": None, "queue_version": None, "pending": False}
     if _loading(player):
         return {"track_id": None, "queue_version": None, "pending": True}

@@ -57,12 +57,12 @@ async def bring_player(
     *,
     checked: bool,
     now: float,
-    mark: Callable[[Any], None],
+    mark: Callable[..., None],
     ready: Optional[Callable[[Any, Any], Awaitable[Any]]] = None,
 ) -> Union[Call, Refused]:
     """O player que vai entrar na call de ``actor``: o do bot que ele já escolheu ou o do primeiro livre, criado aqui se não existe.
     Chamado com a vaga de criação do servidor. ``checked``: quem chama confere sozinho se o bot pode entrar.
-    ``mark(player)``: este pedido conta com o player, dito antes de qualquer espera. ``ready(bot, call)``: o que falta conferir antes de criar o player; devolve o nó dele (sem isso, o melhor nó).
+    ``mark(player)``: este pedido conta com o player, dito antes de qualquer espera; ``made``: criado por ele. ``ready(bot, call)``: o que falta conferir antes de criar o player; devolve o nó dele (sem isso, o melhor nó).
     Um player que perdeu a call não recebe pedido (núcleo 2): só conta como entrando o que acabou de conectar na mesma call."""
     from empiremuse.utils.music.checks import is_radio_only, pick_request_bot
 
@@ -110,7 +110,7 @@ async def bring_player(
             if (member := guild.get_member(actor.user_id)) is None or member.voice is None:
                 return Refused("not_in_voice")  # saiu durante as leituras
             player = await cog.build_player(member, bot, guild, text, guild_data=guild_data, node=node)
-            mark(player)
+            mark(player, made=True)
     if player is None:
         return Refused("no_player")
     return Call(bot, guild_id, player, voice.id, joining=True)

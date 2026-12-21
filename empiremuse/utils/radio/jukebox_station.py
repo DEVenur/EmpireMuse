@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
+from empiremuse.player.preparing import request_of
 from empiremuse.rules.radio_mode import Decision, PlayerState, Target, gate, switch_wait
 from empiremuse.rules.radio_shuffle import Track, track_key
 from empiremuse.rules.radio_station import is_genre, valid_station_id
@@ -193,6 +194,9 @@ class JukeboxStationMixin:
 
         A porta vem ANTES do pool: um pedido recusado, ou que só abre votação, não gasta Last.fm nem carga de playlist (a lição S2 da J2a). O pool é
         carregado fora do lock e, de volta a ele, tudo é refeito: a estação relida, a porta e as pré-condições."""
+        return await self._as_request(inter, self._request_station(inter, ref))
+
+    async def _request_station(self: JukeboxRadio, inter: Any, ref: object) -> Reply:
         from empiremuse.utils.music.checks import has_radio_player, is_radio_only, pick_request_bot
 
         if not valid_station_id(ref):
@@ -207,8 +211,10 @@ class JukeboxStationMixin:
         await self._station_checks(guild_id, voice.id)
         station = await self._station_of(guild_id, ref)
         player = bot.music.players.get(guild_id)
-        if player is None:
+        if player is None or player.is_closing:  # o que está saindo libera a vaga de criação quando acaba
             player = await self._create_player(inter, bot, voice, local=False)
+        else:
+            self.pool.player_control.preparing.mark(player, request_of(inter))
         guild = bot.get_guild(guild_id)
         member = (guild.get_member(member.id) if guild is not None else None) or member
         async with player.radio_lock:
