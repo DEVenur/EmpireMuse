@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """A próxima música do autoplay: pelo gosto da call (``rules/group_taste``), e pela reserva quando o Last.fm não ajuda.
 
-O autoplay nunca para por causa do Last.fm ou do Deezer: qualquer falha daqui vai ao log só pelo tipo (o endereço leva a chave, e os nomes dizem o
+O autoplay não para enquanto há o que escolher. Uma música recusada nunca volta; o artista dela volta só como último recurso, quando não sobra mais
+nada. ``_starts`` é o único lugar que decide de onde a busca parte, para o gosto e para a reserva. Do Last.fm e do Deezer, qualquer falha daqui vai ao log só pelo tipo (o endereço leva a chave, e os nomes dizem o
 que a call ouve) e a escolha segue para a reserva, que são os caminhos de antes a partir da música de agora.
 """
 
@@ -13,7 +14,18 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import empiremuse.wavelink as wavelink
-from empiremuse.rules.group_taste import Seed, Similar, Taste, disliked, open_songs, pick, ranked, seeds
+from empiremuse.rules.group_taste import (
+    NOW_CHOSEN_WEIGHT,
+    Seed,
+    Similar,
+    Taste,
+    disliked,
+    forgive_artists,
+    open_songs,
+    pick,
+    ranked,
+    seeds,
+)
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import SongKey, read_names, recording_marks, song_key
 from empiremuse.rules.track_counts import public_link
@@ -30,6 +42,7 @@ TRIES = 3  # nomes que o Deezer pode não ter antes da reserva
 BY_NAME = "last.fm"  # a fonte de uma faixa que só tem nome: o nó procura o áudio
 SOURCE_S = 15  # uma fonte da reserva que não responde não prende o player
 SPOTIFY_RESULTS = 10
+STARTS = 3  # músicas, cada uma de um artista, de que a reserva parte antes do último recurso
 
 
 class Choice(NamedTuple):
@@ -51,7 +64,8 @@ def song_of(track: Any) -> Track | None:
     return names if names is not None and public_link(track.info.get("uri")) else None
 
 
-def _title_only(track: Any) -> Track:
+def title_of(track: Any) -> Track:
+    """O artista e o título ou, sem artista, só o título do que não tem artista (as recomendações do SoundCloud): serve para não repetir uma música."""
     return names_of(track) or Track("", str(track.info.get("title") or ""))
 
 
@@ -73,26 +87,34 @@ async def _similar(player: Any, sources: Iterable[Seed]) -> dict[SongKey, list[S
     return {song_key(song): rows for song, rows in zip(asked, found, strict=True)}
 
 
-async def _by_taste(player: Any, now: Track | None, out: set[SongKey], rng: random.Random) -> Any | None:
+async def _by_taste(
+    player: Any, now: Track | None, starts: list[Any], out: set[SongKey], rng: random.Random
+) -> tuple[Any | None, list[Any]]:
+    """A escolhida ou, sem ela, tudo o que o Last.fm trouxe (também o que as recusas puxam para baixo), só pelo nome, para o último recurso."""
     songs, taste = player.bot.pool.similar_songs, player.taste
     if not songs.configured:
-        return None
+        return None, []
     sources = seeds(now, taste, player.people_here())
+    if not sources:  # tudo o que tocou foi recusado, ou não era de ninguém da call
+        sources = [Seed(song, NOW_CHOSEN_WEIGHT) for song in map(song_of, starts) if song is not None][:1]
     lists = await _similar(player, sources)
-    found = ranked(sources, lists, [songs.known(song) for song in disliked(taste)])
-    skipped = set(out)
+    used = {
+        song_key(seed.song) for seed in sources
+    }  # a lista de um ponto de partida recusado não pesa contra ela mesma
+    against = [songs.known(song) for song in disliked(taste) if song_key(song) not in used]
+    found, skipped = ranked(sources, lists, against), set(out)
     for _ in range(TRIES):
         song = pick(found, player.taste, skipped, rng)
         if song is None:
-            return None
+            break
         try:
             match = await player.bot.pool.deezer_songs.find(song, Turn.AUTOPLAY, TURN_WAIT_S)
         except DeezerDown:
-            return _partial(player, title=song.title, author=song.artist, source_name=BY_NAME)
+            return _by_name(player, song), []
         if match is not None:
-            return deezer_track(player, match)
+            return deezer_track(player, match), []
         skipped.add(song_key(song))
-    return None
+    return None, [_by_name(player, scored.song) for scored in ranked(sources, lists)]
 
 
 # ---------------------------------------------------------------------- faixas
@@ -100,6 +122,10 @@ async def _by_taste(player: Any, now: Track | None, out: set[SongKey], rng: rand
 
 def _partial(player: Any, **fields: Any) -> PartialTrack:
     return PartialTrack(requester=player.bot.user.id, autoplay=True, **fields)
+
+
+def _by_name(player: Any, song: Track) -> PartialTrack:
+    return _partial(player, title=song.title, author=song.artist, source_name=BY_NAME)
 
 
 def deezer_track(player: Any, song: DeezerSong) -> PartialTrack:
@@ -223,31 +249,42 @@ def _reserve_steps(player: Any, start: Any) -> Iterable[Any]:
             yield _node_tracks(player, f"{provider}:{artist}")
 
 
-def _first_open(start: Any, found: Iterable[Any], taste: Taste, out: set[SongKey]) -> Any | None:
-    """A primeira da lista que passa pelas janelas, pelas recusas e que não é outra gravação (a não ser que a de agora também seja)."""
-    allowed = recording_marks(_title_only(start))
+def _first_open(starts: Iterable[Any], found: Iterable[Any], taste: Taste, out: set[SongKey]) -> Any | None:
+    """A primeira da lista que passa pelas janelas, pelas recusas e que não é outra gravação (a não ser que a de partida também seja)."""
+    allowed = {mark for start in starts for mark in recording_marks(title_of(start))}
     tracks: dict[SongKey, tuple[Track, Any]] = {}
     for track in found:
-        song = _title_only(track)
+        song = title_of(track)
         if not track.is_stream and song.title and not recording_marks(song) - allowed:
             tracks.setdefault(song_key(song), (song, track))
     left = open_songs([song for song, _ in tracks.values()], taste, out)
     return tracks[song_key(left[0])][1] if left else None
 
 
-async def _reserve(player: Any, start: Any, out: set[SongKey]) -> Choice:
+async def _reserve(player: Any, starts: list[Any], heard: list[Any], out: set[SongKey]) -> Choice:
+    """A primeira que serve nas buscas a partir de cada música de ``starts``. Se nenhuma serve, o último recurso: ``heard`` (o que o Last.fm trouxe) e
+    tudo o que as buscas trouxeram, primeiro com os artistas recusados ainda fora e depois com eles."""
     error: Exception | None = None
-    for step in _reserve_steps(player, start):
-        try:
-            async with asyncio.timeout(SOURCE_S):
-                found = await step
-        except wavelink.TrackNotFound:
-            continue
-        except Exception as problem:  # noqa: BLE001 - uma fonte fora não impede a próxima; só o tipo vai ao log
-            logger.warning("Autoplay: uma busca da reserva falhou (%s)", type(problem).__name__)
-            error = problem
-            continue
-        if (track := _first_open(start, found, player.taste, out)) is not None:
+    heard = list(heard)
+    for start in starts:
+        hung = False
+        for step in _reserve_steps(player, start):
+            try:
+                async with asyncio.timeout(SOURCE_S):
+                    found = await step
+            except wavelink.TrackNotFound:
+                continue
+            except Exception as problem:  # noqa: BLE001 - uma fonte fora não impede a próxima; só o tipo vai ao log
+                logger.warning("Autoplay: uma busca da reserva falhou (%s)", type(problem).__name__)
+                error, hung = problem, hung or isinstance(problem, TimeoutError)
+                continue
+            if (track := _first_open([start], found, player.taste, out)) is not None:
+                return Choice(track)
+            heard.extend(found)
+        if hung:
+            break  # repetir a espera com outra música só aumentaria o silêncio
+    for taste in (player.taste, forgive_artists(player.taste)):
+        if (track := _first_open(starts, heard, taste, out)) is not None:
             return Choice(track)
     return Choice(None, error)
 
@@ -255,26 +292,27 @@ async def _reserve(player: Any, start: Any, out: set[SongKey]) -> Choice:
 # ---------------------------------------------------------------------- escolha
 
 
-def _starts(player: Any, now: Any) -> Any | None:
-    """De onde a reserva parte: a música de agora ou, se ela foi recusada (ou não há), a última que tocou. Se todas foram recusadas, a mais nova
-    delas: a própria e o artista seguem fora (``open_songs``), e o autoplay não para."""
+def _starts(player: Any, now: Any) -> list[Any]:
+    """De onde a busca parte: a música de agora e as que já tocaram, da mais nova para a mais velha, uma por artista. As recusadas ficam por último:
+    só contam quando não há outra, e seguem sem poder tocar (``open_songs``)."""
     songs = [track for track in (now, *reversed(player.played)) if track is not None and not is_live(track)]
-    liked = (track for track in songs if song_key(_title_only(track)) not in player.taste.gone)
-    return next(liked, songs[0] if songs else None)
+    keys = [song_key(title_of(track)) for track in songs]
+    found: dict[object, Any] = {}
+    for key, track in sorted(zip(keys, songs, strict=True), key=lambda pair: pair[0] in player.taste.gone):
+        found.setdefault(key[0] or key, track)
+    return list(found.values())[:STARTS]
 
 
 async def choose_song(player: Any, now: Any, rng: random.Random) -> Choice:
     """A próxima música da call a partir de ``now`` (a que toca, ou a que acabou)."""
-    out = {song_key(_title_only(track)) for track in (now, *player.queue) if track is not None}
+    out = {song_key(title_of(track)) for track in (now, *player.queue) if track is not None}
+    starts, heard = _starts(player, now), []
     try:
-        track = await _by_taste(player, song_of(now), out, rng)
+        track, heard = await _by_taste(player, song_of(now), starts, out, rng)
     except Exception as error:  # noqa: BLE001 - o autoplay segue pela reserva; só o tipo vai ao log
         logger.warning("Autoplay: a escolha pelo gosto da call falhou (%s)", type(error).__name__)
         track = None
-    choice = Choice(track)
-    if track is None:
-        start = _starts(player, now)
-        choice = await _reserve(player, start, out) if start is not None else Choice(None)
+    choice = Choice(track) if track is not None else await _reserve(player, starts, heard, out)
     return choice if choice.track is None else Choice(_from_autoplay(player, choice.track, now))
 
 

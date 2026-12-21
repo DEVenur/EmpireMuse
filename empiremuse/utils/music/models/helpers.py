@@ -45,9 +45,10 @@ def lavalink_text(message) -> str:
 
 def log_autoplay_failure(error: BaseException, *, node: str, severity: str | None = None) -> str:
     """Registra por que o autoplay não achou música e devolve o código da falha. Só o tipo: a mensagem do erro traz o endereço da busca, com o que
-    a call ouve."""
+    a call ouve. O nó que não carregou uma busca é WARNING; qualquer outra falha é ERROR."""
     code = safe_error_code()
-    logger.error(
+    logger.log(
+        logging.WARNING if isinstance(error, wavelink.TrackLoadError) else logging.ERROR,
         "Falha ao obter dados do autoplay%s: %s, servidor=%s, severidade=%s",
         f" [{code}]" if code else "",
         type(error).__name__,

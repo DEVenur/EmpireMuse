@@ -17,7 +17,6 @@ from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.music.models.next_song import deezer_track
 from empiremuse.utils.music.models.player_autoqueue import PlayerAutoqueueMixin
 from empiremuse.utils.music.models.player_state import PlayerStateMixin
-from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
 from tests.support.formato_sessao import gravar, jogador_completo
 from tests.support.player_world import BOT_ID, Player
 from tests.support.taste_world import TasteWorld, artist_of, deezer_song, track
@@ -278,16 +277,15 @@ async def test_what_the_call_did_not_want_is_refused(requester, dj, position, le
 
 
 @pytest.mark.regression
-@pytest.mark.parametrize("lastfm", [None, LastFmUnavailable()], ids=["up", "down"])
 @pytest.mark.parametrize("leave", [skip_by_dj, skip_by_vote])
-async def test_the_only_song_so_far_was_refused_and_the_autoplay_goes_on(leave, lastfm):
+async def test_the_only_song_so_far_was_refused_and_the_autoplay_goes_on(leave):
+    """As fontes e o Last.fm fora: ``tests/audio/test_autoplay_never_stops.py``."""
     world = await playing(2 if leave is skip_by_dj else 3, dj_role={1} if leave is skip_by_dj else ())
-    world.lastfm, world.node = lastfm, ["Agora", "Outra"]
     world.player.played.append(world.player.current)  # o fim da música, que o player do teste não faz
     await leave(world)
 
     assert refused(world) == ["Agora"]
-    assert (await world.player.next_suggestion()).track.title == "Outra"
+    assert (await world.player.next_suggestion()).track.info["title"] in SIMILAR["Agora"]
 
 
 async def test_a_suggestion_taken_out_gives_way_to_another_and_does_not_return():

@@ -172,10 +172,10 @@ class TestRefusals:
 
     def test_the_memory_keeps_only_the_refusals_that_still_weigh(self):
         taste = Taste()
-        for n in range(40):
+        for n in range(60):
             taste = song_played(refuse(taste, song(str(n))), song(f"depois {n}"), n)
 
-        assert (len(taste.refused), len(taste.asked), len(taste.recent)) == (9, 30, 40)
+        assert (len(taste.refused), len(taste.asked), len(taste.recent)) == (9, 30, 50)
         assert open_songs([song("0")], taste) == []  # a recusada, nunca
 
     def test_a_suggestion_taken_out_does_not_return_but_says_nothing_of_the_artist(self):

@@ -106,6 +106,11 @@ def forget_person(taste: Taste, user_id: int) -> Taste:
     return replace(taste, asked=tuple(entry for entry in taste.asked if entry.user_id != user_id))
 
 
+def forgive_artists(taste: Taste) -> Taste:
+    """O último recurso do autoplay: os artistas recusados voltam a valer. As músicas recusadas (``gone``), não."""
+    return replace(taste, refused=(), refusals={})
+
+
 def disliked(taste: Taste) -> list[Track]:
     """As recusas que ainda puxam para baixo o que é parecido com elas."""
     return [entry.song for entry in taste.refused[-REFUSED_LAST:]]
@@ -193,14 +198,13 @@ def ranked(
 
 def open_songs(songs: Iterable[Track], taste: Taste, out: Collection[SongKey] = ()) -> list[Track]:
     """As que podem tocar agora, na mesma ordem. Fora das recusas e de ``out`` (a de agora, a fila), que nunca abrem, valem as janelas das rádios:
-    nenhuma das últimas 50 músicas nem dos últimos 4 artistas, e as janelas caem pela metade enquanto não sobra nenhuma."""
+    nenhuma das últimas 50 músicas nem dos últimos 4 artistas, e as janelas caem pela metade enquanto não sobra nenhuma. Uma candidata sem artista
+    (as recomendações do SoundCloud) é comparada só pelo título."""
+    closed = {*taste.gone, *out}
+    closed |= {("", title) for _, title in closed}
     barred = {artist_key(entry.song.artist) for entry in taste.refused}
     barred |= {artist for artist, times in taste.refusals.items() if times >= ARTIST_OUT_AT}
-    left = [
-        song
-        for song in songs
-        if (key := song_key(song)) not in taste.gone and key not in out and (not key[0] or key[0] not in barred)
-    ]
+    left = [song for song in songs if (key := song_key(song)) not in closed and (not key[0] or key[0] not in barred)]
     tracks, artists = TRACK_WINDOW, ARTIST_WINDOW
     while left:
         played = {song_key(song) for song in taste.recent[-tracks:]} if tracks else set()
