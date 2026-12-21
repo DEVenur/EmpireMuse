@@ -23,7 +23,7 @@ class FavoritesHandler(PlaylistHandler):
         changed = await self.ask(self.playlists.star(writer, item, asked.on))
         playlist = changed.playlist
         link = song_link(item)
-        starred = holding(playlist, link) if asked.on and link is not None else None
+        starred = holding(playlist, link) if link is not None else None  # sem a estrela, nenhuma tem o link
         answer = {
             "on": asked.on,
             "id": playlist.id,
