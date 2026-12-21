@@ -37,10 +37,8 @@ RESOLVE_WAIT_S = 15.0  # uma playlist grande demora mais que uma busca
 REQUEST_MAX_S = 30.0  # o nó não sabe que ninguém espera mais: o pedido segura a vaga até terminar, no máximo isto
 SEARCHES, SEARCHES_PER_CALL = 4, 2
 RESULTS_PER_ENGINE = 10
-LINK_CHECKS, LINKS_WAIT_S = (
-    2,
-    8.0,
-)  # a conferência dos links que vêm do banco: sites por vez no bot inteiro e o prazo de cada pedido
+# a conferência dos links que vêm do banco: sites por vez no bot inteiro e o prazo de cada pedido
+LINK_CHECKS, LINKS_WAIT_S = 2, 8.0
 
 OK, FAILED, TIMEOUT = "ok", "failed", "timeout"
 
