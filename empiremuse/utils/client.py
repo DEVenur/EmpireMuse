@@ -239,6 +239,7 @@ class BotPool:
     update_watch_task: Optional[asyncio.Task] = None
     usage: Optional[UsageRecorder] = None
     track_counts: Optional[TrackCounts] = None
+    discover: Any = None  # as listas de descobrir da API, quando ela abre com ``PLAYER_DISCOVER``
     guild_bans: Optional[GuildBans] = None
     user_bans: Optional[UserBans] = None
     servers: Optional[ServerStore] = None

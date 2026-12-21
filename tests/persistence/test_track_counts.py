@@ -9,99 +9,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from empiremuse import wavelink
-from empiremuse.cogs.track_counts import TrackCountsCog
 from empiremuse.i18n import get_i18n
-from empiremuse.utils.db import LocalDatabase
 from empiremuse.utils.hardreset import hard_reset
-from empiremuse.utils.music.models import event_steps
 from empiremuse.utils.track_counts import CountsUnavailable, Hidden, TrackCounts, hidden_target
-from tests.support.live_world import LiveWorld, join_pools, tune
+from tests.support.counts_stage import DAY, NOON, URL, stages, video
+from tests.support.live_world import tune
 
 pytestmark = [pytest.mark.critical, pytest.mark.asyncio]
-
-NOON = datetime(2026, 12, 21, 12, tzinfo=UTC).timestamp()
-DAY = 86_400.0
-URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-
-
-def video(n):
-    return f"https://www.youtube.com/watch?v=video{n:06d}"
-
-
-class Stage:
-    """``servers`` servidores, cada um com o bot dele numa call pública, e um contador só."""
-
-    def __init__(self, folder, servers=1, enabled=True):
-        self.now, self.wall = 0.0, NOON
-        self.worlds = [LiveWorld(guild_id=n) for n in range(1, servers + 1)]
-        self.pool = join_pools(*self.worlds)
-        self.pool.database = self.pool.local_database = LocalDatabase(str(folder))
-        self.counts = self.pool.track_counts = TrackCounts(
-            self.pool, enabled=enabled, clock=lambda: self.now, wall_clock=lambda: self.wall
-        )
-        self.pool.servers = NS(main_bot=lambda: self.worlds[0].bot, forget_all=lambda: None)
-        for world in self.worlds:
-            world.guild.default_role = NS(id=world.gid)
-            world.channel.guild, world.channel.overwrites = world.guild, {}
-            world.player.node = NS(identifier="n")
-            world.bot.shard_count = 1
-            self.private(world, False)
-        self.cog = TrackCountsCog(self.worlds[0].bot)
-
-    @staticmethod
-    def private(world, private):
-        world.channel.permissions_for = lambda who: NS(view_channel=not private, connect=True)
-
-    async def event(self, world, kind, **data):
-        await event_steps._he_dispatch(world.player, kind({"player": world.player, "node": NS(identifier="n"), **data}))
-
-    async def play(self, world=None, *, seconds=200, middle=None, **song):
-        """Uma música inteira, do início ao fim; ``middle`` acontece na metade."""
-        world = world or self.worlds[0]
-        world.player.current = tune("m", **{"url": URL, "requester": 1, **song})
-        await self.event(world, wavelink.TrackStart, track=world.player.current)
-        self.now += seconds / 2
-        if middle is not None:
-            await middle(world)
-        self.now += seconds / 2
-        await self.event(world, wavelink.TrackEnd, track=world.player.current, reason="FINISHED")
-        await self.saved()
-
-    async def saved(self):
-        while self.counts._tasks:
-            await asyncio.wait(set(self.counts._tasks))
-
-    def docs(self):
-        return list(self.pool.database._connect["global"]["track_counts"].find())
-
-    def total(self):
-        return sum(doc["n"] for doc in self.docs())
-
-    def fill(self, *counts):
-        """Músicas já contadas hoje, direto no banco."""
-        table = self.pool.database._connect["global"]["track_counts"]
-        for n, count in enumerate(counts):
-            song = hidden_target(video(n))
-            doc = {"day": "2026-12-21", "source": "youtube", "title": f"Música {n}", "author": "A", "url": song.url}
-            table.insert_one({"_id": f"2026-12-21:{song.key}", **doc, "n": count})
 
 
 @pytest.fixture
 def stage(tmp_path, monkeypatch):
-    for name in ("_he_track_start", "_he_track_end"):
-        monkeypatch.setattr(event_steps, name, AsyncMock())
-    monkeypatch.setattr(event_steps, "_he_log_track_event", lambda *args: None)
-    made = []
-
-    def build(**options):
-        made.append(Stage(tmp_path / f"db{len(made)}", **options))
-        return made[-1]
-
-    yield build
-    for each in made:
-        if each.counts._midnight is not None:
-            each.counts._midnight.cancel()
+    yield from stages(tmp_path, monkeypatch)
 
 
 async def test_a_song_asked_in_a_public_call_counts_with_only_the_song_and_the_day(stage):
@@ -145,8 +64,39 @@ async def guild_unavailable(stage, world):
     world.guild.unavailable = True
 
 
-@pytest.mark.parametrize("change", [turns_private_at_the_end, bot_out_of_the_call, shard_down, guild_unavailable])
-async def test_private_or_unknown_at_the_start_or_at_the_end_does_not_count(stage, change):
+async def everyone_left(stage, world):
+    for uid in (1, 2, 3):
+        world.leave(uid)
+    world.join(77).bot = True
+
+
+async def everyone_deafened(stage, world):
+    for uid in (1, 2, 3):
+        world.join(uid, deaf=True)
+
+
+async def node_out(stage, world):
+    world.player.node.is_available = False
+
+
+async def saving_resources(stage, world):
+    world.player.auto_pause = True
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        turns_private_at_the_end,
+        bot_out_of_the_call,
+        shard_down,
+        guild_unavailable,
+        everyone_left,
+        everyone_deafened,
+        node_out,
+        saving_resources,
+    ],
+)
+async def test_private_unheard_or_unknown_at_the_start_or_at_the_end_does_not_count(stage, change):
     at_the_end, at_the_start = stage(), stage()
     await at_the_end.play(middle=lambda world: change(at_the_end, world))
     await change(at_the_start, at_the_start.worlds[0])
@@ -158,29 +108,51 @@ async def test_private_or_unknown_at_the_start_or_at_the_end_does_not_count(stag
 async def closed_and_opened(stage, world):
     """Os dois eventos chegam juntos: quando o primeiro é visto, a call já voltou a ser pública."""
     before = NS(id=world.channel.id, overwrites={"everyone": "fechada"})
-    await stage.cog.call_permissions_changed(before, world.channel)
+    await stage.fire("on_guild_channel_update", before, world.channel)
 
 
 async def everyone_lost_the_view(stage, world):
     before, after = (NS(permissions=p, guild=world.guild, is_default=lambda: True) for p in (0, 1))
-    await stage.cog.everyone_changed(before, after)
+    await stage.fire("on_guild_role_update", before, after)
 
 
 async def moved_and_back(stage, world):
     member = NS(id=world.bot.user.id, guild=world.guild)
-    await stage.cog.changed_call(member, NS(channel=NS(id=9)), NS(channel=world.channel))
+    await stage.fire("on_voice_state_update", member, NS(channel=NS(id=9)), NS(channel=world.channel))
 
 
 async def shard_dropped(stage, world):
-    await stage.cog.shard_lost(0)
+    await stage.fire("on_shard_disconnect", 0)
+
+
+async def nobody_heard_for_a_moment(stage, world):
+    for change in (everyone_left, everyone_deafened):
+        await change(stage, world)
+        await stage.fire("on_voice_state_update", NS(id=1, guild=world.guild), NS(channel=world.channel), NS())
+        for uid in (1, 2, 3):
+            world.join(uid)
+
+
+async def node_dropped(stage, world):
+    """O fim da faixa não chega: o nó volta e a faixa recomeça de onde parou."""
+    await stage.fire("on_wavelink_node_connection_closed", world.player.node)
 
 
 async def guild_dropped(stage, world):
-    await stage.cog.guild_lost(world.guild)
+    await stage.fire("on_guild_unavailable", world.guild)
 
 
 @pytest.mark.parametrize(
-    "change", [closed_and_opened, everyone_lost_the_view, moved_and_back, shard_dropped, guild_dropped]
+    "change",
+    [
+        closed_and_opened,
+        everyone_lost_the_view,
+        moved_and_back,
+        shard_dropped,
+        guild_dropped,
+        nobody_heard_for_a_moment,
+        node_dropped,
+    ],
 )
 async def test_a_change_in_the_middle_does_not_count_even_if_the_call_is_public_again(stage, change):
     world = stage()
@@ -190,19 +162,27 @@ async def test_a_change_in_the_middle_does_not_count_even_if_the_call_is_public_
 
 
 async def renamed(stage, world):
-    await stage.cog.call_permissions_changed(NS(id=world.channel.id, overwrites={}), world.channel)
+    await stage.fire("on_guild_channel_update", NS(id=world.channel.id, overwrites={}), world.channel)
 
 
 async def other_channel(stage, world):
     after = NS(id=999, guild=world.guild, overwrites={})
-    await stage.cog.call_permissions_changed(NS(id=999, overwrites={"everyone": 1}), after)
+    await stage.fire("on_guild_channel_update", NS(id=999, overwrites={"everyone": 1}), after)
 
 
 async def someone_joined(stage, world):
-    await stage.cog.changed_call(NS(id=1, guild=world.guild), NS(channel=None), NS(channel=world.channel))
+    await stage.fire("on_voice_state_update", world.join(4), NS(channel=None), NS(channel=world.channel))
 
 
-@pytest.mark.parametrize("change", [renamed, other_channel, someone_joined])
+async def two_of_three_stopped_listening(stage, world):
+    world.leave(1)
+    await stage.fire("on_voice_state_update", NS(id=1, guild=world.guild), NS(channel=world.channel), NS(channel=None))
+    await stage.fire(
+        "on_voice_state_update", world.join(2, deaf=True), NS(channel=world.channel), world.people[2].voice
+    )
+
+
+@pytest.mark.parametrize("change", [renamed, other_channel, someone_joined, two_of_three_stopped_listening])
 async def test_what_does_not_change_the_call_still_counts(stage, change):
     world = stage()
     await world.play(middle=lambda server: change(world, server))
@@ -224,7 +204,7 @@ async def test_what_does_not_change_the_call_still_counts(stage, change):
 )
 async def test_autoplay_live_direct_and_secret_songs_do_not_count(stage, song):
     world = stage()
-    await world.play(**song)
+    await world.play(seconds=300, **song)
 
     assert world.docs() == []
 
@@ -270,11 +250,96 @@ async def test_one_server_adds_one_per_song_and_day_and_the_set_goes_at_midnight
 
 async def test_after_35_days_the_document_is_gone(stage):
     world = stage()
-    world.fill(20)
+    world.fill(20, day="2026-12-21")
     for days, left in ((34, 1), (35, 0)):
         world.wall = NOON + days * DAY
         await world.counts._prune(datetime.fromtimestamp(world.wall, UTC).date().isoformat())
         assert len(world.docs()) == left
+
+
+async def test_the_sum_of_the_days_leaves_out_the_first_ones_and_today(stage):
+    world = stage()
+    for day, n in (("06", 99), ("07", 7), ("13", 8), ("14", 99)):
+        world.fill(n, day=f"2023-11-{day}")
+    world.fill(0, 14, day="2023-11-08")
+    window = {"first": "2023-11-07", "before": "2023-11-14", "at_least": 15}
+    key = hidden_target(video(0)).key
+
+    summed = await world.pool.database.sum_days(**window, db_name="track_counts", collection="global")
+    assert summed == [{"_id": key, "n": 15, "newest": f"2023-11-13:{key}"}]
+
+
+async def test_the_list_changes_once_a_day_and_the_plays_of_today_wait_for_tomorrow(stage):
+    world = stage()
+    world.fill(*[15] * 10, 14)
+    before = await world.counts.top()
+    world.fill(*[40] * 11, day="2026-12-21")
+    world.fill(*[40] * 11, day="2026-12-13")  # fora da janela
+    restarted = TrackCounts(world.pool, enabled=True, wall_clock=lambda: world.wall)
+
+    assert len(before) == 10
+    assert await world.counts.top() == await restarted.top() == before
+    world.wall += DAY
+    assert len(await world.counts.top()) == 11
+
+
+async def test_the_order_is_read_once_a_day_and_a_failed_read_is_not_kept(stage, monkeypatch):
+    world = stage()
+    world.fill(*[15] * 10)
+    reads, read = [], world.pool.database.sum_days
+
+    async def seen(**kwargs):
+        reads.append(kwargs)
+        if len(reads) == 1:
+            raise OSError
+        return await read(**kwargs)
+
+    monkeypatch.setattr(world.pool.database, "sum_days", seen)
+    with pytest.raises(CountsUnavailable):
+        await world.counts.top()
+    for _ in range(3):
+        assert len(await world.counts.top()) == 10
+    assert len(reads) == 2
+
+
+async def test_a_hardreset_during_the_read_leaves_nothing_of_the_old_list(stage, monkeypatch):
+    world = stage()
+    world.fill(*[15] * 10)
+    read = world.pool.database.sum_days
+
+    async def wiped_meanwhile(**kwargs):
+        rows = await read(**kwargs)
+        monkeypatch.undo()
+        world.counts.forget_all()
+        return rows
+
+    monkeypatch.setattr(world.pool.database, "sum_days", wiped_meanwhile)
+    assert await world.counts.top() == ()
+    world.pool.database._connect["global"].drop_collection("track_counts")
+    assert await world.counts.top() == ()
+
+
+async def test_a_hardreset_while_the_indexes_are_created_makes_them_again(stage, monkeypatch):
+    world = stage()
+    created = AsyncMock(side_effect=lambda *args, **kwargs: created.await_count == 1 and world.counts.forget_all())
+    monkeypatch.setattr(world.pool.database, "ensure_index", created)
+    for n in range(3):
+        await world.play(url=video(n))
+
+    assert created.await_count == 2
+
+
+async def test_the_indexes_are_created_again_after_a_hardreset(stage, monkeypatch):
+    world = stage()
+    created = AsyncMock()
+    monkeypatch.setattr(world.pool.database, "ensure_index", created)
+    monkeypatch.setattr(world.pool.database, "ensure_ttl_index", created)
+    for _ in range(2):
+        await world.play()
+        await world.play(url=video(1))
+        assert created.await_count == 2
+        created.reset_mock()
+        world.counts.forget_all()
 
 
 async def test_a_hidden_song_leaves_at_once_and_stays_out_after_a_restart_and_a_hardreset(stage, tmp_path, monkeypatch):

@@ -1,8 +1,8 @@
 """As listas de descobrir (contrato do player, I8): as mais tocadas no bot, a parada do Deezer e "para você", do Last.fm da pessoa.
 
 Cada linha leva um ``ref`` de quem pediu, como a da busca: serve para a capa, para tocar e para guardar. O número de vezes nunca sai. "Para
-você" lê só o vínculo que a pessoa já fez e fica só na memória, por ``YOURS_FOR_S``; o apagamento de dados e o desvínculo o tiram daqui. O
-log leva só o tipo da falha: a do Last.fm traz o nome da conta no endereço.
+você" lê só o vínculo que a pessoa já fez e fica só na memória, por ``YOURS_FOR_S``; o relógio, o apagamento de dados e o desvínculo o tiram
+daqui. O log leva só o tipo da falha: a do Last.fm traz o nome da conta no endereço.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from itertools import chain, zip_longest
 from typing import Any, NamedTuple, Optional
+from urllib.parse import urlsplit
 
 from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Refused
@@ -29,6 +30,7 @@ from empiremuse.utils.track_counts import CountsUnavailable, TrackCounts
 logger = logging.getLogger(__name__)
 
 LAST_FM = "last.fm"
+LAST_FM_HOSTS = frozenset({"last.fm", "www.last.fm"})
 CHART_MAX = 50
 CHART_FOR_S = 6 * 3600.0
 YOURS_FOR_S = 3600.0
@@ -36,6 +38,7 @@ YOURS_USERS = 1000
 RETRY_AFTER_S = 60.0  # depois de uma falha o site só é chamado de novo passado isto
 SITE_TIMEOUT_S = 10.0
 KNOWN, SEEDS, YOURS_MAX = 50, 5, 20
+DURATION_MAX_S = 24 * 3600
 LAST_FM_AT_ONCE = 5
 
 UnsafeLinks = Callable[[int, Iterable[str]], Awaitable[frozenset[str] | Refused]]
@@ -50,13 +53,16 @@ class _Yours(NamedTuple):
     account: str
     until: float
     songs: Optional[tuple[Item, ...]]  # ``None``: a última consulta falhou
+    timer: asyncio.TimerHandle  # tira daqui quando ``until`` chega
 
 
 def _duration_ms(seconds: object) -> int:
+    """0 é desconhecida: também a que não é um número ou passa de ``DURATION_MAX_S``."""
     try:
-        return max(0, int(float(str(seconds)) * 1000))
-    except ValueError, OverflowError:
+        length = float(str(seconds))
+    except ValueError:
         return 0
+    return int(length * 1000) if 0 <= length <= DURATION_MAX_S else 0
 
 
 def chart_songs(data: Any) -> tuple[Item, ...]:
@@ -89,6 +95,14 @@ def _named(entry: Any) -> Optional[tuple[str, str]]:
     return (title, artist) if title and artist else None
 
 
+def last_fm_link(url: object) -> Optional[str]:
+    """O link se ele é o de uma música do Last.fm: ele aparece com esse nome para a call inteira."""
+    if (link := safe_link(url)) is None:
+        return None
+    parts = urlsplit(link)
+    return link if parts.hostname in LAST_FM_HOSTS and parts.path.startswith("/music/") else None
+
+
 def _same(names: tuple[str, str]) -> tuple[str, str]:
     return names[0].casefold(), names[1].casefold()
 
@@ -99,7 +113,7 @@ def mixed(known: Sequence[Any], similar: Iterable[Sequence[Any]]) -> tuple[Item,
     songs: list[Item] = []
     for entry in chain.from_iterable(zip_longest(*similar)):
         names = _named(entry)
-        link = safe_link(entry.get("url")) if names is not None else None
+        link = last_fm_link(entry.get("url")) if names is not None else None
         if names is None or link is None or _same(names) in seen:
             continue
         seen.add(_same(names))
@@ -135,7 +149,8 @@ class Discover:
         self._chart: Optional[tuple[Item, ...]] = None
         self._chart_until = float("-inf")
         self._yours: OrderedDict[int, _Yours] = OrderedDict()  # a lida há mais tempo primeiro
-        self._jobs: dict[int, asyncio.Task[Optional[tuple[Item, ...]]]] = {}
+        self._jobs: dict[tuple[int, str], asyncio.Task[Optional[tuple[Item, ...]]]] = {}  # (pessoa, conta)
+        self._forgets = 0  # quantas vezes alguém foi esquecido: o que começou a ser lido antes não fica guardado
         self._last_fm_seats = asyncio.Semaphore(LAST_FM_AT_ONCE)
 
     @property
@@ -178,16 +193,16 @@ class Discover:
 
     async def for_you(self, user_id: int, alive: Callable[[], bool]) -> Optional[list[Any]]:
         """As parecidas com as que a pessoa mais ouve no Last.fm; ``None`` se ela não tem o vínculo. ``alive``: a sessão ainda vale?"""
-        read_at = self._pool.erasure_tombstones.now()
+        read_at, forgets = self._pool.erasure_tombstones.now(), self._forgets
         account = await self._account(user_id)
         if account is None:
-            self._yours.pop(user_id, None)
+            self._drop(user_id)
             return None
         kept = self._yours.get(user_id)
         if kept is not None and kept.account == account and self._clock() < kept.until:
             songs = kept.songs
         else:
-            songs = await self._ask_for(user_id, account, read_at, alive)
+            songs = await self._ask_for(user_id, account, lambda: alive() and self._may_keep(user_id, read_at, forgets))
         if songs is None:
             raise DiscoverUnavailable
         return [_last_fm_track(song, user_id) for song in songs]
@@ -206,31 +221,38 @@ class Discover:
         link = next((doc.get("lastfm") for doc in docs), None) or {}
         return str(link["username"]) if link.get("sessionkey") and link.get("username") else None
 
-    async def _ask_for(
-        self, user_id: int, account: str, read_at: float, alive: Callable[[], bool]
-    ) -> Optional[tuple[Item, ...]]:
-        """Um pedido por pessoa ao mesmo tempo: quem chega depois espera o mesmo."""
-        job = self._jobs.get(user_id)
+    def _may_keep(self, user_id: int, read_at: float, forgets: int) -> bool:
+        return forgets == self._forgets and not self._pool.erasure_tombstones.stale(user_id, read_at)
+
+    async def _ask_for(self, user_id: int, account: str, may_keep: Callable[[], bool]) -> Optional[tuple[Item, ...]]:
+        """Um pedido por pessoa e conta ao mesmo tempo: quem chega depois espera o mesmo."""
+        key = (user_id, account)
+        job = self._jobs.get(key)
         if job is None:
             job = asyncio.create_task(self._similar_to(account))
-            self._jobs[user_id] = job
-            job.add_done_callback(lambda done: self._job_done(user_id, done))
+            self._jobs[key] = job
+            job.add_done_callback(lambda done: self._job_done(key, done))
         await asyncio.wait({job})
-        if job.cancelled():  # o apagamento de dados parou o pedido
+        if job.cancelled():  # o apagamento de dados ou o desvínculo parou o pedido
             return None
         songs = job.result()
         # daqui até guardar não há ``await``: o apagamento já feito é visto, e o que vier depois limpa
-        if alive() and not self._pool.erasure_tombstones.stale(user_id, read_at):
+        if may_keep():
+            self._drop(user_id)
             wait = RETRY_AFTER_S if songs is None else YOURS_FOR_S
-            self._yours[user_id] = _Yours(account, self._clock() + wait, songs)
-            self._yours.move_to_end(user_id)
+            timer = asyncio.get_running_loop().call_later(wait, self._drop, user_id)
+            self._yours[user_id] = _Yours(account, self._clock() + wait, songs, timer)
             while len(self._yours) > YOURS_USERS:
-                self._yours.popitem(last=False)
+                self._drop(next(iter(self._yours)))
         return songs
 
-    def _job_done(self, user_id: int, job: asyncio.Task[Optional[tuple[Item, ...]]]) -> None:
-        if self._jobs.get(user_id) is job:
-            del self._jobs[user_id]
+    def _drop(self, user_id: int) -> None:
+        if (kept := self._yours.pop(user_id, None)) is not None:
+            kept.timer.cancel()
+
+    def _job_done(self, key: tuple[int, str], job: asyncio.Task[Optional[tuple[Item, ...]]]) -> None:
+        if self._jobs.get(key) is job:
+            del self._jobs[key]
 
     async def _similar_to(self, account: str) -> Optional[tuple[Item, ...]]:
         try:
@@ -263,11 +285,13 @@ class Discover:
         ]
 
     def forget_user(self, user_id: int) -> None:
-        """O apagamento de dados. Os ``refs`` saem com os da busca."""
-        self._yours.pop(user_id, None)
-        if (job := self._jobs.pop(user_id, None)) is not None:
-            job.cancel()
+        """O apagamento de dados e a troca ou o fim do vínculo com o Last.fm. No apagamento os ``refs`` saem com os da busca."""
+        self._forgets += 1
+        self._drop(user_id)
+        for key in [key for key in self._jobs if key[0] == user_id]:
+            self._jobs.pop(key).cancel()
 
     def forget_all(self) -> None:
-        for user_id in {*self._yours, *self._jobs}:
+        self._forgets += 1
+        for user_id in {*self._yours, *(key[0] for key in self._jobs)}:
             self.forget_user(user_id)

@@ -333,6 +333,15 @@ async def _ciclo_contagem_das_mais_tocadas(monkeypatch):
         assert doc["expire_at"].replace(tzinfo=UTC) == datetime(2023, 12, 19, tzinfo=UTC)
         assert indexes["expire_at_1"]["expireAfterSeconds"] == 0 and "day_1" in indexes
 
+        table_docs = [
+            {"_id": f"2023-11-{day}:{key * 32}", "day": f"2023-11-{day}", "n": n}
+            for day, key, n in [("06", "b", 99), ("07", "b", 7), ("13", "b", 8), ("14", "b", 99), ("13", "c", 14)]
+        ]
+        await table.insert_many(table_docs)
+        window = {"first": "2023-11-07", "before": "2023-11-14", "at_least": 15}
+        summed = await banco.sum_days(**window, db_name=store.COUNTS_DB, collection=nome)
+        assert summed == [{"_id": "b" * 32, "n": 15, "newest": f"2023-11-13:{'b' * 32}"}]  # como no banco local
+
         await counts.hide(store.Hidden(musica.item_id, musica.url))
         assert [row.key for row in await counts.hidden()] == [musica.item_id]
         await counts._prune("2023-12-19")

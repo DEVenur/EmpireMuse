@@ -426,6 +426,7 @@ class PlayerSession(commands.Cog):
                     "paused": pause,
                 }
             )
+            player.sent_from = None if pause else position
             await player.node.update_player(player.guild.id, data=data)
         else:
             await player.node.update_player(player.guild.id, data=data)

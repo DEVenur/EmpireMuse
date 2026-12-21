@@ -143,6 +143,7 @@ def start_external_api(
     pool.player_control.add_change_listener(ctx.live_links.poke)
     pool.panel_api_server = server
     pool.player_covers = ctx.player_covers  # o encerramento do pool para as buscas em voo
+    pool.discover = ctx.discover  # o desvínculo do Last.fm limpa "para você"
     logger.info("API do painel externo ativa em %s:%d (/api/v1).", settings.bind, settings.port)
     return ExternalApiStatus(server=server, panel_url=settings.base_url)
 
@@ -150,8 +151,8 @@ def start_external_api(
 def register_user_listeners(store: Any, ctx: ApiContext) -> None:
     """O que o apagamento de dados e o banimento (``destroy_user``) limpam em memória além das sessões: as respostas guardadas da
     ``Idempotency-Key``, as sessões da Activity, as músicas achadas pela busca do player, "para você" e as decisões de servidor em cache do
-    ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset`` descarta também as sessões da Activity, essas músicas, "para você" e todas as respostas
-    guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
+    ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset`` descarta também as sessões da Activity, essas músicas, "para você" e todas
+    as respostas guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
     store.add_reset_listener(ctx.activity_store.forget_all)
     store.add_reset_listener(ctx.idempotency.purge_all)
     store.add_reset_listener(ctx.player_search.forget_all)

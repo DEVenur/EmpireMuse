@@ -221,6 +221,8 @@ class Player:
         self.channel_id = None
 
         self.auto_pause = False
+        # de onde (ms) a faixa atual foi enviada ao nó: 0 = do começo; ``None`` = nada foi enviado
+        self.sent_from: Optional[int] = None
 
     @property
     def equalizer(self):
@@ -430,6 +432,7 @@ class Player:
         self.current = track
 
         self.current_encoded = kwargs.pop("temp_id", None) or track.id
+        self.sent_from = int(start)
 
         if self.node.version == 3:
             payload = {
@@ -663,6 +666,7 @@ class Player:
 
         # economia de recursos e pausa por falha de rede guardam a faixa atual FORA do nó: não há o que reenviar
         if self.current and not self.auto_pause and not getattr(self, "network_paused", False):
+            self.sent_from = int(self.position)
             if self.node.version == 3:
                 await self.node._send(
                     op="play", guildId=str(self.guild_id), track=self.current_encoded, startTime=int(self.position)

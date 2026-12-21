@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import disnake
 from disnake.ext import commands
 
+from empiremuse import wavelink
 from empiremuse.rules.i18n import fit
 from empiremuse.utils.music.errors import PoolException
 from empiremuse.utils.owner_gate import admin_owner_only
@@ -32,7 +33,7 @@ class TrackCountsCog(commands.Cog, name="TrackCounts"):
         assert self.bot.pool.track_counts is not None  # criado com o pool, antes de qualquer bot
         return self.bot.pool.track_counts
 
-    # ------------------------------------------------------------------ a call no meio da faixa
+    # ------------------------------------------------------------------ a call e o nó no meio da faixa
 
     @commands.Cog.listener("on_guild_channel_update")
     async def call_permissions_changed(self, before: disnake.abc.GuildChannel, after: disnake.abc.GuildChannel) -> None:
@@ -47,7 +48,9 @@ class TrackCountsCog(commands.Cog, name="TrackCounts"):
 
     @commands.Cog.listener("on_voice_state_update")
     async def changed_call(self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState) -> None:
-        if member.id == self.bot.user.id and before.channel != after.channel:
+        if member.id != self.bot.user.id:
+            self.counts.listeners_changed(self.bot, member.guild.id)
+        elif before.channel != after.channel:
             self.counts.call_changed(self.bot, member.guild.id)
 
     @commands.Cog.listener("on_guild_unavailable")
@@ -57,6 +60,10 @@ class TrackCountsCog(commands.Cog, name="TrackCounts"):
     @commands.Cog.listener("on_shard_disconnect")
     async def shard_lost(self, shard_id: int) -> None:
         self.counts.shard_lost(self.bot, shard_id)
+
+    @commands.Cog.listener("on_wavelink_node_connection_closed")
+    async def node_lost(self, node: wavelink.Node) -> None:
+        self.counts.node_lost(self.bot, node)
 
     # ------------------------------------------------------------------ o comando do dono
 

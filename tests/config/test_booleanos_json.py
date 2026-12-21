@@ -35,6 +35,14 @@ def test_true_nativo_contra_padrao_false(home):
     assert pelo_config_json(home, "RUN_RPC_SERVER", True) is True
 
 
+def test_as_listas_de_descobrir_e_a_contagem_vem_desligadas(home, monkeypatch):
+    """Só ligam depois de a Política de Privacidade falar da contagem."""
+    monkeypatch.delenv("PLAYER_DISCOVER", raising=False)
+    (home / "config.json").write_text("{}", encoding="utf-8")
+
+    assert config_loader.load_config()["PLAYER_DISCOVER"] is False
+
+
 @pytest.mark.smoke
 @pytest.mark.parametrize("vazio", ["", None])
 def test_ausente_ou_vazio_continua_usando_o_padrao(home, vazio):

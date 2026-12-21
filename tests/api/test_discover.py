@@ -9,16 +9,18 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from empiremuse.api.handlers import DISCOVER_FEATURE, FOR_YOU_FEATURE
-from empiremuse.player.discover import CHART_FOR_S, RETRY_AFTER_S, YOURS_FOR_S
-from empiremuse.player.refs import REFS_PER_USER
+from empiremuse.player.discover import CHART_FOR_S, RETRY_AFTER_S, YOURS_FOR_S, Discover
+from empiremuse.player.refs import REFS_PER_USER, RefStore
 from empiremuse.player.results import Refused
 from empiremuse.utils.db import DBModel, LocalDatabase
 from empiremuse.utils.erasure import ErasureTombstones
 from empiremuse.utils.track_counts import hidden_target
+from empiremuse.utils.url_guard import UnsafeUrl
 from empiremuse.utils.user_locks import UserLocks
 from tests.api.support import ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, load_spec
 from tests.support.live_world import LiveWorld, tune
+from tests.support.simulated_loop import simulated_run
 
 pytestmark = pytest.mark.critical
 
@@ -106,19 +108,23 @@ class DiscoverCase(ApiTestCase):
         saving = self.pool.database.update_data(user_id, doc, db_name=DBModel.users, collection="global")
         self.io_loop.run_sync(lambda: saving)
 
-    def count(self, *times):
-        day = "2026-12-21"
+    def count(self, *times, link=video):
+        day = "2026-12-20"
         self.counts._wall_clock = lambda: 1_797_854_400.0  # 2026-12-21 12:00 UTC
         table = self.pool.database._connect["global"]["track_counts"]
         for n, count in enumerate(times):
-            song = hidden_target(video(n))
+            song = hidden_target(link(n))
             doc = {"day": day, "source": "youtube", "title": f"Música {n}", "author": "A", "url": song.url, "n": count}
             table.insert_one({**doc, "_id": f"{day}:{song.key}", "duration_ms": 1000})
 
 
 class DiscoverListsTest(DiscoverCase):
+    async def guard_url(self, url, **_):
+        if "interno." in url:
+            raise UnsafeUrl("interno")
+
     def test_as_mais_tocadas_saem_na_ordem_sem_o_numero_e_tocam_pelo_ref(self):
-        self.count(*range(15, 26), 14)
+        self.count(*[15] * 10, 47, 14)
 
         rows = self.items("top")
         played = self.api(
@@ -129,9 +135,10 @@ class DiscoverListsTest(DiscoverCase):
             headers={"Idempotency-Key": "chave-de-teste-1"},
         )
 
-        assert [row["title"] for row in rows] == [f"Música {10 - n}" for n in range(11)]
+        assert rows[0]["title"] == "Música 10" and len(rows) == 11
+        assert {row["title"] for row in rows} == {f"Música {n}" for n in range(11)}
         assert not any(
-            "25" in str(value) for value in rows[0].values() if value != rows[0]["ref"] and value != rows[0]["id"]
+            "47" in str(value) for value in rows[0].values() if value != rows[0]["ref"] and value != rows[0]["id"]
         )
         assert played.code == 200, played.body
         assert self.world.player.queue[-1].uri == video(10)
@@ -143,6 +150,12 @@ class DiscoverListsTest(DiscoverCase):
         with patch.object(self.ctx.discover, "_unsafe_links", turn):
             assert self.ask("top").code == 503
         assert turn.await_args.args[0] == ME
+
+    def test_um_link_guardado_que_leva_a_rede_interna_fica_de_fora(self):
+        self.count(*[15] * 11, link=lambda n: f"https://{'interno' if n == 3 else f'artista{n}'}.bandcamp.com/track/a")
+
+        titles = {row["title"] for row in self.items("top")}
+        assert len(titles) == 10 and "Música 3" not in titles
 
     def test_com_poucas_musicas_a_lista_some(self):
         self.count(*[15] * 9)
@@ -224,6 +237,58 @@ class ForYouTest(DiscoverCase):
         assert body_of(self.ask("for-you"))["linked"] is False
         assert self.ctx.discover._yours == {}
 
+    def test_a_conta_trocada_durante_a_leitura_nao_guarda_as_musicas_da_antiga(self):
+        self.link()
+
+        async def changed():
+            if self.site.meanwhile is not None:
+                self.site.meanwhile = None
+                doc = {"lastfm": {"username": "outra-conta", "sessionkey": "x", "scrobble": True}}
+                await self.pool.database.update_data(ME, doc, db_name=DBModel.users, collection="global")
+                other = asyncio.ensure_future(self.ctx.discover.for_you(ME, lambda: True))
+                await asyncio.sleep(0.01)
+                asked.append([call[1] for call in self.site.calls if call[0] == "top"])
+                self.ctx.discover.forget_user(ME)  # o que o vínculo novo chama
+                await asyncio.wait({other})
+
+        asked = []
+        self.site.meanwhile = changed
+        self.ask("for-you")
+
+        assert asked == [["conta-da-pessoa", "outra-conta"]]  # o pedido da conta nova não espera o da antiga
+        assert all(kept.account == "outra-conta" for kept in self.ctx.discover._yours.values())
+
+    def test_o_vinculo_desfeito_enquanto_ele_e_lido_nao_deixa_nada(self):
+        self.link()
+        query = self.pool.database.query_data
+
+        async def unlinked_meanwhile(*args, **kwargs):
+            found = await query(*args, **kwargs)
+            self.ctx.discover.forget_user(ME)
+            return found
+
+        with patch.object(self.pool.database, "query_data", unlinked_meanwhile):
+            self.items("for-you")
+
+        assert self.ctx.discover._yours == {}
+
+    def test_so_o_link_de_uma_musica_do_last_fm_entra(self):
+        self.link()
+        bad = ["https://evil.example/music/a", "https://www.last.fm/login", "https://last.fm.evil.example/music/a"]
+        bad += ["https://www.last.fm@evil.example/music/a", "http://www.last.fm/music/a", None]
+        answer = [on_last_fm(f"Ruim {n}", url=url) for n, url in enumerate(bad)]
+        self.site.get_similar_tracks = AsyncMock(return_value=[*answer, on_last_fm("Boa")])
+
+        assert [row["title"] for row in self.items("for-you")] == ["Boa"]
+
+    def test_uma_duracao_absurda_e_desconhecida(self):
+        self.link()
+        lengths = ["1e300", "inf", "nan", "-5", "86401", "86400"]
+        answer = [on_last_fm(f"Música {n}", duration=length) for n, length in enumerate(lengths)]
+        self.site.get_similar_tracks = AsyncMock(return_value=answer)
+
+        assert [row["duration_ms"] for row in self.items("for-you")] == [None] * 5 + [86_400_000]
+
     def test_a_falha_e_503_e_o_log_nao_diz_a_conta(self):
         self.link()
         self.site.fail = True
@@ -260,6 +325,24 @@ class ForYouTest(DiscoverCase):
 
         assert (response.code, error_code(response)) == (401, "session_expired")
         assert self.ctx.discover._yours == {} and self.ctx.player_refs._lists == {}
+
+
+def test_para_voce_sai_da_memoria_quando_a_hora_acaba_sem_ninguem_pedir(tmp_path):
+    async def scene():
+        loop = asyncio.get_running_loop()
+        site, database = Site(), LocalDatabase(str(tmp_path))
+        doc = {"lastfm": {"username": "conta", "sessionkey": "x", "scrobble": True}}
+        await database.update_data(ME, doc, db_name=DBModel.users, collection="global")
+        pool = NS(last_fm=site, database=database, erasure_tombstones=ErasureTombstones(clock=loop.time))
+        discover = Discover(pool, None, RefStore(loop.time), None, clock=loop.time)
+        await discover.for_you(ME, lambda: True)
+        kept = []
+        for wait in (YOURS_FOR_S - 1, 2):
+            await asyncio.sleep(wait)
+            kept.append(list(discover._yours))
+        return kept
+
+    assert simulated_run(scene()) == [[ME], []]
 
 
 class DiscoverRoutesTest(DiscoverCase):

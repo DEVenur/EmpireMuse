@@ -1,8 +1,8 @@
 """As mais tocadas no bot inteiro (contrato do player, I8): o que conta, a chave da música e o que aparece na lista. Regra pura.
 
 A contagem é só da música e do dia em UTC. Um servidor soma no máximo 1 por música e dia, e a lista só mostra quem tem ``SHOWN_FROM``
-em ``WINDOW_DAYS`` dias: com até 7 de um servidor, são precisos pelo menos três deles, e nenhum deduz o que toca em outro (PT-35). O
-documento vem do banco, então é lido como texto de fora.
+em ``WINDOW_DAYS`` dias já fechados: com até 7 de um servidor, são precisos pelo menos três deles. A ordem é por degraus de ``STEP``, mais
+do que um servidor soma, e o que toca hoje só aparece amanhã (PT-35). O documento vem do banco, então é lido como texto de fora.
 """
 
 from __future__ import annotations
@@ -19,9 +19,10 @@ from empiremuse.rules.node_links import SOUNDCLOUD
 from empiremuse.rules.player_links import BANDCAMP, DESTINATION_MAX, PlayerLink, read_track_link
 from empiremuse.rules.user_playlists import Item
 
-WINDOW_DAYS = 7  # hoje e os 6 dias anteriores
+WINDOW_DAYS = 7  # os dias fechados antes de hoje
 KEEP_DAYS = 35
-SHOWN_FROM = 15
+SHOWN_FROM = STEP = 15
+RANKED_MAX = 500  # as lidas do banco: sobra para o dono esconder muitas sem a lista encurtar
 LIST_MAX, LIST_MIN = 50, 10  # com menos de ``LIST_MIN`` músicas a lista inteira some
 HEARD_MIN_S, HEARD_ENOUGH_S = 30, 240
 
@@ -123,21 +124,20 @@ def _read_song(doc: Mapping[str, Any], key: str) -> Optional[Item]:
     )
 
 
-def ranked(docs: Iterable[Mapping[str, Any]], today: str) -> tuple[Item, ...]:
-    """As músicas com ``SHOWN_FROM`` ou mais na janela, da mais tocada para a menos. O número não sai daqui."""
-    first = days_before(today, WINDOW_DAYS - 1)
-    totals: dict[str, int] = {}
-    newest: dict[str, Mapping[str, Any]] = {}
-    for doc in docs:
-        day, _, key = _text(doc.get("_id")).partition(":")
-        if not first <= day <= today or not is_key(key):
-            continue
-        totals[key] = totals.get(key, 0) + _count(doc.get("n"))
-        if key not in newest or newest[key]["_id"] < doc["_id"]:
-            newest[key] = doc
-    # o empate sai pela chave, que não diz nada de quem tocou nem de quando
-    order = sorted((key for key, total in totals.items() if total >= SHOWN_FROM), key=lambda key: (-totals[key], key))
-    songs = (_read_song(newest[key], key) for key in order)
+def ranking(totals: Mapping[str, int], today: str) -> list[str]:
+    """As chaves com ``SHOWN_FROM`` ou mais, na ordem da lista: por degraus de ``STEP``, os de cima primeiro. Dentro do degrau a ordem é a de um
+    hash do dia e da chave, que não diz qual delas tocou mais."""
+
+    def place(key: str) -> tuple[int, str]:
+        return -(totals[key] // STEP), hashlib.sha256(f"{days_before(today, 1)}\0{key}".encode()).hexdigest()
+
+    return sorted((key for key, total in totals.items() if is_key(key) and total >= SHOWN_FROM), key=place)[:RANKED_MAX]
+
+
+def read_songs(order: Iterable[str], docs: Iterable[Mapping[str, Any]]) -> tuple[Item, ...]:
+    """As músicas de ``order``, lidas dos documentos; a que não tem um documento aceito sai."""
+    by_key = {_text(doc.get("_id")).partition(":")[2]: doc for doc in docs}
+    songs = (_read_song(by_key[key], key) for key in order if key in by_key)
     return tuple(song for song in songs if song is not None)
 
 

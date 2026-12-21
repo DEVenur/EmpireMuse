@@ -89,6 +89,7 @@ def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
     try:
         ctx = status.server.request_callback.settings["default_handler_args"]["ctx"]
         assert (ctx.discover is not None) is enabled
+        assert pool.discover is ctx.discover  # por onde o desvínculo do Last.fm limpa "para você"
     finally:
         status.server.stop()
 
