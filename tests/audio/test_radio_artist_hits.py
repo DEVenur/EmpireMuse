@@ -91,6 +91,31 @@ async def test_with_lastfm_off_the_station_plays_the_most_known_artist_of_that_n
     assert len(world.asked) == 3  # tudo do cache
 
 
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["Jorge e Mateus", "Henrique e Juliano", "Zé Neto e Cristiano"])
+async def test_a_duo_typed_with_e_is_the_big_duo_and_not_a_namesake(world, typed):
+    """T-1146: "e" e "&" não casavam: a dupla ficava desconhecida, ou tocava um homônimo de 35 mil fãs."""
+    big = typed.replace(" e ", " & ")
+    world.deezer |= {
+        f"search/{typed}": people((1, big, 6_617_738), (2, typed, 35_073)),
+        "artist/1/top": top((big, "Hit")),
+    }
+
+    result = await world.artists.artists_tracks([typed])
+
+    assert result.tracks == [Track(big, "Hit")] and result.unknown == ()
+
+
+@pytest.mark.asyncio
+async def test_an_artist_without_songs_is_an_answer(world):
+    world.deezer |= {"search/Mudo": people((5, "Mudo", 1)), "artist/5/top": {"data": []}}
+
+    result = await world.artists.artists_tracks(["Mudo", "joao gomes"])
+
+    assert result.complete is True and result.unknown == () and len(result.tracks) == 2
+
+
 @pytest.mark.asyncio
 async def test_it_plays_without_a_lastfm_key(world):
     keyless = World(key="")

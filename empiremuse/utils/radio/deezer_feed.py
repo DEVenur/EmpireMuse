@@ -68,13 +68,14 @@ class DeezerFeed(TrackFeed):
         except DeezerDown:
             raise DeezerUnavailable from None
 
-    async def _hits(self, key: str, path: str, limit: int) -> tuple[list[Hit], bool]:
+    async def _hits(self, key: str, path: str, limit: int, *, may_be_empty: bool = False) -> tuple[list[Hit], bool]:
         """``(músicas, de agora)``: falso no segundo = o Deezer falhou e esta é a última lista boa."""
 
         async def load() -> Listed:
             data = await self._fetch(path, {"limit": str(limit)})
             rows = _parse(data.get("data"))
-            if not rows:  # o Deezer responde 200 também no erro (limite, id que sumiu): a última lista boa não pode ser trocada por nada
+            # o Deezer responde 200 também no erro (limite, id que sumiu): a última lista boa não pode ser trocada por nada
+            if not rows and not (may_be_empty and data.get("data") == []):
                 raise DeezerUnavailable
             return Listed(rows)
 
@@ -104,7 +105,8 @@ class DeezerFeed(TrackFeed):
         artist_id = await self._artist_id(name)
         if artist_id is None:
             return [], Listed([], unknown=True)
-        hits, fresh = await self._hits(f"artist40:{artist_id}", f"artist/{artist_id}/top", TYPED_ARTIST_LIMIT)
+        path = f"artist/{artist_id}/top"
+        hits, fresh = await self._hits(f"artist40:{artist_id}", path, TYPED_ARTIST_LIMIT, may_be_empty=True)
         return [hit._replace(score=-place) for place, hit in enumerate(hits)], Listed([], stale=not fresh)
 
     async def _chart(self, chart_id: int) -> tuple[list[Hit], bool]:
