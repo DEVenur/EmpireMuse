@@ -242,6 +242,7 @@ class BotPool:
     update_watch_task: Optional[asyncio.Task] = None
     usage: Optional[UsageRecorder] = None
     track_counts: Optional[TrackCounts] = None
+    activity_instances: Any = None  # a reconferência das sessões da Activity, com ``ACTIVITY_ENABLED``
     mixes: Any = None  # os mixes da home, montados em segundo plano quando a API abre com ``PLAYER_DISCOVER``
     guild_bans: Optional[GuildBans] = None
     user_bans: Optional[UserBans] = None
@@ -782,6 +783,8 @@ class BotPool:
             logger.warning("Falha ao fechar o serviço do player no encerramento (%s)", type(exc).__name__)
         if (mixes := getattr(self, "mixes", None)) is not None:  # a montagem em segundo plano dos mixes da home
             mixes.stop()
+        if (activity := getattr(self, "activity_instances", None)) is not None:
+            activity.stop()
         try:  # as capas do player no painel e na Activity, que usam o mesmo processo isolado
             if (player_covers := getattr(self, "player_covers", None)) is not None:
                 await player_covers.aclose()

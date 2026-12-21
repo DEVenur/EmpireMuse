@@ -7,11 +7,13 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 
+from empiremuse.api.activity_instances import ActivityInstances
 from empiremuse.api.context import ApiContext
 from empiremuse.api.idempotency import IdempotencyStore
 from empiremuse.api.keys import ServiceKeys
 from empiremuse.api.limits import ApiLimits
 from empiremuse.api.linked_accounts import Consents, LinkedAccounts
+from empiremuse.api.live import LiveLinks
 from empiremuse.api.server import ApiHTTPServer, listen
 from empiremuse.api.signing import PURPOSE_ERASURE, PURPOSE_JUKEBOX, PURPOSE_RADIO_RESET, derive_key
 from empiremuse.api.settings import (
@@ -101,11 +103,12 @@ def start_external_api(
     search = PlayerSearch(pool, refs)
     counts: Optional[TrackCounts] = getattr(pool, "track_counts", None)
     discover = Discover(pool, counts, refs, search.unsafe_links, clock=clock) if counts and counts.enabled else None
+    activity_store, live_links = ActivitySessionStore(state.session_store.now), LiveLinks()
     ctx = ApiContext(
         settings=settings,
         keys=ServiceKeys(settings.service_key, settings.previous_key, settings.previous_expires_at),
         store=state.session_store,
-        activity_store=ActivitySessionStore(state.session_store.now),
+        activity_store=activity_store,
         limits=ApiLimits(clock),
         oauth_provider=make_client_provider(pool, settings),
         pool=pool,
@@ -148,6 +151,10 @@ def start_external_api(
         discover=discover,
         similar=SimilarList(pool) if discover else None,
         mixes=Mixes(pool, wall_clock=wall_clock) if discover else None,
+        activity=ActivityInstances(pool, activity_store, clock, on_end=live_links.poke)
+        if config.get("ACTIVITY_ENABLED")
+        else None,
+        live_links=live_links,
     )
     try:
         server = listen(ctx, settings)
@@ -167,6 +174,9 @@ def start_external_api(
     if ctx.mixes is not None:
         pool.mixes = ctx.mixes  # o encerramento do pool para a montagem
         ctx.mixes.start(pool.loop)
+    if ctx.activity is not None:
+        pool.activity_instances = ctx.activity  # o encerramento do pool para a reconferência
+        ctx.activity.start(pool.loop)
     logger.info("API do painel externo ativa em %s:%d (/api/v1).", settings.bind, settings.port)
     return ExternalApiStatus(server=server, panel_url=settings.base_url)
 
@@ -184,6 +194,8 @@ def register_user_listeners(store: Any, ctx: ApiContext) -> None:
         store.add_user_listener(lambda user_id: discover.forget_user(int(user_id)))
     if (mixes := getattr(ctx, "mixes", None)) is not None:
         store.add_reset_listener(mixes.forget_all)
+    if (activity := getattr(ctx, "activity", None)) is not None:
+        store.add_reset_listener(activity.forget_all)
     store.add_user_listener(ctx.activity_store.destroy_user)
     store.add_user_listener(ctx.idempotency.purge_user)
     store.add_user_listener(lambda user_id: ctx.player_search.forget_user(int(user_id)))

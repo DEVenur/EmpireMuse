@@ -113,6 +113,8 @@ DEFAULT_CONFIG = {
     # Descobrir, no painel e na Activity: as mais tocadas do bot (que só conta com isto ligado), a parada, as parecidas e os mixes. Desligado até a
     # Política de Privacidade que fala da contagem estar publicada.
     "PLAYER_DISCOVER": False,
+    # O player dentro do Discord (Activity do bot principal): a rota que abre a sessão de cada pessoa.
+    "ACTIVITY_ENABLED": False,
     "EXTRA_HINTS": "",
     "HINT_RATE": 4,
     "IGNORE_SKINS": "",
@@ -421,6 +423,7 @@ def load_config():
         "USER_PLAYLISTS",
         "LINKED_ACCOUNTS",
         "PLAYER_DISCOVER",
+        "ACTIVITY_ENABLED",
     ]:
         if isinstance(
             CONFIG[i], bool

@@ -252,6 +252,8 @@ class LiveLink:
             return
         guild_id = session.place.guild_id if session.place is not None else None
         self.subs[sub] = Subscription(sub, session_id, user_id, guild_id)
+        if session.place is not None and (activity := getattr(self.ctx, "activity", None)) is not None:
+            activity.recheck_soon(session_id, session)  # a aba já abre; quem saiu da instância é tirado em seguida
 
     def _notice(self, sub: str, **message: Any) -> None:
         self._notices.append({"to": [sub], **message})

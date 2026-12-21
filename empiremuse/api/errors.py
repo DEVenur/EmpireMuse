@@ -14,6 +14,8 @@ RATE_LIMITED = "rate_limited"
 REAUTH_REQUIRED = "reauth_required"
 REAUTH_USER_MISMATCH = "reauth_user_mismatch"
 SESSION_EXPIRED = "session_expired"
+ACTIVITY_REFUSED = "activity_refused"
+ACTIVITY_NO_SERVER = "activity_no_server"
 DISCORD_UNAVAILABLE = "discord_unavailable"
 BOT_UNAVAILABLE = "bot_unavailable"
 
