@@ -77,9 +77,10 @@ class _Heard:
         return self._total + (self._clock() - self._since if self._since is not None else 0.0)
 
 
-def heard_now(bot: Any, player: Any) -> bool:
+def heard_now(bot: Any, player: Any, *, without: Optional[int] = None) -> bool:
     """A regra única: o nó está tocando, o bot pode ser ouvido (nem mudo pelo servidor, nem suprimido no palco) e pelo menos uma pessoa
-    ouve (nem bot, nem ensurdecida), numa call que ``@everyone`` vê e em que entra. Sem como saber, não."""
+    ouve (nem bot, nem ensurdecida), numa call que ``@everyone`` vê e em que entra. Sem como saber, não. ``without``: alguém que deixou de
+    ouvir, mesmo que o cache já mostre a volta dele."""
     try:
         guild = bot.get_guild(player.guild_id)
         if guild is None or getattr(guild, "unavailable", False) or not bot.gateway_up(player.guild_id):
@@ -89,7 +90,9 @@ def heard_now(bot: Any, player: Any) -> bool:
         voice = guild.me.voice
         if voice is None or voice.mute or voice.suppress:
             return False
-        return not player_call_is_private(player) and any(not each.deafened for each in call_listeners(player) or ())
+        return not player_call_is_private(player) and any(
+            not each.deafened and each.user_id != without for each in call_listeners(player) or ()
+        )
     except Exception as error:  # noqa: BLE001 - desconhecida conta como não ouvida; só o tipo vai ao log
         logger.warning("Mais tocadas: call não lida (%s)", type(error).__name__)
         return False
@@ -126,6 +129,7 @@ class TrackCounts:
         self._indexed = False
         self._reading = asyncio.Lock()
         self._wipes = 0  # quantos ``hardreset``: o que começou antes de um não deixa nada depois dele
+        self._holds = 0  # quantos ``hardreset`` estão apagando: com algum, nada novo vai ao banco
         self._ranked: tuple[Item, ...] = ()
         self._ranked_day = ""
         self._hidden: frozenset[str] = frozenset()
@@ -168,12 +172,13 @@ class TrackCounts:
             del self._playing[key]
         logger.warning("Mais tocadas: %s da faixa não lido (%s)", moment, type(error).__name__)
 
-    def listeners_changed(self, bot: Any, guild_id: int) -> None:
-        """Alguém entrou, saiu ou se ensurdeceu na call, ou o bot ficou mudo nela: sem ninguém ouvindo, a faixa que toca deixa de contar."""
+    def listeners_changed(self, bot: Any, guild_id: int, *, stopped: Optional[int] = None) -> None:
+        """Alguém entrou, saiu ou se ensurdeceu na call, ou o bot ficou mudo nela: sem ninguém ouvindo, a faixa que toca deixa de contar.
+        ``stopped``: quem deixou de ouvir neste evento não conta, mesmo que o cache já mostre a volta dele."""
         if (bot.user.id, guild_id) not in self._playing:
             return
         player = bot.music.players.get(guild_id)
-        if player is None or not heard_now(bot, player):
+        if player is None or not heard_now(bot, player, without=stopped):
             self.call_changed(bot, guild_id)
 
     def node_lost(self, bot: Any, node: Any) -> None:
@@ -197,10 +202,10 @@ class TrackCounts:
 
     def _count(self, guild_id: int, song: Item) -> None:
         self._turn_day()
-        if (guild_id, song.item_id) in self._counted:
+        if self._holds or (guild_id, song.item_id) in self._counted:
             return
         self._counted.add((guild_id, song.item_id))
-        self._spawn(self._save(self._day, song))
+        self._spawn(self._save(self._day, song, self._wipes))
 
     def _turn_day(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
         """Num dia novo esquece quem já contou e poda; o relógio marcado para a meia-noite faz o mesmo quando nada toca."""
@@ -219,10 +224,12 @@ class TrackCounts:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _save(self, day: str, song: Item) -> None:
-        """A que falha se perde: tentar de novo poderia contar a mesma duas vezes."""
+    async def _save(self, day: str, song: Item, wipes: int) -> None:
+        """A que falha se perde: tentar de novo poderia contar a mesma duas vezes. A que começou antes de um ``hardreset`` não grava."""
         try:
             await self._index()
+            if wipes != self._wipes:
+                return
             await self._ask("add_one", doc_id(day, song.item_id), to_doc(song, day), expire_at=expires_at(day))
         except CountsUnavailable:
             pass  # já registrado
@@ -248,11 +255,14 @@ class TrackCounts:
         self._turn_day(loop)
 
     async def aclose(self) -> None:
-        """No encerramento: espera o que está sendo gravado."""
+        """No encerramento: espera o que está sendo gravado, até ``CLOSE_WAIT_S``; o que passou disso é cancelado."""
         if self._midnight is not None:
             self._midnight.cancel()
         if self._tasks:
-            await asyncio.wait(self._tasks, timeout=CLOSE_WAIT_S)
+            _, late = await asyncio.wait(set(self._tasks), timeout=CLOSE_WAIT_S)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
 
     # ------------------------------------------------------------------ a lista
 
@@ -295,6 +305,19 @@ class TrackCounts:
     async def _hidden_rows(self) -> list[Hidden]:
         rows = await self._ask("query_data", db_name=HIDDEN_DB)
         return [Hidden(row["_id"], str(row.get("url") or "")) for row in rows if is_key(row.get("_id"))]
+
+    async def hold(self) -> None:
+        """O ``hardreset``, antes de apagar: o que ainda não chegou ao banco não grava mais, nada novo é contado até o ``release`` dele, e
+        o que já está gravando termina antes, para o apagamento levar tudo. Sem prazo: o apagamento espera o mesmo banco. Cada ``hold``
+        tem um ``release``, mesmo cancelado; com dois ``hardreset`` juntos, a contagem só volta quando os dois terminam."""
+        self._holds += 1
+        self._wipes += 1
+        while self._tasks:
+            await asyncio.wait(set(self._tasks))
+
+    def release(self) -> None:
+        """O fim de um ``hold``, com ou sem sucesso."""
+        self._holds = max(0, self._holds - 1)
 
     def forget_all(self) -> None:
         """O ``hardreset``: o banco foi apagado, e o que estava na memória também sai."""
