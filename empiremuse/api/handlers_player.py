@@ -101,20 +101,20 @@ class PlayerWriteHandler(DataHandler):
         if IDEMPOTENCY_HEADER not in self.request.headers:
             raise validation_failed("idempotency_key")
 
-    async def run_enqueue(self, body: Any, add: Callable[[Callable[[], None]], Awaitable[Result]]) -> None:
+    async def run_enqueue(self, body: Any, add: Callable[[Callable[[bool], None]], Awaitable[Result]]) -> None:
         """Um pedido que põe música na fila. ``add`` recebe o ``on_write`` do ``put_in_queue``: o que parou depois dele não é feito de novo
         pela mesma chave."""
-        touched: list[bool] = []
+        touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
 
         async def work() -> Reply:
-            return enqueue_reply(await add(lambda: touched.append(True)))
+            return enqueue_reply(await add(touched.append))
 
-        await self.run_write(body, work, scope=self.scope, wrote=lambda: bool(touched))
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
 
     async def put_in_queue(
-        self, actor: Actor, tracks: list[Any], placement: Placement, on_write: Callable[[], None]
+        self, actor: Actor, tracks: list[Any], placement: Placement, on_write: Callable[[bool], None]
     ) -> Result:
-        """Pela porta única (``enqueue``), que decide tudo. ``on_write`` é chamado logo antes de a fila mudar."""
+        """Pela porta única (``enqueue``), que decide tudo. ``on_write``: como no ``enqueue`` do serviço."""
         entered: list[Done] = []
 
         async def on_queue(_player: Any, result: Done) -> None:
@@ -168,7 +168,7 @@ class PlayerQueueHandler(PlayerWriteHandler):
         order = parse_enqueue(body)
         self.require_idempotency_key()
 
-        async def add(on_write: Callable[[], None]) -> Result:
+        async def add(on_write: Callable[[bool], None]) -> Result:
             actor = self.actor()
             tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
             if tracks is None:

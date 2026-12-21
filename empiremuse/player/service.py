@@ -174,10 +174,13 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self._admitted: dict[Hashable, float] = {}  # pedido que já gastou o intervalo do ``enqueue`` -> até quando vale
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
+        self._closed = False
         self._listeners: list[Callable[[], Any]] = []
 
     async def aclose(self) -> None:
-        """No encerramento, antes de os bots fecharem: cancela e espera as tarefas que ninguém mais espera."""
+        """No encerramento, antes de os bots fecharem: cancela e espera as tarefas que ninguém mais espera, e nenhuma outra começa (uma
+        cancelada com o lock na mão deixaria uma recontagem no lugar dela)."""
+        self._closed = True
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
@@ -245,7 +248,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
             async with lock.hold(LOCK_WAIT_S, on_wait):
                 yield
         finally:
-            if lock.recount_pending and not lock.busy:
+            if lock.recount_pending and not lock.busy and not self._closed:
                 lock.recount_pending = False
                 task = asyncio.get_running_loop().create_task(self._settle_later(player))
                 self._tasks.add(task)

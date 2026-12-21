@@ -231,7 +231,7 @@ class PlaylistPlayHandler(PlaylistsHandler):
 
         await self.run_enqueue(body, lambda on_write: self._play(playlist_id, placement, on_write))
 
-    async def _play(self, playlist_id: str, placement: Placement, on_write: Callable[[], None]) -> Result:
+    async def _play(self, playlist_id: str, placement: Placement, on_write: Callable[[bool], None]) -> Result:
         saved = (await self.ask(self.playlists.get(self.user_id, playlist_id))).items
         if not saved:
             return Refused("no_results")
