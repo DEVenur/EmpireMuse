@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
+from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
-from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, validation_failed
+from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
+from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, not_found, validation_failed
+from empiremuse.api.idempotency import Reply
 from empiremuse.api.live import detached_reason, read_guild_data
+from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
-from empiremuse.player.call import look, others_in_queue, resolve_call
-from empiremuse.player.snapshot import clock_section, common_sections, me_section, queue_section, read_scene
+from empiremuse.api.writes_player import Enqueue, parse_action, parse_enqueue, parse_resolve, parse_search
+from empiremuse.player.call import Call, look, others_in_queue, resolve_call
+from empiremuse.player.results import Actor, Done, Refused, Result
+from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
+from empiremuse.rules.search_engines import LABELS
+from empiremuse.utils.music.player_covers import SIDES
 
+logger = logging.getLogger(__name__)
+
+COVER_SIZES = {str(side): side for side in SIDES}
+COVER_CACHE = "private, max-age=86400"
 _OFFSET = re.compile(r"[0-9]{1,5}", re.ASCII)
 
 
@@ -61,9 +76,192 @@ class PlayerHandler(ApiHandler):
         self.write({"state": "detached", "reason": reason})
 
 
+class PlayerWriteHandler(DataHandler):
+    """Uma escrita do player: só chama o serviço, que decide, e traduz o resultado."""
+
+    session_kinds = PANEL_AND_ACTIVITY
+
+    def actor(self) -> Actor:
+        """Quem age, só da sessão. Na Activity o servidor é o dela; no painel decide a voz que os gateways veem."""
+        place = self.session.place
+        if place is None:
+            return Actor(int(self.session.user.id), "panel")
+        return Actor(int(self.session.user.id), "activity", place.guild_id)
+
+    @property
+    def scope(self) -> str:
+        """O servidor da Activity na impressão da ``Idempotency-Key``. O painel não tem um: a repetição do clique é o mesmo pedido, mesmo se
+        a pessoa trocou de call."""
+        return str(self.actor().guild_id or "")
+
+
+class PlayerActionsHandler(PlayerWriteHandler):
+    """``POST /player/actions``: uma ação do player, um esquema por ``op``."""
+
+    own_limit = "player_actions"
+
+    async def post(self) -> None:
+        body = self.json_body()
+        op, args = parse_action(body)
+        if op == "radio_play":
+            self._spend(self.ctx.limits.player_radio, self.session.user.id)
+
+        async def work() -> Reply:
+            operation = getattr(self.ctx.pool.player_control, op)
+            try:
+                result = await operation(self.actor(), **args)
+            except Exception as error:
+                if op != "radio_play":
+                    raise
+                logger.error("A rádio do player não começou (%s)", type(error).__name__)
+                result = Refused(BOT_UNAVAILABLE)  # nada ficou guardado: a pessoa pode pedir de novo
+            return action_reply(op, result)
+
+        # uma ação que parou no meio pode ter valido: repetir pularia duas músicas
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: True)
+
+
+class PlayerQueueHandler(PlayerWriteHandler):
+    """``POST /player/queue``: põe na fila músicas que a pessoa achou pela busca ou por link."""
+
+    own_limit = "player_queue"
+
+    async def post(self) -> None:
+        body = self.json_body()
+        order = parse_enqueue(body)
+        if IDEMPOTENCY_HEADER not in self.request.headers:  # sem ela, um pedido repetido poria a música duas vezes
+            raise validation_failed("idempotency_key")
+
+        touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
+
+        async def work() -> Reply:
+            return enqueue_reply(await self._enqueue(order, touched))
+
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
+
+    async def _enqueue(self, order: Enqueue, touched: list[bool]) -> Result:
+        """``touched`` recebe o que o ``on_write`` do serviço diz."""
+        actor = self.actor()
+        tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
+        if tracks is None:
+            raise not_found()
+        entered: list[Done] = []
+
+        async def on_queue(_player: Any, result: Done) -> None:
+            entered.append(result)
+
+        try:
+            result: Result = await self.ctx.pool.player_control.enqueue(
+                actor,
+                tracks,
+                now=order.now,
+                replace=order.replace,
+                leave_radio=order.leave_radio,
+                expected_queue=order.expected_queue,
+                announce=on_queue,
+                on_write=touched.append,
+            )
+        except Exception as error:
+            if not entered:
+                raise
+            # a música já está na fila, com o bot na call: um erro aqui convidaria a pedir de novo
+            logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
+            return replace(entered[0], track_id=None, queue_version=None, pending=True)
+        if isinstance(result, Refused) and result.fields.get("reason") == "join_failed" and touched[-1:] == [True]:
+            # o bot caiu, mas uma música do pedido já tocou ou outra pessoa a tirou: a recusa também convidaria a pedir de novo.
+            # O desfazer não vai na resposta: a troca da fila já foi desfeita
+            fields = {name: value for name, value in entered[0].fields.items() if name != "undo"}
+            return replace(entered[0], track_id=None, queue_version=None, fields=fields, pending=True)
+        return result
+
+
+class PlayerEnginesHandler(PlayerWriteHandler):
+    """``GET /player/engines``: os motores de busca que atendem a call da pessoa agora."""
+
+    own_limit = "player_engines"
+
+    async def get(self) -> None:
+        engines = self.ctx.player_search.engines(self.actor())
+        if isinstance(engines, Refused):
+            raise refusal(engines)
+        self.set_header("Content-Type", "application/json; charset=UTF-8")  # o Tornado não escreve uma lista sozinho
+        self.write(json.dumps([{"id": engine, "label": LABELS[engine]} for engine in engines], ensure_ascii=False))
+
+
+class PlayerFindHandler(PlayerWriteHandler):
+    def answer(self, found: dict[str, Any] | Refused) -> None:
+        if not self.session_alive():  # a sessão acabou enquanto o nó respondia
+            raise ApiError(401, SESSION_EXPIRED)
+        if isinstance(found, Refused):
+            raise refusal(found)
+        self.write(found)
+
+
+class PlayerSearchHandler(PlayerFindHandler):
+    """``POST /player/search``: no corpo, para o texto não ficar nos registros de acesso de quem está no caminho."""
+
+    own_limit = "player_search"
+
+    async def post(self) -> None:
+        wanted = parse_search(self.json_body())
+        self.answer(await self.ctx.player_search.search(self.actor(), wanted.text, wanted.engines))
+
+
+class PlayerResolveHandler(PlayerFindHandler):
+    """``POST /player/resolve``: a faixa ou a lista de um link."""
+
+    own_limit = "player_resolve"
+
+    async def post(self) -> None:
+        url = parse_resolve(self.json_body())
+        self.answer(await self.ctx.player_search.resolve(self.actor(), url))
+
+
+class PlayerCoverHandler(PlayerWriteHandler):
+    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa (``t``) ou de um ``ref`` dela (``r``). Todo o resto é o
+    mesmo ``404``, para ninguém descobrir por aqui o que toca em outra call."""
+
+    own_limit = "player_covers"
+
+    async def get(self, kind: str, ident: str) -> None:
+        sizes = self.get_query_arguments("s", strip=False)
+        if len(sizes) != 1 or sizes[0] not in COVER_SIZES:
+            raise validation_failed("s")
+        track = self._track(kind, ident)
+        link = cover_link(track) if track is not None else None
+        if link is None:
+            raise not_found()
+        cover = await self.ctx.player_covers.webp(link, COVER_SIZES[sizes[0]], int(self.session.user.id))
+        if not self.session_alive():
+            raise ApiError(401, SESSION_EXPIRED)
+        if cover.pending:
+            raise refusal(Refused("busy", {"reason": "loading"}))
+        if cover.webp is None:
+            raise not_found()
+        self.set_header("Content-Type", "image/webp")
+        self.set_header("Cache-Control", COVER_CACHE)
+        self.finish(cover.webp)
+
+    def _track(self, kind: str, ident: str) -> Any:
+        actor = self.actor()
+        if kind == "r":
+            return self.ctx.player_refs.get(actor.user_id, ident)
+        call = resolve_call(self.ctx.pool, actor.user_id, actor.guild_id) if kind == "t" else None
+        if not isinstance(call, Call):
+            return None
+        songs = (call.player.current, *call.player.queue)
+        return next((song for song in songs if song is not None and song.unique_id == ident), None)
+
+
 def player_routes() -> list[tuple[str, Any, str]]:
     """(caminho sob o prefixo, handler, caminho do OpenAPI)."""
     return [
         ("/player", PlayerHandler, "/player"),
         ("/player/stream", PlayerStreamHandler, "/player/stream"),
+        ("/player/actions", PlayerActionsHandler, "/player/actions"),
+        ("/player/queue", PlayerQueueHandler, "/player/queue"),
+        ("/player/engines", PlayerEnginesHandler, "/player/engines"),
+        ("/player/search", PlayerSearchHandler, "/player/search"),
+        ("/player/resolve", PlayerResolveHandler, "/player/resolve"),
+        ("/player/covers/([a-z])/([A-Za-z0-9_-]{1,64})", PlayerCoverHandler, "/player/covers/{kind}/{id}"),
     ]

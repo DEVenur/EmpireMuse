@@ -24,6 +24,7 @@ import empiremuse.wavelink as wavelink
 from empiremuse import paths
 from empiremuse.rules.errors import RuleError
 from empiremuse.rules.favorites import save_track
+from empiremuse.rules.search_engines import SEARCH_PROVIDERS
 from empiremuse.utils.branding import asset_url
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
@@ -186,16 +187,7 @@ class Music(
 
     audio_formats = ("audio/mpeg", "audio/ogg", "audio/mp4", "audio/aac")
 
-    providers_info = {
-        "youtube": "ytsearch",
-        "soundcloud": "scsearch",
-        "spotify": "spsearch",
-        "tidal": "tdsearch",
-        "bandcamp": "bcsearch",
-        "applemusic": "amsearch",
-        "deezer": "dzsearch",
-        "jiosaavn": "jssearch",
-    }
+    providers_info = SEARCH_PROVIDERS
 
     def __init__(self, bot: BotCore):
         self.bot = bot

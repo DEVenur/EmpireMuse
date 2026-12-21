@@ -96,14 +96,20 @@ def _requester(track: Any, scene: Scene) -> Optional[dict[str, Any]]:
 # ---------------------------------------------------------------------- seções comuns
 
 
-def _has_cover(track: Any) -> bool:
+def cover_link(track: Any) -> Optional[str]:
+    """O endereço da capa, que nunca sai do bot: a tela pede a imagem pelo id da música. A do ao vivo é a da rádio, não a da faixa."""
     try:
-        return safe_link(track.thumb) is not None
+        return None if is_live(track) else safe_link(track.thumb)
     except KeyError:  # faixa sem capa no que o nó mandou
-        return False
+        return None
 
 
-def _item(track: Any, scene: Scene) -> dict[str, Any]:
+def _has_cover(track: Any) -> bool:
+    return cover_link(track) is not None
+
+
+def track_fields(track: Any) -> dict[str, Any]:
+    """A ficha da música sem dizer quem a pediu: a do player, a da fila e a de um resultado de busca."""
     stream = bool(track.is_stream)
     return {
         "id": track.unique_id,
@@ -113,9 +119,12 @@ def _item(track: Any, scene: Scene) -> dict[str, Any]:
         "stream": stream,
         "source": plain(track.info.get("sourceName"), SOURCE_MAX),
         "has_cover": _has_cover(track),
-        "requester": _requester(track, scene),
         "autoplay": bool(track.autoplay),
     }
+
+
+def _item(track: Any, scene: Scene) -> dict[str, Any]:
+    return {**track_fields(track), "requester": _requester(track, scene)}
 
 
 def track_section(scene: Scene) -> Optional[dict[str, Any]]:

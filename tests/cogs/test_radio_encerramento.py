@@ -26,9 +26,10 @@ async def test_the_pool_shutdown_closes_the_radios_before_closing_the_bots():
         lavalink_instance=None,
         usage=None,
         user_bans=None,
+        player_control=SimpleNamespace(aclose=AsyncMock(side_effect=lambda: order.append("player"))),
         radio=SimpleNamespace(manager=SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append("radio")))),
     )
 
     await BotPool.shutdown(pool)
 
-    assert order == ["radio", "bot"]
+    assert order == ["radio", "player", "bot"]

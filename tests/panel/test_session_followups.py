@@ -308,7 +308,11 @@ async def test_hardreset_descarta_as_respostas_guardadas_da_idempotency_key(back
     replies = IdempotencyStore(clock)
     noop = SimpleNamespace(purge_user=lambda user_id: None)
     ctx = SimpleNamespace(
-        idempotency=replies, authorizer=noop, member_authorizer=noop, activity_store=ActivitySessionStore()
+        idempotency=replies,
+        authorizer=noop,
+        member_authorizer=noop,
+        activity_store=ActivitySessionStore(),
+        player_search=SimpleNamespace(forget_all=lambda: None, forget_user=noop.purge_user),
     )
     register_user_listeners(store, ctx)
     ticket = replies.claim(USER.id, "k1", "f").ticket

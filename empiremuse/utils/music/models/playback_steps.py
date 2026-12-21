@@ -426,6 +426,7 @@ async def _pn_start(self, req):
         start_position = 0
 
     self.current = track
+    self.started_by = asyncio.current_task()
     self.last_update = 0
     self.last_position = start_position
     self.position_timestamp = 0

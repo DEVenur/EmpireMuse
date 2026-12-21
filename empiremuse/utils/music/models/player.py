@@ -143,6 +143,7 @@ class LavalinkPlayer(
         self._queue_updater_task: Optional[asyncio.Task] = None
         self.auto_skip_track_task: Optional[asyncio.Task] = None
         self.track_load_task: Optional[asyncio.Task] = None
+        self.started_by: Optional[asyncio.Task] = None  # a tarefa que já trocou a música atual pela que carregou
         self.native_yt: bool = True
         self.stage_title_event = False
         self.stage_title_template: str = kwargs.pop("stage_title_template", None) or DEFAULT_VOICE_TEMPLATE
