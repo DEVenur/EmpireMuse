@@ -383,6 +383,8 @@ class LavalinkPlayer(
         await super().set_pause(pause)
         if usage := usage_of(self.bot):
             usage.playback_paused(self.bot, self.guild.id, pause)
+        if counts := getattr(self.bot.pool, "track_counts", None):
+            counts.playback_paused(self.bot, self, pause)
         self.start_timestamp = (disnake.utils.utcnow() - datetime.timedelta(milliseconds=self.position)).timestamp()
         self.bot.dispatch("player_pause" if pause else "player_resume", player=self)
 
@@ -426,4 +428,6 @@ class LavalinkPlayer(
             usage.playback_ended(
                 self.bot, self.guild.id, "STOPPED"
             )  # sem TrackEnd ao destruir: fecha o evento de reprodução
+        if counts := getattr(self.bot.pool, "track_counts", None):
+            counts.playback_ended(self.bot, self)
         self.closing = self.bot.loop.create_task(self.process_destroy(force=force, inter=inter))

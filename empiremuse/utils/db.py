@@ -366,6 +366,14 @@ class LocalDatabase(BaseDB):
         """Sem TTL no TinyDB: a validade fica com a conferência no código de quem lê."""
         return None
 
+    async def add_one(self, id_, doc: dict, *, expire_at: datetime, db_name: str, collection: str) -> None:
+        """Soma 1 a ``n`` do documento, criado com ``doc`` se não existe. Sem TTL no TinyDB: quem usa poda pelo dia."""
+        table = self._connect[collection][db_name]
+        if stored := table.find_one({"_id": str(id_)}):
+            table.update_one({"_id": str(id_)}, {"$set": {"n": stored["n"] + 1}})
+        else:
+            table.insert_one({**doc, "_id": str(id_), "n": 1})
+
     async def delete_matching(self, filter: dict, *, db_name: str, collection: str) -> int:
         """Sem TTL no TinyDB não há o que limpar por filtro (a validade é conferida por quem lê): nada é apagado."""
         return 0
@@ -618,6 +626,12 @@ class MongoDatabase(BaseDB):
             if error.code in INDEX_DEFINITION_CODES:
                 raise IndexDefinitionConflict from error
             raise
+
+    async def add_one(self, id_, doc: dict, *, expire_at: datetime, db_name: str, collection: str) -> None:
+        """Soma 1 a ``n`` do documento, criado com ``doc`` se não existe; ``expire_at`` é o campo do índice TTL."""
+        await self._connect[collection][db_name].update_one(
+            {"_id": str(id_)}, {"$inc": {"n": 1}, "$setOnInsert": {**doc, "expire_at": expire_at}}, upsert=True
+        )
 
     async def delete_matching(self, filter: dict, *, db_name: str, collection: str) -> int:
         """Apaga os documentos que casam ``filter`` e devolve quantos. Só para coleção sem cache de documento (o cache por id não é tocado)."""

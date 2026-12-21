@@ -108,6 +108,9 @@ DEFAULT_CONFIG = {
     "USER_PLAYLISTS": False,
     "MAX_USER_PLAYLISTS": 25,
     "MAX_PLAYLIST_ITEMS": 200,
+    # Descobrir, no painel e na Activity: as mais tocadas do bot (que só conta com isto ligado), a parada e "para você". Desligado até a
+    # Política de Privacidade que fala da contagem estar publicada.
+    "PLAYER_DISCOVER": False,
     "EXTRA_HINTS": "",
     "HINT_RATE": 4,
     "IGNORE_SKINS": "",
@@ -414,6 +417,7 @@ def load_config():
         "FORCE_USE_DEEZER_CLIENT",
         "ENABLE_SONGREQUEST_MENTION",
         "USER_PLAYLISTS",
+        "PLAYER_DISCOVER",
     ]:
         if isinstance(
             CONFIG[i], bool
