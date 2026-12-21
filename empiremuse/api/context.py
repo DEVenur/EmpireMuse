@@ -23,6 +23,7 @@ from empiremuse.panel.services.radio_stations import StationsPage
 from empiremuse.panel.services.service import SettingsService
 from empiremuse.panel.services.tokens import SignedTokens
 from empiremuse.panel.sessions import ActivitySessionStore, SessionStore
+from empiremuse.player.discover import Discover
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.utils.music.player_covers import PlayerCovers
@@ -62,6 +63,7 @@ class ApiContext:
     linked_accounts: Optional[LinkedAccounts] = (
         None  # ``None``: as contas ligadas estão desligadas e as rotas não existem
     )
+    discover: Optional[Discover] = None  # ``None``: as listas de descobrir estão desligadas e as rotas não existem
     live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 
     def iso_at(self, store_instant: float) -> str:

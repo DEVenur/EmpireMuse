@@ -89,7 +89,7 @@ class Player:
 
     async def connect(self, channel_id, self_deaf=False):
         self.done.append(("connect", channel_id))
-        self.channel_id, self.guild.me.voice = channel_id, NS(channel=self.world.channel)
+        self.channel_id, self.guild.me.voice = channel_id, NS(channel=self.world.channel, mute=False, suppress=False)
 
     async def seek(self, position):
         self.done.append(("seek", position))
@@ -186,7 +186,11 @@ class World:
         )
         self.guild = NS(
             id=1,
-            me=NS(id=BOT_ID, voice=NS(channel=channel), guild_permissions=NS(move_members=False)),
+            me=NS(
+                id=BOT_ID,
+                voice=NS(channel=channel, mute=False, suppress=False),
+                guild_permissions=NS(move_members=False),
+            ),
             get_member=self.people.get,
             get_channel=lambda cid: channel if cid == channel.id else None,
             preferred_locale="pt-BR",

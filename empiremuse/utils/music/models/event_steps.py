@@ -203,11 +203,14 @@ async def _he_dispatch(self, event) -> None:
     """Despacha o evento do Lavalink com o contexto de log (bot e servidor) e as métricas do pool."""
     with log_context(bot=getattr(self.bot, "identifier", None), guild=self.guild.id):
         metrics = getattr(getattr(self.bot, "pool", None), "metrics", None)
+        counts = getattr(getattr(self.bot, "pool", None), "track_counts", None)
         if isinstance(event, wavelink.TrackEnd):
             if metrics:
                 metrics.track_ended(self.guild.id, str(getattr(event, "reason", "")))
             if (usage := usage_of(self.bot)) and _he_same_node(self, event):
                 usage.playback_ended(self.bot, self.guild.id, getattr(event, "reason", ""))
+            if counts and _he_same_node(self, event):
+                counts.playback_ended(self.bot, self)
             _he_log_track_event(self, f"Faixa terminada ({getattr(event, 'reason', '?')})", self.last_track)
             if (
                 not _he_live_radio(self, event)
@@ -220,6 +223,8 @@ async def _he_dispatch(self, event) -> None:
                 metrics.track_started(self.guild.id)
             if (usage := usage_of(self.bot)) and _he_same_node(self, event):
                 usage.playback_started(self.bot, self, self.current)
+            if counts and _he_same_node(self, event):
+                counts.playback_started(self.bot, self, self.current)
             _he_log_track_event(self, "Faixa iniciada", self.current)
             await _he_track_start(self, event)
             if (ports := _he_custom_ports(self)) is not None:

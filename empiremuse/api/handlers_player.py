@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, replace
 from typing import Any, Optional
 
@@ -25,7 +25,7 @@ from empiremuse.api.writes_player import (
     parse_resolve,
     parse_search,
 )
-from empiremuse.player.call import Call, look, others_in_queue, read_guild_data, resolve_call
+from empiremuse.player.call import call_songs, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.saved import saved_cover
 from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
@@ -107,6 +107,11 @@ class PlayerWriteHandler(DataHandler):
         """Para o que põe música na fila: sem a chave, um pedido repetido a poria duas vezes."""
         if IDEMPOTENCY_HEADER not in self.request.headers:
             raise validation_failed("idempotency_key")
+
+    def playing(self, track_ids: Collection[str]) -> dict[str, Any]:
+        """Destas músicas, as que estão agora na call da pessoa, por id."""
+        actor = self.actor()
+        return call_songs(self.ctx.pool, actor.user_id, actor.guild_id, track_ids)
 
     async def run_enqueue(self, body: Any, add: Callable[[list[bool]], Awaitable[Result]]) -> None:
         """Um pedido que põe música na fila. ``add`` recebe o ``touched`` do ``put_in_queue``: o que parou com a fila mudada não é feito
@@ -261,10 +266,10 @@ class PlayerCoverHandler(PlayerWriteHandler):
         if kind == "p":
             link = await self._saved(ident)
         else:
-            track = self._track(kind, ident)
-            if track is None and kind == "t":
+            link = self._found(kind, ident)
+            if link is None and kind == "t":
                 track = await self.ctx.pool.player_control.requested_track(self.actor(), ident)
-            link = cover_link(track) if track is not None else None
+                link = cover_link(track) if track is not None else None
         if link is None:
             raise not_found()
         cover = await self.ctx.player_covers.webp(link, COVER_SIZES[sizes[0]], int(self.session.user.id))
@@ -291,15 +296,15 @@ class PlayerCoverHandler(PlayerWriteHandler):
             raise ApiError(503, BOT_UNAVAILABLE) from None
         return next((saved_cover(item) for item in playlist.items if item.item_id == item_id), None)
 
-    def _track(self, kind: str, ident: str) -> Any:
-        actor = self.actor()
-        if kind == "r":
-            return self.ctx.player_refs.get(actor.user_id, ident)
-        call = resolve_call(self.ctx.pool, actor.user_id, actor.guild_id) if kind == "t" else None
-        if not isinstance(call, Call):
-            return None
-        songs = (call.player.current, *call.player.queue)
-        return next((song for song in songs if song is not None and song.unique_id == ident), None)
+    def _found(self, kind: str, ident: str) -> Optional[str]:
+        """A capa de uma música da call, de uma que a pessoa achou ou de uma que ela tirou de uma playlist."""
+        user_id = int(self.session.user.id)
+        if kind == "r" and (removed := self.ctx.player_refs.undo(user_id, ident)) is not None:
+            return saved_cover(removed)
+        track = self.ctx.player_refs.get(user_id, ident) if kind == "r" else None
+        if kind == "t":
+            track = self.playing({ident}).get(ident)
+        return cover_link(track) if track is not None else None
 
 
 def player_routes() -> list[tuple[str, Any, str]]:

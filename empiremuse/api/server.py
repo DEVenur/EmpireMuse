@@ -17,9 +17,11 @@ from empiremuse.api.handlers import HealthHandler, MetaHandler, SessionHandler, 
 from empiremuse.api.handlers_account import account_routes
 from empiremuse.api.handlers_connections import connection_routes
 from empiremuse.api.handlers_erasure import erasure_routes
+from empiremuse.api.handlers_favorites import favorites_routes
 from empiremuse.api.handlers_guilds import guild_routes
 from empiremuse.api.handlers_jukebox import jukebox_routes
 from empiremuse.api.handlers_player import player_routes
+from empiremuse.api.handlers_discover import discover_routes
 from empiremuse.api.handlers_playlists import playlist_routes
 from empiremuse.api.handlers_radio import radio_routes
 from empiremuse.api.handlers_member import member_routes
@@ -50,8 +52,9 @@ def build_api_app(ctx: ApiContext) -> tornado.web.Application:
             *station_routes(),
             *member_routes(),
             *player_routes(),
-            *(playlist_routes() if getattr(ctx, "playlists", None) is not None else ()),
+            *((*favorites_routes(), *playlist_routes()) if getattr(ctx, "playlists", None) is not None else ()),
             *(connection_routes() if getattr(ctx, "linked_accounts", None) is not None else ()),
+            *(discover_routes() if getattr(ctx, "discover", None) is not None else ()),
         ]
     ]
     return tornado.web.Application(

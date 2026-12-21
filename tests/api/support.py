@@ -27,12 +27,14 @@ from empiremuse.panel.sessions import ActivityPlace, ActivitySessionStore, Panel
 from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.linked_lists import LinkedLists
+from empiremuse.player.discover import Discover
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import parse_cover_hosts
 from empiremuse.rules.user_playlists import Limits
 from empiremuse.utils.music.player_covers import PlayerCovers
 from empiremuse.utils.user_connections import UserConnections
+from empiremuse.utils.track_counts import TrackCounts
 from empiremuse.utils.user_playlists import UserPlaylists
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
 
@@ -142,6 +144,8 @@ class ApiTestCase(AsyncHTTPTestCase):
         self.store = state.session_store
         self.oauth = FakeOAuth(self.settings)
         refs = RefStore(self.clock)
+        search = PlayerSearch(self.pool, refs, location=self.short_link, guard=self.guard_url)
+        self.counts = TrackCounts(self.pool, enabled=True, clock=self.clock, wall_clock=self.wall)
         self.ctx = ApiContext(
             settings=self.settings,
             keys=ServiceKeys(self.settings.service_key, self.settings.previous_key, self.settings.previous_expires_at),
@@ -171,7 +175,7 @@ class ApiTestCase(AsyncHTTPTestCase):
             ),
             member_authorizer=MemberAuthorizer(self.pool, clock=self.clock),
             player_refs=refs,
-            player_search=PlayerSearch(self.pool, refs, location=self.short_link, guard=self.guard_url),
+            player_search=search,
             player_covers=PlayerCovers(
                 parse_cover_hosts("i.ytimg.com"),
                 fetch=lambda url: self.cover_body(url),
@@ -182,6 +186,7 @@ class ApiTestCase(AsyncHTTPTestCase):
             ),
             playlists=self.make_playlists(),
             linked_accounts=self.make_linked_accounts(),
+            discover=Discover(self.pool, self.counts, refs, search.unsafe_links, clock=self.clock),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)
@@ -202,7 +207,7 @@ class ApiTestCase(AsyncHTTPTestCase):
 
     def make_pool(self):
         bot = SimpleNamespace(application_id=CLIENT_ID, is_ready=lambda: False, get_guild=lambda guild_id: None)
-        return SimpleNamespace(bots=[bot], database=None)
+        return SimpleNamespace(bots=[bot], database=None, last_fm=None)
 
     def advance(self, seconds: float) -> None:
         """Avança o relógio monótono do store e o de parede (as datas da resposta seguem os dois)."""

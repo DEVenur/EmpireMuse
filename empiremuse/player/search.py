@@ -20,7 +20,7 @@ from empiremuse.player.call import Call, resolve_call, voice_channel, voice_guil
 from empiremuse.player.refs import REFS_PER_USER, RefStore
 from empiremuse.player.results import Actor, Refused
 from empiremuse.player.seats import Seats
-from empiremuse.player.snapshot import plain, safe_link, track_fields
+from empiremuse.player.snapshot import found_item, plain
 from empiremuse.rules.cover import HostRule
 from empiremuse.rules.node_links import DEEZER, SPOTIFY
 from empiremuse.rules.player_links import DESTINATION_MAX, SHORT_HOSTS, PlayerLink, read_player_link, short_player_link
@@ -384,10 +384,7 @@ class PlayerSearch:
 
     def _items(self, user_id: int, tracks: Sequence[Any]) -> list[dict[str, Any]]:
         refs = self._refs.keep(user_id, tracks)
-        return [
-            {**track_fields(track), "requester": None, "url": safe_link(track.uri), "ref": ref}
-            for track, ref in zip(tracks, refs, strict=True)
-        ]
+        return [found_item(track, ref) for track, ref in zip(tracks, refs, strict=True)]
 
     def forget_user(self, user_id: int) -> None:
         """O apagamento de dados: para o pedido em curso e descarta as músicas achadas."""
