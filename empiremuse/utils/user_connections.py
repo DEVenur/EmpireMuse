@@ -150,9 +150,13 @@ class UserConnections:
             else:
                 rev = stored_rev(doc)
                 if not isinstance(rev, int):  # estragado: não há com o que comparar, e o documento é refeito
-                    await self._ask("delete_many", [str(user_id)])
-                    saved = not entries or await self._ask(
-                        "save_doc_cas", user_id, {"connections": entries, "rev": 1}, expected_rev=None
+                    # quem já não estava lá foi apagado por outro processo depois da leitura: nada volta sem ler de novo
+                    deleted = await self._ask("delete_many", [str(user_id)]) == 1
+                    saved = deleted and (
+                        not entries
+                        or await self._ask(
+                            "save_doc_cas", user_id, {"connections": entries, "rev": 1}, expected_rev=None
+                        )
                     )
                 elif entries:
                     new = {"connections": entries, "rev": rev + 1}

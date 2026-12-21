@@ -146,6 +146,24 @@ async def test_a_damaged_rev_does_not_keep_an_expired_account(world):
     assert await world.store.expire() == 0
 
 
+@pytest.mark.regression
+async def test_an_erasure_during_the_rebuild_of_a_damaged_document_is_not_undone(world, monkeypatch):
+    await world.store.replace(writer(world), [CHANNEL, PROFILE])
+    doc = await world.database.find_doc(ALVO, db_name=CONNECTIONS_DB, collection="global")
+    await gravar(world, "global", CONNECTIONS_DB, ALVO, {"connections": doc["connections"], "rev": "x"})
+    delete = world.database.delete_many
+
+    async def after_the_other_process(*args, **kwargs):
+        await delete(*args, **kwargs)  # o apagamento de outro processo, entre a leitura e este delete
+        return await delete(*args, **kwargs)
+
+    monkeypatch.setattr(world.database, "delete_many", after_the_other_process)
+
+    await world.store.disconnect(writer(world), "youtube")
+
+    assert await saved(world) == set()
+
+
 async def test_one_database_error_does_not_end_the_daily_sweep(world, monkeypatch):
     await world.store.replace(writer(world), [CHANNEL])
     world.parede.avancar(180 * DAY)
