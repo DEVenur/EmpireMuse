@@ -582,12 +582,19 @@ class JukeboxRadio(JukeboxStationMixin):
         _changed(player)
 
     async def _to_idle(self, player: Any, mode: Optional[RadioMode] = None) -> None:
-        """R → ocioso: sai de R e o player fica ocioso, SEM próximo item nem autoplay (§2.2)."""
+        """R → ocioso: sai de R e o player fica ocioso, SEM próximo item nem autoplay (§2.2). O resto da fila sai antes da primeira espera:
+        uma música que chega durante as esperas é um pedido novo e toca no lugar do ao vivo."""
         from empiremuse.utils.music.models.playback_steps import go_idle
 
-        await self._leave(player, mode)
+        live = player.current
         player.queue.clear()
-        await go_idle(player)
+        await self._leave(player, mode)
+        if not player.queue:
+            await go_idle(player)
+        elif live is not None and player.current is live:
+            await self._stop_live(player)
+        if player.queue and player.current is None:
+            await player.process_next()
 
     async def release(self, player: Any, mode: RadioMode) -> bool:
         """O player saiu de R por conta própria (a fila acabou, ⏭, ou uma música entrou no lugar do ao vivo). ``mode`` = o modo que o player
@@ -654,6 +661,10 @@ class JukeboxRadio(JukeboxStationMixin):
 
     async def _leave_and_stop(self, player: Any) -> None:
         await self._leave(player)
+        await self._stop_live(player)
+
+    @staticmethod
+    async def _stop_live(player: Any) -> None:
         player.last_track = None  # o fim (STOPPED) do ao vivo não leva a faixa ao histórico (m1)
         with suppress(Exception):
             await player.stop()  # o pedido segue e toca no lugar do ao vivo

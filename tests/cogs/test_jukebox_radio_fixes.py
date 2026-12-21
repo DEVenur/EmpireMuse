@@ -1481,3 +1481,25 @@ async def test_a_vote_given_while_the_radio_changes_does_not_stay_for_the_new_on
     world.clock.t += 60
     await world.radio.request_live(world.inter(world.members[10]), OTHER)
     assert player.radio_mode.uuid == OTHER and player.votes == SongVotes()
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["leave", "stop"])
+async def test_a_song_added_while_the_radio_ends_plays_instead_of_being_lost(world, monkeypatch, during):
+    """A saída da rádio espera o relay e o Lavalink; a música que entra nesse meio não some com a fila nem deixa o player ocioso."""
+    player = await on_air(world)
+    player.queue.append("sobra")
+    where = (world.relay, "revoke") if during == "leave" else (player, "stop")
+    works = getattr(*where)
+
+    async def with_a_song(*args):
+        monkeypatch.setattr(*where, works)
+        player.queue.append("pedida")
+        await works(*args)
+
+    monkeypatch.setattr(*where, with_a_song)
+    await world.radio.leave(world.members[10], player)
+
+    assert (player.radio_mode, player.current, list(player.queue)) == (None, "pedida", [])
