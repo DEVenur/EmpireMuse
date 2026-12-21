@@ -16,10 +16,13 @@ import pytest_asyncio
 from empiremuse.utils.music.audio_sources import spotify_profile
 from empiremuse.panel.services.service import SettingsService
 from empiremuse.panel.sessions import PanelUser, SessionStore
+from empiremuse.player.requests import Request
 from empiremuse.rules.erasure import ERASE_CONCURRENCY, ERASE_RECHECK_S, ErasureStatus
 from empiremuse.utils.erasure import ErasureBusy, ErasureRateLimited
 from empiremuse.utils.user_locks import UserLocks
 from tests.panel.helpers import https_config, load_settings
+from tests.support.player_world import World as CallWorld
+from tests.support.player_world import song
 from tests.support.erasure_world import (
     ALVO,
     BOT,
@@ -405,7 +408,7 @@ async def test_memoria_caches_rpc_e_sessoes_do_painel_so_do_alvo(mundo, monkeypa
     relatorio = await apagar(mundo)
 
     assert mundo.rpc_fechados == [ALVO, ALVO]  # passo 2 e passo 5
-    assert esquecidos == [ALVO]  # o desfazer da fila guarda músicas pedidas por ele
+    assert esquecidos == [ALVO, ALVO]  # passo 2 e passo 5: os pedidos ao DJ e o desfazer da fila
     assert fora_do_limite == [ALVO]  # o limite de leituras do Spotify guarda de quem foi cada uma
     assert mundo.pool.lastfm_sessions == {outro: {"sessionkey": "x"}} and mundo.pool.user_prefix_cache == {outro: "?"}
     assert [loja.get(sid) is None for sid in ids] == [True, True, True, False]
@@ -438,6 +441,25 @@ async def test_sessao_do_painel_criada_durante_a_execucao_tambem_e_destruida_no_
     await apagar(mundo)
 
     assert loja.destroy_user(str(ALVO)) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_um_pedido_ao_dj_feito_no_discord_durante_a_execucao_tambem_sai(mundo, monkeypatch):
+    call = CallWorld(people=2)
+    mundo.pool.player_control = call.service
+    limpar = mundo.service._clear_caches
+
+    def limpar_e_um_pedido_chega(user_id):
+        pedido = Request("r1", user_id, (song("x", user_id),), float("inf"), 0)
+        de_outro = Request("r2", PREFIXO_DO_ALVO, (song("y", PREFIXO_DO_ALVO),), float("inf"), 0)
+        call.player.requests.items = (pedido, de_outro)
+        limpar(user_id)
+
+    monkeypatch.setattr(mundo.service, "_clear_caches", limpar_e_um_pedido_chega)
+
+    assert (await apagar(mundo)).status is ErasureStatus.OK
+    assert [pedido.id for pedido in call.player.requests.items] == ["r2"]
 
 
 # ------------------------------------------------------------------------------------------------ R2 (ressurreição)
