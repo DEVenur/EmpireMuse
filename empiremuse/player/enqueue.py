@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 Connect = Callable[[Any], Awaitable[Any]]
 Answer = Optional[Callable[[Any, Done], Awaitable[Any]]]
+Gone = list[tuple[Any, int, Any]]  # o que saiu do histórico: a lista, o lugar e a música
 
 
 @dataclass(frozen=True)
@@ -48,11 +49,25 @@ class Order:
     on_write: Optional[Callable[[bool], Any]] = None
 
 
-def _forget_history(player: Any, ids: set[str]) -> None:
-    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só."""
+def _forget_history(player: Any, ids: set[str]) -> Gone:
+    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só. Devolve o que saiu, para o
+    ``_back_to_history``."""
+    gone: Gone = []
     for items in (player.played, player.failed_tracks):
-        if any(track.unique_id in ids for track in items):
+        found = [(items, position, track) for position, track in enumerate(items) if track.unique_id in ids]
+        if found:
             refill(items, [track for track in items if track.unique_id not in ids])
+            gone += found
+    return gone
+
+
+def _back_to_history(gone: Gone, ids: set[str]) -> None:
+    """As músicas ``ids`` voltam ao lugar em que estavam."""
+    for items, position, track in gone:
+        if track.unique_id in ids:
+            tracks = list(items)
+            tracks.insert(position, track)
+            refill(items, tracks)
 
 
 class EnqueueOps:
@@ -317,12 +332,19 @@ class EnqueueOps:
             waiting = {track.unique_id for track in before}
             queue, tracks = arrange(before, order.tracks, index, limit, may_move=dj)
             taken = list(enumerate(player.queue)) if order.replace else []
+            gone: Gone = []
 
             def take_back() -> None:
-                mine = {track.unique_id for track in tracks} - waiting
+                """Só o que ainda é deste pedido: a fila pode ter mudado enquanto o bot entrava."""
+                undo = player.queue_undo
+                swapped = order.replace and undo is not None and undo.id == ctx.fields["undo"]["id"]
+                old = waiting | {track.unique_id for _, track in taken}
+                mine = {track.unique_id for track in tracks} - (set() if swapped else old)
+                left = {track.unique_id for track in player.queue} & mine
                 rest = [track for track in player.queue if track.unique_id not in mine]
-                refill(player.queue, [*(track for _, track in taken), *rest])
-                if order.replace:
+                refill(player.queue, [*(track for _, track in taken), *rest] if swapped else rest)
+                _back_to_history(gone, left)
+                if swapped:
                     player.queue_undo = None
                 if order.on_write is not None:
                     order.on_write(False)
@@ -331,7 +353,7 @@ class EnqueueOps:
                 if order.on_write is not None:
                     order.on_write(True)
                 ctx.take_back = take_back
-                _forget_history(player, {track.unique_id for track in tracks})
+                gone += _forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
                 ctx.acted = True  # também se o começo da música, logo abaixo, falhar
             placed = "queue" if index is None else "now" if now else "position"

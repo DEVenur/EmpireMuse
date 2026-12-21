@@ -594,9 +594,49 @@ async def test_a_bot_that_does_not_enter_takes_out_only_the_songs_of_that_reques
     world = World(people=2, current=None, queue=[song("deles", 2)], dj_role={1})
     world.guild.me.voice = world.player.channel_id = None
     monkeypatch.setattr(Player, "connect", AsyncMock(side_effect=ConnectionError("detalhe")))
-    asked = [await world.do.enqueue(ME, new("x")), await world.do.enqueue(ME, new("y"), replace=True)]
-    assert [kind(result) for result in asked] == ["refused:bot_unavailable:join_failed"] * 2
+    asked = [
+        await world.do.enqueue(ME, new("x")),
+        await world.do.enqueue(ME, [*new("z"), song("deles", 2)], position=1),  # a dela, pedida de novo pelo DJ
+        await world.do.enqueue(ME, new("y"), replace=True),
+    ]
+    assert [kind(result) for result in asked] == ["refused:bot_unavailable:join_failed"] * 3
     assert [track.unique_id for track in world.player.queue] == ["deles"] and world.player.queue_undo is None
+
+
+@pytest.mark.regression
+async def test_songs_of_the_history_go_back_to_it_when_the_bot_does_not_enter(monkeypatch):
+    world = World(people=2, current=None, queue=[])
+    world.guild.me.voice = world.player.channel_id = None
+    played, failed = [song(uid, 2) for uid in "abc"], [song("d", 2), song("e", 1)]
+    world.player.played.extend(played)
+    world.player.failed_tracks.extend(failed)
+    monkeypatch.setattr(Player, "connect", AsyncMock(side_effect=ConnectionError("detalhe")))
+    asked = await world.do.enqueue(ME, [played[0], played[1], failed[0], *new("x")])
+    assert kind(asked) == "refused:bot_unavailable:join_failed" and not world.player.queue
+    assert (list(world.player.played), list(world.player.failed_tracks)) == (played, failed)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change, left", [("clear", (None, "")), ("undo", ("deles", "b"))])
+async def test_a_change_of_the_queue_while_the_bot_enters_stays(monkeypatch, change, left):
+    world = World(people=2, current=None, queue=[song("deles", 2), song("b", 2)], dj_role={1, 2})
+    world.guild.me.voice = world.player.channel_id = None
+
+    async def appears_and_falls(*_, **__):
+        world.guild.me.voice = NS(channel=world.channel)
+        if change == "clear":
+            changed = await world.do.queue_clear(OTHER, expected_queue=world.player.queue.version)
+        else:
+            changed = await world.do.queue_undo(ME, world.player.queue_undo.id)
+        assert isinstance(changed, Done)
+        world.guild.me.voice = None
+        raise ConnectionError
+
+    monkeypatch.setattr(Player, "connect", appears_and_falls)
+    assert kind(await world.do.enqueue(ME, new("b", "x"), replace=True)) == "refused:bot_unavailable:join_failed"
+    playing = getattr(world.player.current, "unique_id", None)
+    assert (playing, "".join(track.unique_id for track in world.player.queue)) == left
+    assert (world.player.queue_undo is not None) is (change == "clear")
 
 
 @pytest.mark.regression
