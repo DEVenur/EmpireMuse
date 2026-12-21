@@ -1038,6 +1038,21 @@ async def test_a_settings_read_that_hangs_refuses_the_radio_and_frees_the_player
     assert player.radio_vote is None
 
 
+@pytest.mark.regression
+async def test_named_dj_can_reconnect_the_radio_with_approval_on(monkeypatch):
+    world, play = empty_call(monkeypatch)
+    radio, _ = radio_world(monkeypatch)
+    world.pool.radio.jukebox.check_dj = radio.radio.check_dj
+    world.guild_data["queue_approval"] = True
+    player = world.bot.music.players[1] = world.player
+    player.channel_id = None
+    player.named_dj.add(ME.user_id)
+
+    assert kind(await world.service.radio_play(ME, UUID)) == "done"
+    assert world.created == [] and player.done == [("connect", world.channel.id)]
+    play.assert_awaited_once_with(world.people[ME.user_id], player, UUID)
+
+
 async def test_a_radio_refused_by_the_service_does_not_bring_the_bot(monkeypatch):
     world, play = empty_call(monkeypatch)
     world.pool.radio.jukebox.check_dj = AsyncMock(side_effect=RadioRefused(DJ_ONLY))
