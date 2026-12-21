@@ -312,7 +312,8 @@ def test_mongo_user_playlists_round_trip_against_a_real_mongod(monkeypatch):
 
 
 async def _ciclo_contagem_das_mais_tocadas(monkeypatch):
-    """S13: a soma num pedido só, o campo do TTL só na criação e os dois índices, num MongoDB de verdade."""
+    """S13: a soma num pedido só, o campo do TTL só na criação e os dois índices, num MongoDB de verdade. A música é de um dia que não
+    vence: o monitor do TTL usa o relógio do mongod, e um documento já vencido poderia sumir no meio do teste."""
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
@@ -325,13 +326,13 @@ async def _ciclo_contagem_das_mais_tocadas(monkeypatch):
     counts = store.TrackCounts(SimpleNamespace(database=banco), enabled=True, wall_clock=lambda: 1_700_000_000.0)
     musica = Item("a" * 32, "youtube", "Música", "Artista", 1000, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     try:
-        await asyncio.gather(*(counts._save("2023-11-14", musica) for _ in range(5)))
+        await asyncio.gather(*(counts._save("2099-11-14", musica, 0) for _ in range(5)))
         table = banco._connect[nome][store.COUNTS_DB]
         [doc] = [each async for each in table.find()]
         indexes = await table.index_information()
 
-        assert (doc["_id"], doc["n"], doc["title"]) == (f"2023-11-14:{musica.item_id}", 5, "Música")
-        assert doc["expire_at"].replace(tzinfo=UTC) == datetime(2023, 12, 19, tzinfo=UTC)
+        assert (doc["_id"], doc["n"], doc["title"]) == (f"2099-11-14:{musica.item_id}", 5, "Música")
+        assert doc["expire_at"].replace(tzinfo=UTC) == datetime(2099, 12, 19, tzinfo=UTC)
         assert indexes["expire_at_1"]["expireAfterSeconds"] == 0 and "day_1" in indexes
 
         table_docs = [
@@ -345,7 +346,7 @@ async def _ciclo_contagem_das_mais_tocadas(monkeypatch):
 
         await counts.hide(store.Hidden(musica.item_id, musica.url))
         assert [row.key for row in await counts.hidden()] == [musica.item_id]
-        await counts._prune("2023-12-19")
+        await counts._prune("2099-12-19")
         assert await table.count_documents({}) == 0
     finally:
         await banco._connect.drop_database(nome)

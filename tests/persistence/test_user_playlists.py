@@ -185,6 +185,15 @@ async def test_the_copy_has_the_songs_and_its_own_name_and_version(world):
     assert (copy.name, copy.items, copy.rev, copy.id != mine.id) == ("Festa boa (2)", (SONG,), 1, True)
 
 
+async def test_a_copy_that_passes_the_limit_of_songs_is_refused_and_the_original_stays(world):
+    mine = await world.store.create(writer(world), "Festa", [song(n) for n in range(3)])
+    world.store.limits = Limits(3, 2)  # a configuração baixou
+
+    with pytest.raises(PlaylistFull):
+        await world.store.copy(writer(world), mine.id)
+    assert await saved(world) == {mine.id}
+
+
 async def test_a_database_failure_says_only_the_type(world, monkeypatch, caplog):
     async def fails(*args, **kwargs):
         raise RuntimeError("mongodb://segredo")
@@ -257,6 +266,43 @@ async def test_the_second_pass_takes_what_came_back_and_keeps_what_is_new(world)
     await world.service.wait_rechecks()
 
     assert await saved(world) == {new.id}
+
+
+async def test_a_playlist_made_after_the_erasure_stays_even_with_the_clock_set_back(world):
+    old = await world.store.create(writer(world), "Antiga")
+    doc = await world.database.find_doc(old.id, db_name=PLAYLISTS_DB, collection="global")
+    world.parede.avancar(1)
+    await world.service.erase_user(ALVO, source="slash")
+
+    await gravar(world, "global", PLAYLISTS_DB, old.id, dict(doc))  # outro processo gravou de volta o que tinha lido
+    world.parede.avancar(-30)  # o relógio de parede voltou
+    world.relogio.avancar(1)
+    new = await world.store.create(writer(world), "Depois do apagamento")
+    world.gate.set()
+    await world.service.wait_rechecks()
+
+    assert await saved(world) == {new.id}
+
+
+async def test_a_playlist_made_between_two_erasures_written_back_late_leaves_even_with_the_clock_set_back(world):
+    await world.store.create(writer(world), "Antiga")
+    world.parede.avancar(1)
+    await world.service.erase_user(ALVO, source="slash")
+    world.parede.avancar(-30)  # o relógio de parede voltou entre os dois apagamentos
+    world.relogio.avancar(1)
+    between = await world.store.create(writer(world), "Entre os dois")
+    doc = await world.database.find_doc(between.id, db_name=PLAYLISTS_DB, collection="global")
+    world.parede.avancar(1)
+    world.relogio.avancar(1)
+    await world.service.erase_user(ALVO, source="slash")
+
+    await gravar(
+        world, "global", PLAYLISTS_DB, between.id, dict(doc)
+    )  # outro processo gravou de volta o que tinha lido
+    world.gate.set()
+    await world.service.wait_rechecks()
+
+    assert await saved(world) == set()
 
 
 # ---------------------------------------------------------------------- favoritas

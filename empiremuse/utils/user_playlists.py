@@ -26,6 +26,7 @@ from empiremuse.rules.user_playlists import (
     Item,
     Limits,
     Playlist,
+    PlaylistFull,
     apply_ops,
     copy_name,
     favorites_from_doc,
@@ -167,6 +168,10 @@ class UserPlaylists:
     async def copy(self, writer: Writer, playlist_id: str) -> Playlist:
         async with self._writing(writer):
             source = await self.get(writer.user_id, playlist_id)
+            if (
+                len(source.items) > self.limits.items
+            ):  # a original passou do limite quando ele baixou: a cópia não nasce acima dele
+                raise PlaylistFull
             others = await self._room(writer.user_id)
             return await self._insert(writer, copy_name(source.name, others), source.items)
 
@@ -177,7 +182,7 @@ class UserPlaylists:
             changed = change(current)
             if current.favorites and changed.playlist == current:
                 return changed  # só pediu para pôr o que já estava nelas
-            new = self._next(changed.playlist)
+            new = self._next(changed.playlist, writer.user_id)
             if not await self._save(writer.user_id, new, rev):
                 await self._lost(writer.user_id, playlist_id)
             return changed._replace(playlist=new)
@@ -193,7 +198,7 @@ class UserPlaylists:
                     return changed
                 if not current.rev:
                     await self._index()
-                new = self._next(changed.playlist)
+                new = self._next(changed.playlist, writer.user_id)
                 if await self._save(writer.user_id, new, current.rev or None):
                     return changed._replace(playlist=new)
         raise PlaylistsUnavailable
@@ -233,7 +238,7 @@ class UserPlaylists:
 
     async def _insert(self, writer: Writer, name: str, items: tuple[Item, ...]) -> Playlist:
         await self._index()
-        now = self._now_ms()
+        now = self._now_ms(writer.user_id)
         writer.on_write()
         for _ in range(ID_TRIES):
             new = Playlist(new_id(), name, items, 1, now, now)
@@ -241,8 +246,8 @@ class UserPlaylists:
                 return new
         raise PlaylistsUnavailable
 
-    def _next(self, playlist: Playlist) -> Playlist:
-        now = self._now_ms()
+    def _next(self, playlist: Playlist, user_id: int) -> Playlist:
+        now = self._now_ms(user_id)
         return replace(
             playlist, rev=playlist.rev + 1, created_at=playlist.created_at if playlist.rev else now, updated_at=now
         )
@@ -271,5 +276,6 @@ class UserPlaylists:
             logger.warning("Playlists: o banco falhou em %s (%s)", method, type(error).__name__)
             raise PlaylistsUnavailable from error
 
-    def _now_ms(self) -> int:
-        return int(self._wall_clock() * 1000)
+    def _now_ms(self, user_id: int) -> int:
+        """Nunca antes do fim de um apagamento da pessoa: com o relógio de volta, a passada 2 levaria a playlist nova."""
+        return self._pool.erasure_tombstones.not_before(user_id, int(self._wall_clock() * 1000))

@@ -133,6 +133,23 @@ async def test_a_song_sent_again_from_the_middle_does_not_start_a_new_count(live
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("heard", "counted"), [(90, 0), (200, 1)])
+async def test_a_session_resumed_paused_at_the_start_counts_only_what_is_heard_after_the_pause(live, heard, counted):
+    world = live.worlds[0]
+    world.player.current = live.track
+    world.player.connect = AsyncMock()
+    await PlayerSession.update_player(
+        NS(voice_check=AsyncMock()), world.player, world.channel, True, 0, has_members=True
+    )
+    await live.event(world, wavelink.TrackStart, track=live.track)
+    live.now += 500
+    await world.player.set_pause(False)
+    await live.finish(world, heard)
+
+    assert live.total() == counted
+
+
+@pytest.mark.asyncio
 async def test_the_silence_while_there_is_no_node_is_not_listening(live):
     world = live.worlds[0]
     await started(live)

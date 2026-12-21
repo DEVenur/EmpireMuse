@@ -293,7 +293,7 @@ def _move(items: list[Item], op: Move) -> None:
     place = _place(items, op.item_id)
     if op.item_id != op.before_id:  # antes dela mesma: fica onde está
         moved = items.pop(place)
-        items.insert(_place(items, op.before_id), moved)
+        items.insert(_place(items, op.before_id, "before_id"), moved)
 
 
 def apply_ops(playlist: Playlist, ops: Sequence[Op], limit: int) -> Changed:
