@@ -18,6 +18,8 @@ from empiremuse.panel.sessions import ManagedGuild, PanelUser
 DISCORD_API = "https://discord.com/api/v10"
 AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
 OAUTH_SCOPE = "identify guilds"
+CONNECTIONS_SCOPE = "identify connections"  # só para ligar as contas, num consentimento à parte do login
+ISSUER = "https://discord.com"  # o ``iss`` de toda resposta de autorização do Discord (RFC 9207, desde 2026-10-14)
 PROMPT_NONE = "none"  # login silencioso: o padrão de todo login
 PROMPT_CONSENT = "consent"  # a pessoa reconfirma no Discord (só para apagar dados)
 _PROMPTS = frozenset({PROMPT_NONE, PROMPT_CONSENT})
@@ -67,16 +69,25 @@ class DiscordOAuthClient:
         self._client_id = client_id
         self._session_factory = session_factory
 
-    def authorize_url(self, state: str, code_challenge: str, prompt: str = PROMPT_NONE) -> str:
+    def authorize_url(
+        self,
+        state: str,
+        code_challenge: str,
+        prompt: str = PROMPT_NONE,
+        *,
+        scope: str = OAUTH_SCOPE,
+        redirect_uri: Optional[str] = None,
+    ) -> str:
+        """``redirect_uri``: o do login, se não vier outro."""
         if prompt not in _PROMPTS:
             raise ValueError("prompt inválido")
         query = urlencode(
             {
                 "response_type": "code",
                 "client_id": self._client_id,
-                "scope": OAUTH_SCOPE,
+                "scope": scope,
                 "state": state,
-                "redirect_uri": self._settings.redirect_uri,
+                "redirect_uri": redirect_uri or self._settings.redirect_uri,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",
                 "prompt": prompt,
@@ -84,7 +95,8 @@ class DiscordOAuthClient:
         )
         return f"{AUTHORIZE_URL}?{query}"
 
-    async def exchange_code(self, code: str, code_verifier: str) -> str:
+    async def exchange_code(self, code: str, code_verifier: str, *, redirect_uri: Optional[str] = None) -> str:
+        """``redirect_uri``: o mesmo da ``authorize_url`` que gerou o código."""
         data = await self._request(
             "POST",
             "/oauth2/token",
@@ -93,7 +105,7 @@ class DiscordOAuthClient:
                 "client_secret": self._settings.oauth_client_secret,
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": self._settings.redirect_uri,
+                "redirect_uri": redirect_uri or self._settings.redirect_uri,
                 "code_verifier": code_verifier,
             },
         )
@@ -114,6 +126,13 @@ class DiscordOAuthClient:
         )
         if not isinstance(data, list):
             raise DiscordOAuthError("Resposta inesperada do Discord ao ler os servidores.")
+        return data
+
+    async def fetch_connections(self, access_token: str) -> list[Any]:
+        """As contas de outros serviços que a pessoa tem no Discord (pede o escopo ``connections``)."""
+        data = await self._request("GET", "/users/@me/connections", headers=_bearer(access_token))
+        if not isinstance(data, list):
+            raise DiscordOAuthError("Resposta inesperada do Discord ao ler as contas ligadas.")
         return data
 
     async def revoke(self, access_token: str) -> None:
