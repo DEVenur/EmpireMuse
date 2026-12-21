@@ -258,3 +258,27 @@ async def test_the_last_refused_request_removes_the_player_its_creator_left_to_i
         assert kind(asked) == ("done" if stays else "refused:not_in_voice")
         world.player.current = None  # a música pode já ter acabado quando o próximo é recusado
     assert world.player.done == (["next"] if plays else ["destroy"]) and len(world.created) == 1
+
+
+async def test_a_song_asked_on_the_player_of_a_refused_radio_stays(monkeypatch):
+    """Quem pede uma música com o player já na call conta com ele: a recusa de quem o criou não o desfaz no meio do pedido."""
+    world, jukebox = world_with_buttons(monkeypatch)
+    song_asked, read = asyncio.Event(), world.bot.get_data
+
+    async def play_live(*_, **__):
+        await song_asked.wait()
+        raise RadioRefused("radio.live.not_found")
+
+    async def slow_read(*args, **kwargs):
+        song_asked.set()
+        await asyncio.wait({radio})
+        return await read(*args, **kwargs)
+
+    jukebox.play_live = play_live
+    radio = asyncio.create_task(by_service(world, 1))
+    await settle()
+    assert world.player.done == [("connect", 50)]
+    world.bot.get_data = slow_read
+    asked = await world.do.enqueue(Actor(2, guild_id=1), new())
+    assert radio.result() == "refused:radio_unavailable:not_found" and isinstance(asked, Done)
+    assert world.player.done == [("connect", 50), "next"] and world.player.current.unique_id == "x"
