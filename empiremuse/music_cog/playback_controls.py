@@ -11,6 +11,7 @@ from empiremuse.player.results import Done, Result, Voted
 from empiremuse.player.service import track_id_of
 from empiremuse.rules.i18n import fit
 from empiremuse.utils.music.checks import (
+    drop_dj,
     check_voice,
     has_source,
     is_dj,
@@ -429,6 +430,8 @@ class PlaybackControlsMixin:
             raise GenericError(player.tr("jukebox.radio.loop_refused"))  # o ao vivo não tem fim (A6)
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
+        if player.current.info["extra"].get("track_loops") == value:
+            drop_dj(inter)  # a repetição já era esta
         player.current.info["extra"]["track_loops"] = value
 
         txt = [

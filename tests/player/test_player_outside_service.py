@@ -5,12 +5,13 @@ import asyncio
 from contextlib import AsyncExitStack
 from copy import copy
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import disnake
 import pytest
 
 from empiremuse.cogs.music import Music
+from empiremuse.music_cog import radio_guard
 from empiremuse.music_cog.player_control import actor_of, refusal
 from empiremuse.player.results import Refused
 from empiremuse.utils.music import checks
@@ -157,6 +158,17 @@ def rule_world(who, restricted):
     return world
 
 
+CLEAR = dict.fromkeys(("song_author", "user", "playlist", "min_duration", "max_duration", "amount"))
+CLEAR |= {"duplicates": False, "range_start": 0, "range_end": 0, "absent_members": False}
+
+
+def queue_world():
+    tracks = [song("a", 2), song("b", 2)]
+    for track in tracks:
+        vars(track).update(author="Artista", thumb="", playlist_name="", playlist_url="")
+    return World(people=2, queue=tracks)
+
+
 async def ask(world, inter=None, **kwargs):
     return await checks.check_player_perm(inter or click(world, 1), world.bot, NS(send=AsyncMock()), **kwargs)
 
@@ -215,6 +227,60 @@ async def test_the_end_of_a_command_is_what_promotes():
     await ask(world, inter, by_command=True)
     await Music.accept_dj_after_command(world.cog(Music), inter)
     assert world.player.dj == {1}
+
+
+@pytest.mark.parametrize("moved", [False, True])
+async def test_connecting_the_bot_to_the_call_it_is_already_in_promotes_nobody(moved):
+    world = World(people=2)
+    other = NS(id=51, guild=world.guild, permissions_for=lambda member: NS(connect=True, speak=True))
+    target = other if moved else world.channel
+    world.channel.permissions_for = lambda member: NS(connect=True, speak=True, move_members=False)
+    world.guild.me.guild, world.player.connect = world.guild, AsyncMock()
+    world.bot.config["GUILD_DEAFEN_WARN"] = False
+    world.bot.get_channel = lambda cid: target
+    inter = click(world, 1, disnake.ApplicationCommandInteraction, application_command=NS(name="connect"))
+    await ask(world, inter, by_command=True)
+    with patch("empiremuse.music_cog.play_entry.can_connect"):
+        await Music.connect.callback(world.cog(Music), inter, target)
+    await checks.accept_dj(inter, by_command=True)
+    assert world.player.dj == ({1} if moved else set())
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_a_request_dropped_at_the_radio_confirmation_promotes_nobody(confirmed):
+    """Vale para o pedido do embed, o ``/readd`` e o pedido digitado: todos passam por esta confirmação."""
+    world, inter = rule_world("nobody", restricted=False), None
+    world.player.radio_mode = NS()
+    world.pool.radio.jukebox = NS(leave_preview=AsyncMock(return_value=object()), leave_for_music=AsyncMock())
+    inter = click(world, 1)
+    await ask(world, inter)
+    with (
+        patch.object(radio_guard, "_ask", AsyncMock(return_value=NS() if confirmed else None)),
+        patch.object(radio_guard, "_close", AsyncMock()),
+    ):
+        assert await radio_guard.confirm_leave_radio(world.pool, world.bot, inter, world.player) is confirmed
+    await checks.accept_dj(inter)
+    assert world.player.dj == ({1} if confirmed else set())
+
+
+@pytest.mark.parametrize(("song_name", "position", "changes"), [("b", 1, True), ("a", 1, False)])
+async def test_moving_a_song_to_the_place_it_already_has_promotes_nobody(song_name, position, changes):
+    world = queue_world()
+    inter = click(world, 1, disnake.ApplicationCommandInteraction)
+    await ask(world, inter, by_command=True)
+    await Music.do_move(world.cog(Music), inter, position=position, song_name=f"Música {song_name}")
+    await checks.accept_dj(inter, by_command=True)
+    assert world.player.dj == ({1} if changes else set())
+
+
+@pytest.mark.parametrize(("song_name", "removes"), [("Música a", True), ("inexistente", False)])
+async def test_clearing_the_queue_without_removing_a_song_promotes_nobody(song_name, removes):
+    world = queue_world()
+    inter = click(world, 1, disnake.ApplicationCommandInteraction)
+    await ask(world, inter, by_command=True)
+    await Music.clear.callback(world.cog(Music), inter, **CLEAR | {"song_name": song_name})
+    await checks.accept_dj(inter, by_command=True)
+    assert world.player.dj == ({1} if removes else set())
 
 
 # ---------------------------------------------------------------------- a resposta adiada

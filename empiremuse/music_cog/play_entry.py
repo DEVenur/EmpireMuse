@@ -10,7 +10,9 @@ from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.i18n import localized
 from empiremuse.utils.branding import asset_url
 from empiremuse.utils.client import BotCore
+from empiremuse.player.call import bot_channel
 from empiremuse.utils.music.checks import (
+    drop_dj,
     check_voice,
     has_player,
     is_dj,
@@ -240,6 +242,9 @@ class PlayEntryMixin:
 
             if not perms.connect or not perms.speak:
                 raise MissingVoicePerms(channel)
+
+            if channel == bot_channel(bot, guild_id):
+                drop_dj(ctx)  # o bot já estava nesta call
 
             await player.connect(channel.id, self_deaf=True)
 

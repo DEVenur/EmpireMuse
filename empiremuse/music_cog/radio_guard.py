@@ -180,7 +180,25 @@ async def confirm_leave_radio(
     stopped_key: str = "jukebox.radio.leave.stopped",
 ) -> bool:
     """``True`` = o pedido segue (fora de R, a rádio parou, ou já tinha parado). ``False`` = parar em silêncio (cancelado, expirado, votação
-    aberta ou recusa no clique: a mensagem já disse). ``GenericError`` = recusa direta, sem confirmação."""
+    aberta ou recusa no clique: a mensagem já disse), e o pedido não promove ninguém a DJ. ``GenericError`` = recusa direta, sem confirmação."""
+    from empiremuse.utils.music.checks import drop_dj
+
+    proceed = await _leave_radio(pool, bot, inter, player, wait_for=wait_for, clock=clock, stopped_key=stopped_key)
+    if not proceed:
+        drop_dj(inter)
+    return proceed
+
+
+async def _leave_radio(
+    pool: Any,
+    bot: Any,
+    inter: Any,
+    player: Any,
+    *,
+    wait_for: Optional[Callable[..., Awaitable[Any]]],
+    clock: Callable[[], float],
+    stopped_key: str,
+) -> bool:
     from empiremuse.rules.radio_mode import Decision
     from empiremuse.utils.radio.jukebox_radio import Refused
 

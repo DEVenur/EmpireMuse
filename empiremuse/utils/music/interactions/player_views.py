@@ -203,6 +203,7 @@ class QueueInteraction(disnake.ui.View):
                 player: LavalinkPlayer = self.bot.music.players[self.user.guild.id]
 
                 move_func = None
+                before = [*player.queue, *player.queue_autoplay]
 
                 try:
                     player.queue.remove(self.current_track)
@@ -217,7 +218,8 @@ class QueueInteraction(disnake.ui.View):
                 if move_func:
                     move_func((int(inter.text_values["queue_move_position"]) or 1) - 1, self.current_track)
                     player.update = True
-                    await accept_dj(inter)
+                    if before != [*player.queue, *player.queue_autoplay]:
+                        await accept_dj(inter)
 
                 self.update_pages(reset_page=False)
 

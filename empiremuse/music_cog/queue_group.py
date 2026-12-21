@@ -9,6 +9,7 @@ from disnake.ext import commands
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.i18n import localized
 from empiremuse.utils.music.checks import (
+    drop_dj,
     check_voice,
     has_player,
     is_dj,
@@ -617,6 +618,8 @@ class QueueGroupMixin:
         )
         await _qm_filters(self, req)
 
+        before = [*req.player.queue, *req.player.queue_autoplay]
+
         await _qm_range(self, req)
 
         if not req.tracklist:
@@ -627,6 +630,9 @@ class QueueGroupMixin:
 
         for req.t in reversed(req.tracklist):
             req.insert_func(req.position - 1, req.t)
+
+        if before == [*req.player.queue, *req.player.queue_autoplay]:
+            drop_dj(inter)  # as músicas já estavam nesta posição
 
         await _qm_filter_texts(self, req)
 

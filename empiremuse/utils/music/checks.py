@@ -863,6 +863,11 @@ async def check_player_perm(inter, bot: BotCore, channel, guild_data: dict = Non
     return True
 
 
+def drop_dj(source) -> None:
+    """O pedido terminou sem erro e sem mudar nada: ninguém entra em ``player.dj`` por ele."""
+    _DJ_GRANTS.pop(_request_id(source), None)
+
+
 async def accept_dj(source, *, by_command: bool = False) -> None:
     """A ação do pedido foi até o fim: se ela passou por ``check_player_perm`` numa call sem DJ, quem agiu entra em ``player.dj``.
     ``by_command``: só o fim do comando foi visto, o que não basta para quem pode terminar sem agir (o ``/play`` cancelado)."""
