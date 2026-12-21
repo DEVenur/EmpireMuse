@@ -15,7 +15,7 @@ from typing import Any
 from empiremuse.player.votes import call_listeners
 from empiremuse.rules.group_taste import Taste, drop_song, forget_person, group_of, refuse, song_played
 from empiremuse.utils.music.models.helpers import logger
-from empiremuse.utils.music.models.next_song import Choice, choose_song, names_of, song_of
+from empiremuse.utils.music.models.next_song import Choice, choose_song, names_of, song_of, title_of
 
 
 class PlayerTasteMixin:
@@ -76,15 +76,15 @@ class PlayerTasteMixin:
     def refuse_current(self: Any) -> None:
         """A call não quis a música de agora: só conta na primeira metade dela."""
         track = self.current
-        if track is None or (names := names_of(track)) is None or not 0 <= self.position * 2 < track.duration:
+        if track is None or not 0 <= self.position * 2 < track.duration:
             return
-        self.taste = refuse(self.taste, names)
+        self.taste = refuse(self.taste, title_of(track))
         self.drop_suggestion()
 
     def refuse_suggestions(self: Any, tracks: Iterable[Any]) -> None:
         """Sugestões tiradas antes de tocar: não voltam neste player, e outra é escolhida."""
-        for names in filter(None, map(names_of, tracks)):
-            self.taste = drop_song(self.taste, names)
+        for track in tracks:
+            self.taste = drop_song(self.taste, title_of(track))
         self.renew_suggestion()
 
     # ------------------------------------------------------------------ a próxima
@@ -147,8 +147,10 @@ class PlayerTasteMixin:
 
     async def next_suggestion(self: Any) -> Choice:
         """A próxima música, agora: a que já está pronta, a que está sendo escolhida ou uma nova. Vazia se um pedido chegou no meio."""
-        if (unplayed := names_of(self._handed_over)) is not None:
-            self.taste = drop_song(self.taste, unplayed)  # foi entregue e não tocou (sem áudio): não é sorteada de novo
+        if self._handed_over is not None:
+            self.taste = drop_song(
+                self.taste, title_of(self._handed_over)
+            )  # foi entregue e não tocou (sem áudio): não é sorteada de novo
         self._handed_over = None
         if (task := self._suggestion_task) is not None:
             await asyncio.wait({task})

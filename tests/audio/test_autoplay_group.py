@@ -132,6 +132,7 @@ async def test_the_failure_shown_in_the_channel_goes_to_the_log_by_type_only(loa
         await _aq_report_failure(world.player, error)
 
     assert type(error).__name__ in caplog.text and "spotify" not in caplog.text
+    assert [record.levelname for record in caplog.records] == ["WARNING" if load_error else "ERROR"]
     world.player.text_channel.send.assert_awaited_once()
 
 
