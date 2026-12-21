@@ -959,7 +959,7 @@ paths:
       operationId: linkAccounts
       summary: Liga as contas, com a volta do consentimento
       description: |
-        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** O painel entrega aqui, sem mudar, o `code`, o `state` e o `iss` que o Discord mandou para `<EXTERNAL_PANEL_URL>/auth/connections/callback`. O bot confere que o `state` é o desta sessão (uso único, 10 minutos) e que o `iss` é o do Discord, lê a conta e as contas ligadas dela uma vez e revoga o token, que nunca é guardado. Só ficam as do YouTube e do Spotify que estão verificadas, não revogadas e visíveis para todos no perfil do Discord. A lista nova **troca a de antes inteira**: ligar de novo é também como se atualiza; uma lista vazia diz que nenhuma conta serviu.
+        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** O painel entrega aqui, sem mudar, o `code`, o `state` e o `iss` que o Discord mandou para `<EXTERNAL_PANEL_URL>/auth/connections/callback`. O bot confere que o `state` é o desta sessão (uso único, 10 minutos) e que o `iss` é o do Discord, lê a conta e as contas ligadas dela uma vez e revoga o token, que nunca é guardado. Só ficam as do YouTube e do Spotify que estão verificadas, não revogadas e visíveis para todos no perfil do Discord. A lista nova **troca a de antes inteira**: ligar de novo é também como se atualiza; uma lista vazia diz que nenhuma conta serviu. A conta que a pessoa desligou enquanto este pedido esperava o Discord fica de fora, e a resposta traz só o que ficou guardado.
 
         `400` com `fields`: `state` (de outra sessão, já usado ou vencido, sem dizer qual), `iss` ou `code`. Depois de qualquer falha com o `state` certo, o painel começa de novo pelo `authorize`. Divide com o `authorize` e o desligamento o limite de 6 por minuto por pessoa.
       security:
@@ -5577,7 +5577,7 @@ components:
               description: "Códigos estáveis do que o apagamento remove (o texto é do painel). O `enum` lista os valores desta versão do bot; dentro da v1 podem entrar valores novos (mudança aditiva, ver Versão no topo), e quem consome não pode recusar um valor que não conhece: mostra o texto genérico."
               items:
                 type: string
-                enum: [preferences, lastfm_and_scrobbles, saved_queue, radio_favorites, radio_editor_ids, sessions]
+                enum: [preferences, lastfm_and_scrobbles, saved_queue, radio_favorites, radio_editor_ids, playlists, linked_accounts, sessions]
             keeps:
               type: array
               description: "Códigos estáveis do que fica. O `enum` lista os valores desta versão do bot; dentro da v1 podem entrar valores novos (mudança aditiva, ver Versão no topo), e quem consome não pode recusar um valor que não conhece: mostra o texto genérico. `guild_join_leave_notices`: os avisos de que o bot entrou num servidor ou saiu dele, com o nome e o ID de quem é dono do servidor, ficam por 6 meses (183 dias)."

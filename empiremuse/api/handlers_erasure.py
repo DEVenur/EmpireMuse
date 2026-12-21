@@ -48,7 +48,16 @@ CONFIRMATION_WORDS = frozenset({CONFIRMATION_WORD, "DELETE"})
 
 # O resumo é só código estável (o texto de usuário final é do painel, §4 erro): o que o apagamento remove e o que fica.
 SUMMARY = {
-    "erases": ["preferences", "lastfm_and_scrobbles", "saved_queue", "radio_favorites", "radio_editor_ids", "sessions"],
+    "erases": [
+        "preferences",
+        "lastfm_and_scrobbles",
+        "saved_queue",
+        "radio_favorites",
+        "radio_editor_ids",
+        "playlists",  # estes dois sempre, com os recursos ligados ou não: o apagamento cobre os dois
+        "linked_accounts",
+        "sessions",
+    ],
     "keeps": [
         "access_and_security_logs",
         "live_player_records",
