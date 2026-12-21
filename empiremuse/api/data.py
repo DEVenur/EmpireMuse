@@ -19,6 +19,7 @@ from empiremuse.api.errors import (
 from empiremuse.api.idempotency import (
     KEY_PATTERN,
     IdempotencyConflict,
+    IdempotencyUnknown,
     Reply,
     request_fingerprint,
 )
@@ -89,13 +90,19 @@ class DataHandler(ApiHandler):
         *,
         replayable: bool = True,
         keep: Callable[[Reply], bool] = lambda reply: True,
+        scope: str = "",
+        wrote: Callable[[], bool] = lambda: False,
+        refusal_undoes: bool = True,
     ) -> None:
         """Executa uma escrita já autorizada. Com ``Idempotency-Key`` (e ``replayable``), a mesma chave com o mesmo pedido
         repete a resposta de sucesso; com outro pedido, ou com o original ainda em andamento, é ``409``.
 
         ``replayable=False`` (o token novo do RPC, que só pode sair uma vez) ignora a chave: o bot nunca guarda segredo.
         ``keep`` decide, pela resposta que a escrita DE FATO deu, se ela fica guardada para repetição (a resposta sai de
-        qualquer jeito); o que não fica guardado libera a chave.
+        qualquer jeito); o que não fica guardado libera a chave. ``scope``: o servidor do pedido, quando ele não está no caminho.
+        ``wrote``, para a escrita sem versão esperada: ela pode ter gravado? Se sim e ela foi cancelada ou falhou sem uma recusa, a chave
+        fica presa e a repetição é ``409`` com ``reason: unknown``, em vez de gravar de novo. ``refusal_undoes=False``: uma recusa depois de
+        ``wrote`` não desfaz a gravação, então também prende.
         """
         key = self._idempotency_key() if replayable else None
         # houve ``await`` desde o ``prepare``: um apagamento ou banimento pode ter derrubado a sessão
@@ -107,9 +114,11 @@ class DataHandler(ApiHandler):
                 raise ApiError(401, SESSION_EXPIRED)
             self.send(reply)
             return
-        fingerprint = request_fingerprint(self.request.method, self.request.path, body)
+        fingerprint = request_fingerprint(self.request.method, self.request.path, body, scope)
         try:
             claim = self.ctx.idempotency.claim(self.session.user.id, key, fingerprint)
+        except IdempotencyUnknown:
+            raise ApiError(409, CONFLICT, details={"reason": "unknown"}) from None
         except IdempotencyConflict:
             raise ApiError(409, CONFLICT) from None
         if claim.replay is not None:
@@ -117,12 +126,17 @@ class DataHandler(ApiHandler):
             self.send(claim.replay)
             return
         reply: Optional[Reply] = None
+        refused = False
         try:
             reply = await work()
             if not self.session_alive():
-                reply = None  # a sessão acabou durante a escrita: nada fica guardado
+                reply = None  # a sessão acabou durante a escrita: a resposta não fica guardada
+        except ApiError:
+            refused = refusal_undoes
+            raise
         finally:
-            self.ctx.idempotency.settle(claim.ticket, reply if reply is not None and keep(reply) else None)
+            kept = reply if reply is not None and keep(reply) else None
+            self.ctx.idempotency.settle(claim.ticket, kept, wrote=not refused and wrote())
         if reply is None:
             raise ApiError(401, SESSION_EXPIRED)
         self.send(reply)

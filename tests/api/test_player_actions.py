@@ -2,11 +2,14 @@
 estado (PT-08), e nada do que decide vindo do corpo."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from empiremuse.api.data import DataHandler
+from empiremuse.api.idempotency import IdempotencyStore, IdempotencyUnknown, request_fingerprint
 from empiremuse.api.player_results import DETAILS, STATUS, refusal
 from empiremuse.player.refs import REF_TTL_S, REFS_PER_USER, RefStore
 from empiremuse.player.results import Actor, Done, Refused, Voted
@@ -14,7 +17,7 @@ from empiremuse.player.service import track_id_of
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkPlaylist
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
-from tests.api.support import ApiTestCase, body_of, error_code
+from tests.api.support import SERVICE_KEY, ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
 from tests.support.live_world import LiveWorld, tune
 from tests.support.player_world import song
@@ -259,6 +262,42 @@ class ActionsTest(PlayerWriteCase):
         assert (other.code, error_code(other)) == (409, "conflict")
         assert self.world.player.done.count("track_end") == 1
 
+    @pytest.mark.regression
+    def test_a_mesma_chave_em_outro_servidor_nao_repete_a_resposta_do_primeiro(self):
+        self.enter(dj_role={ME})
+        headers = {"Idempotency-Key": "chave-da-acao-1"}
+        here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)
+
+        first = self.act("volume", session=here, headers=headers, value=50)
+        again = self.act("volume", session=here, headers=headers, value=50)
+        other = self.act("volume", session=there, headers=headers, value=50)
+
+        assert (first.code, again.headers["Idempotent-Replayed"]) == (200, "true")
+        assert (other.code, error_code(other)) == (409, "conflict")
+
+    @pytest.mark.regression
+    def test_a_votacao_de_radio_aberta_traz_o_estado_e_nao_fica_pendente(self):
+        self.enter()
+
+        class Jukebox:
+            async def leave(self, member, player):
+                raise RadioRefused("jukebox.radio.vote.opened")
+
+            def vote_view(self, player):
+                return SimpleNamespace(votes=1, needed=2)
+
+        self.world.player.radio_mode = object()
+        self.pool.radio.jukebox = Jukebox()
+
+        body = body_of(self.act("radio_leave"))
+
+        assert body == {
+            "result": "voted",
+            "vote": {"action": "radio_leave", "votes": 1, "needed": 2},
+            "track_id": "atual",
+            "queue_version": self.world.player.queue.version,
+        }
+
     def test_as_acoes_tem_balde_proprio_e_a_radio_tem_o_dela(self):
         self.enter()
         codes = [self.act("volume", value=50).code for _ in range(11)]
@@ -417,7 +456,8 @@ class QueueTest(PlayerWriteCase):
         assert (done["added"], done["skipped"], entered) == (300, 0, [f"Música m{n}" for n in range(300)])
         assert (undone.code, [track.unique_id for track in world.player.queue]) == (200, ["b", "c", "d"])
 
-    def test_o_bot_que_falha_ao_entrar_deixa_a_musica_na_fila_e_nao_convida_a_repetir(self):
+    @pytest.mark.regression
+    def test_o_bot_que_nao_entra_na_call_diz_isso_e_nada_fica_na_fila(self):
         world = self.enter(current=None, queue=[])
         world.without_player()
         cog = world.bot.get_cog("Music")
@@ -434,13 +474,87 @@ class QueueTest(PlayerWriteCase):
 
         cog.build_player = cannot_connect
         refs = self.refs("x")
-        with self.assertLogs("empiremuse.api.handlers_player", "ERROR") as logs:
-            first, again = body_of(self.ask(*refs)), body_of(self.ask(*refs))
+        with self.assertLogs("empiremuse.player.enqueue", "ERROR") as logs:
+            first = self.ask(*refs)
+        left = dict(world.bot.music.players)
+        cog.build_player = build
+        again = body_of(self.ask(*refs))
 
         assert "GenericError" in logs.output[0] and "sem conexão de voz" not in "".join(logs.output)
-        assert (first["added"], first["pending"]) == (1, True)
-        assert first == again
-        assert len(world.player.queue) == 1
+        assert (first.code, body_of(first)["error"]["code"]) == (503, "bot_unavailable")
+        assert body_of(first)["error"]["details"] == {"reason": "join_failed"} and left == {}
+        assert (again["added"], world.player.current.single_title) == (1, "Música x")
+
+    @pytest.mark.regression
+    def test_o_pedido_interrompido_enquanto_o_bot_entra_pode_ser_repetido(self):
+        world = self.enter(current=None, queue=[])
+        world.without_player()
+        cog, enqueue = world.bot.get_cog("Music"), world.service.enqueue
+        build, refs, running, connecting = cog.build_player, self.refs("x"), [], asyncio.Event()
+
+        async def recorded(*args, **kw):
+            running.append(asyncio.current_task())
+            return await enqueue(*args, **kw)
+
+        async def never_connects(*args, **kw):
+            async def connect(*_, **__):
+                connecting.set()
+                await asyncio.Event().wait()
+
+            player = await build(*args, **kw)
+            player.connect = connect
+            return player
+
+        async def interrupted():
+            """O pedido, parado enquanto o bot entra; devolve o que estava na fila nessa hora."""
+            headers = {
+                "Authorization": f"Bearer {SERVICE_KEY}",
+                "X-EM-Session": token,
+                "Content-Type": "application/json",
+                "Idempotency-Key": "chave-de-teste-1",
+            }
+            body = json.dumps({"items": [{"ref": ref} for ref in refs]})
+            asked = asyncio.ensure_future(
+                self.http_client.fetch(self.get_url(QUEUE), method="POST", headers=headers, body=body)
+            )
+            await asyncio.wait({asked, asyncio.ensure_future(connecting.wait())}, return_when=asyncio.FIRST_COMPLETED)
+            queued = len(world.player.queue)
+            running[0].cancel()
+            await asyncio.wait({running[0]})
+            return queued
+
+        token, cog.build_player = self.token(), never_connects
+        with patch.object(world.service, "enqueue", recorded):
+            queued = self.io_loop.run_sync(interrupted)
+        cog.build_player = build
+        again = self.ask(*refs)
+
+        assert (queued, running[0].cancelled(), again.code) == (1, True, 200)
+        assert body_of(again)["added"] == 1
+
+    @pytest.mark.regression
+    def test_o_pedido_que_parou_depois_de_mudar_a_fila_nao_e_feito_de_novo(self):
+        world = self.enter(dj_role={ME})
+        refs, body = self.refs("x"), {"replace": True, **fila(world)}
+        with patch("empiremuse.player.enqueue.remember_undo", side_effect=RuntimeError("falha")):
+            first = self.ask(*refs, **body)
+        version = world.player.queue.version
+
+        again = self.ask(*refs, **body)
+
+        assert (first.code, again.code, error_code(again)) == (500, 409, "conflict")
+        assert body_of(again)["error"]["details"] == {"reason": "unknown"}
+        assert world.player.queue.version == version
+
+    @pytest.mark.regression
+    def test_a_confirmacao_de_sair_da_radio_diz_de_que_player_ela_e(self):
+        world = self.enter(current=None, radio_mode=object())
+        asked = body_of(self.ask(*self.refs("x")))["error"]
+
+        assert (asked["code"], asked["details"]) == (
+            "radio_confirm_required",
+            {"queue_version": world.player.queue.version},
+        )
 
     def test_uma_falha_antes_da_fila_e_um_erro(self):
         self.enter()
@@ -483,6 +597,7 @@ class WriteContractTest(PlayerWriteCase):
                     call(path, status, headers=key, **ok)
             with patch.object(self.world.service, op, side_effect=RuntimeError("falha")):
                 call(path, 500, headers=key, **ok)
+            key = {"Idempotency-Key": f"outra-chave-{op}"}  # a de um pedido que pode ter valido fica presa
             with patch("empiremuse.api.base.sessions_available", return_value=False):
                 call(path, 503, headers=key, **ok)
             call(path, 200, headers=key, **ok)
@@ -496,6 +611,36 @@ class WriteContractTest(PlayerWriteCase):
 
         with patch.object(self.world.service, "volume", refuses):
             assert self.act("volume", value=50).code == 500
+
+
+@pytest.mark.regression
+def test_uma_escrita_cancelada_so_prende_a_chave_se_pode_ter_gravado():
+    async def run(wrote):
+        store = IdempotencyStore(lambda: 0.0)
+        handler = SimpleNamespace(
+            _idempotency_key=lambda: "chave-de-teste-1",
+            session_alive=lambda: True,
+            request=SimpleNamespace(method="POST", path=QUEUE),
+            session=SimpleNamespace(user=SimpleNamespace(id=str(ME))),
+            ctx=SimpleNamespace(idempotency=store),
+        )
+
+        writing = asyncio.Event()
+
+        async def work():
+            writing.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(DataHandler.run_write(handler, {}, work, wrote=lambda: wrote))
+        await writing.wait()
+        task.cancel()
+        await asyncio.wait({task})
+        assert task.cancelled()
+        return store.claim(str(ME), "chave-de-teste-1", request_fingerprint("POST", QUEUE, {}))
+
+    assert asyncio.run(run(False)).ticket is not None
+    with pytest.raises(IdempotencyUnknown):
+        asyncio.run(run(True))
 
 
 @pytest.mark.regression

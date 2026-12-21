@@ -125,6 +125,7 @@ class PlayerPlaybackMixin:
 
             await _pn_start(self, req)
         except Exception as e:
+            self.started_by = None  # a música não começou: até a próxima, o player ainda carrega
             req.error_code = log_unexpected_error(logger, e, "reprodução da música")
 
             embed = disnake.Embed(description=fit(self.tr("player.an_error_occurred_while_playing.description"), 4096))

@@ -1065,6 +1065,40 @@ async def test_votes_given_on_a_radio_do_not_follow_to_what_plays_next(world, ch
 
 
 @pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["to_idle", "to_songs", "to_radio"])
+async def test_the_live_end_during_the_vote_message_edit_starts_nothing(world, change):
+    """O fim do ao vivo chega enquanto o Discord fecha a mensagem do voto: o que tocava já parou, e nada começa no lugar."""
+    player = await leave_vote(world)
+    player.current = live = player.radio_mode.track
+    started, edited, answer = [], asyncio.Event(), asyncio.Event()
+
+    async def slow_edit(**_):
+        if player.current is live and player.radio_mode is None:
+            started.append("autoplay")  # fora do modo rádio, o fim da faixa que ainda toca segue o caminho de música
+        edited.set()
+        await answer.wait()
+
+    player.messages[0].edit = AsyncMock(side_effect=slow_edit)
+    dj = world.add(member(20, world.channel, admin=True))
+    world.clock.t += SWITCH_COOLDOWN_S
+    run = {
+        "to_idle": lambda: world.radio.leave(dj, player),
+        "to_songs": lambda: world.radio.leave_for_music(dj, player),
+        "to_radio": lambda: world.radio.request_live(world.inter(dj), OTHER),
+    }[change]
+    change_task = asyncio.create_task(run())
+    await asyncio.wait_for(edited.wait(), 5)
+    await settle()
+    assert player.stopped == 1 and started == [] and world.relay.revoked == ["tok1"]
+    assert change_task.done()  # a transição não espera o Discord
+    answer.set()
+    await change_task
+    assert player.radio_vote is None and player.messages[0].edit.await_args.kwargs["components"] == []
+
+
+@pytest.mark.critical
 @pytest.mark.asyncio
 async def test_the_back_already_decided_leaves_the_radio_without_another_gate(world):
     player = await on_air(world)
