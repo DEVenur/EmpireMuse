@@ -18,6 +18,7 @@ DEFAULT_PLAYLISTS, MAX_PLAYLISTS = 25, 100
 DEFAULT_ITEMS, MAX_ITEMS = 200, 500  # o documento inteiro tem de caber no do MongoDB (16 MiB) com folga
 MAX_OPS = 50
 REV_MAX = 10**9
+AT_MAX = 253_402_300_799_999  # o fim do ano 9999, a última data que se escreve
 
 _ID = re.compile(r"[0-9a-f]{16}", re.ASCII)
 
@@ -135,6 +136,11 @@ def _count(value: Any) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
+def _instant(value: Any) -> Optional[int]:
+    at = _count(value)
+    return at if at is not None and at <= AT_MAX else None
+
+
 def _read_item(raw: Any) -> Optional[Item]:
     if not isinstance(raw, Mapping) or not is_id(raw.get("item_id")):
         return None
@@ -155,10 +161,10 @@ def from_doc(doc: Any) -> Optional[Playlist]:
         return None
     raw = doc.get("items")
     items = {item.item_id: item for item in map(_read_item, raw if isinstance(raw, list) else ()) if item is not None}
-    created = _count(doc.get("created_at")) or 0
+    created = _instant(doc.get("created_at")) or 0
     name = fit_name(doc.get("name"), "Playlist")
     return Playlist(
-        doc["_id"], name, tuple(items.values()), doc["rev"], created, _count(doc.get("updated_at")) or created
+        doc["_id"], name, tuple(items.values()), doc["rev"], created, _instant(doc.get("updated_at")) or created
     )
 
 

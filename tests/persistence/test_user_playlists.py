@@ -29,6 +29,14 @@ async def world(tmp_path, monkeypatch):
     monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path / "runtime"))
     world = montar_mundo(tmp_path)
     world.store = UserPlaylists(world.pool, Limits(3, 5), wall_clock=world.parede)
+    query = world.database.query_data
+
+    async def as_on_the_network(*args, **kwargs):  # o banco local nunca cede a vez, e o lock não faria falta
+        docs = await query(*args, **kwargs)
+        await asyncio.sleep(0)
+        return docs
+
+    monkeypatch.setattr(world.database, "query_data", as_on_the_network)
     yield world
     for task in list(world.service._tasks):
         task.cancel()
@@ -107,14 +115,34 @@ async def test_a_change_by_another_process_between_the_read_and_the_write_is_a_c
     assert (await world.store.get(ALVO, mine.id)).name == "De outro processo"
 
 
-async def test_creating_and_copying_at_once_do_not_pass_the_limit(world):
+async def test_a_change_by_another_process_between_the_read_and_the_delete_is_a_conflict(world, monkeypatch):
+    mine = await world.store.create(writer(world), "Festa")
+    delete = world.database.delete_doc_cas
+
+    async def late(playlist_id, **kwargs):
+        doc = await world.database.find_doc(playlist_id, db_name=PLAYLISTS_DB, collection="global")
+        changed = {**doc, "name": "De outro processo", "rev": 2}
+        await world.database.save_doc_cas(
+            playlist_id, changed, expected_rev=1, db_name=PLAYLISTS_DB, collection="global"
+        )
+        return await delete(playlist_id, **kwargs)
+
+    monkeypatch.setattr(world.database, "delete_doc_cas", late)
+
+    with pytest.raises(PlaylistConflict) as conflict:
+        await world.store.delete(writer(world), mine.id, 1)
+    assert conflict.value.current == 2
+    assert await saved(world) == {mine.id}
+
+
+@pytest.mark.parametrize("copying", [False, True], ids=["create", "copy"])
+async def test_requests_at_once_do_not_pass_the_limit(world, copying):
     mine = await world.store.create(writer(world), "Festa", [SONG])
 
-    results = await asyncio.gather(
-        *(world.store.create(writer(world), "Outra") for _ in range(2)),
-        *(world.store.copy(writer(world), mine.id) for _ in range(2)),
-        return_exceptions=True,
-    )
+    def ask():
+        return world.store.copy(writer(world), mine.id) if copying else world.store.create(writer(world), "Outra")
+
+    results = await asyncio.gather(*(ask() for _ in range(4)), return_exceptions=True)
 
     assert [type(result) for result in results].count(TooManyPlaylists) == 2
     assert len(await saved(world)) == 3
@@ -139,6 +167,15 @@ async def test_a_database_failure_says_only_the_type(world, monkeypatch, caplog)
     with pytest.raises(PlaylistsUnavailable):
         await world.store.all(ALVO)
     assert "RuntimeError" in caplog.text and "segredo" not in caplog.text
+
+
+async def test_an_unreadable_document_leaves_a_count_in_the_log_and_nothing_of_it(world, caplog):
+    mine = await world.store.create(writer(world), "Festa")
+    await gravar(world, "global", PLAYLISTS_DB, "quebrada", {"owner": str(ALVO), "rev": 0, "name": "Particular"})
+
+    assert await world.store.all(ALVO) == [mine]
+    assert "1 documento" in caplog.text
+    assert not any(text in caplog.text for text in ("quebrada", "Particular", str(ALVO)))
 
 
 async def test_the_erasure_takes_all_of_the_person_and_nothing_of_the_others(world):

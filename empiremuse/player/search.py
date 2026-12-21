@@ -245,9 +245,10 @@ class PlayerSearch:
         for check in checks:
             check.add_done_callback(self._link_checks.discard)
         done, _ = await asyncio.wait(checks, timeout=self._links_wait_s)
-        return frozenset(
-            url for check, group in checks.items() if check not in done or not check.result() for url in group
-        )
+        bad = [group for check, group in checks.items() if check not in done or not check.result()]
+        if bad:  # só a conta: o site é o artista, e a playlist é particular
+            logger.warning("Links guardados: %d de %d sites recusados ou não conferidos a tempo", len(bad), len(checks))
+        return frozenset(url for group in bad for url in group)
 
     async def _safe_site(self, url: str, deadline: float) -> bool:
         """A consulta que passa do prazo não é cancelada: ela segura a vaga até terminar. A que ainda espera a vaga desiste."""
@@ -256,8 +257,7 @@ class PlayerSearch:
                 return False
             try:
                 await self._guard(url)
-            except UnsafeUrl as error:
-                log_refusal(error)
+            except UnsafeUrl:
                 return False
             return True
 

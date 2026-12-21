@@ -452,8 +452,12 @@ _RT_RESTARTED = object()
 _RT_QUERY_FAILED = object()
 
 
-def _rt_cache_key(track):
-    return f"{track.info['sourceName']}:{track.author}-{track.single_title}"
+def _rt_cache_key(track, direct):
+    """Tudo o que a busca usa: o link, quando é ele que vai ao nó (``direct``); senão os textos e o ISRC de ``_rt_provider_queries``."""
+    source = track.info["sourceName"]
+    if direct:
+        return ("link", source, track.uri)
+    return ("text", source, tuple(track.authors), track.single_title, track.info.get("isrc"))
 
 
 def _rt_provider_queries(self, track):
@@ -515,10 +519,10 @@ def _rt_drop_youtube_providers(self):
     self.native_yt = False
 
 
-def _rt_cached_result(self, track):
+def _rt_cached_result(self, req):
     """Resultado guardado para esta faixa por outro servidor, ou `None` (vazio conta como ausente)."""
 
-    return self.bot.pool.partial_track_cache.get(_rt_cache_key(track)) or None
+    return self.bot.pool.partial_track_cache.get(req.cache_key) or None
 
 
 async def _rt_query_results(self, track, query, req):
@@ -626,7 +630,7 @@ def _rt_cache_selected_result(self, track, req):
     rejected = _rt_rejected(track)
     if rejected and source:
         source = [t for t in source if t.id not in rejected]
-    self.bot.pool.partial_track_cache[_rt_cache_key(track)] = source
+    self.bot.pool.partial_track_cache[req.cache_key] = source
 
 
 def _rt_apply_selected_track(track, selected_track):

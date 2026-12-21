@@ -39,6 +39,7 @@ from empiremuse.utils.music.models.autoqueue_steps import (
     _aq_queue_results,
     _rt_apply_selected_track,
     _rt_cache_selected_result,
+    _rt_cache_key,
     _rt_cached_result,
     _rt_pick_candidate,
     _rt_query_results,
@@ -140,7 +141,8 @@ class PlayerAutoqueueMixin:
                 return
 
             search_queries, direct = search
-            req.cached = _rt_cached_result(self, track)
+            req.cache_key = _rt_cache_key(track, direct)
+            req.cached = _rt_cached_result(self, req)
 
             for query in search_queries:
                 result = await _rt_query_results(self, track, query, req)

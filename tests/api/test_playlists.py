@@ -59,9 +59,13 @@ class PlaylistCase(ApiTestCase):
 
     def setUp(self):
         super().setUp()
+        self.checked, self.while_checking = [], None
         self.mine, self.theirs = self.new_session(), self.new_session(user_id=str(OTHER))
 
     async def guard_url(self, url):
+        self.checked.append(url)
+        if self.while_checking is not None:
+            self.while_checking()
         if "proibida" in url:
             raise UnsafeUrl("proibida.bandcamp.com")
 
@@ -238,6 +242,17 @@ class PlaylistStoreTest(PlaylistCase):
         activity = self.new_activity_session()
         assert (self.ask("GET", "/export", session=activity).code, self.ask("GET", session=activity).code) == (401, 200)
 
+    @pytest.mark.regression
+    def test_uma_data_enorme_no_banco_nao_derruba_as_respostas(self):
+        playlist = self.new(songs=(1,))
+        table = self.pool.database._connect["global"]["user_playlists"]
+        table.update_one({"_id": playlist}, {"$set": {"created_at": 10**18, "updated_at": 10**400}})
+
+        answers = [self.ask("GET", path) for path in ("", f"/{playlist}", "/export")]
+
+        assert [answer.code for answer in answers] == [200] * 3
+        assert body_of(answers[1])["updated_at"] == "1970-01-01T00:00:00Z"
+
     def test_a_capa_de_uma_musica_guardada_e_so_da_dona(self):
         playlist, webp = self.new(songs=(1,)), b"RIFF\x0e\0\0\0WEBP" + bytes(10)
         path = f"/player/covers/p/{playlist}.{self.items(playlist)[0]['item_id']}?s=96"
@@ -301,6 +316,30 @@ class PlaylistPlayTest(PlaylistCase):
             self.tamper(playlist, index, url=f"https://proibida.bandcamp.com/track/{index}")
         response = self.play(playlist, key="chave-todas-ruins")
         assert (response.code, error_code(response), self.queue()) == (422, "url_refused", [])
+
+    @pytest.mark.regression
+    def test_a_call_e_as_regras_do_pedido_vem_antes_da_conferencia_dos_links(self):
+        playlist, turns = self.new(songs=(1, 2)), iter(range(9))
+
+        def refused(**body):
+            response = self.play(playlist, key=f"chave-da-ordem-{next(turns)}", **body)
+            return error_code(response), self.checked
+
+        assert refused(replace=True, expected_queue="de-antes") == ("queue_changed", [])
+        self.world.player.radio_mode = SimpleNamespace()
+        assert refused() == ("radio_confirm_required", [])
+        self.world.player.radio_mode = None
+        self.world.bot.config["QUEUE_MAX_ENTRIES"] = 1
+        assert refused() == ("queue_full", [])
+        self.world.leave(ME)
+        assert refused() == ("not_in_voice", [])
+
+    def test_a_sessao_que_acaba_durante_a_conferencia_nao_poe_nada_na_fila(self):
+        playlist = self.new(songs=(1,))
+        self.while_checking = lambda: self.store.destroy_api(self.mine)
+
+        assert error_code(self.play(playlist)) == "session_expired"
+        assert (len(self.checked), self.queue()) == (1, ["https://example.com/antes"])
 
     def test_a_fonte_e_os_dados_do_no_guardados_nao_sao_usados(self):
         playlist = self.new(songs=(1,))
@@ -430,7 +469,7 @@ class PlaylistRoutesTest(PlaylistCase):
         assert {item for item in documented(SPEC) if item[1].startswith(BASE)} == self.got
 
     def call(self, status, method, path, body=None, **kw):
-        for name in ("playlists_read", "playlists_write", "player_resolve", "player_queue"):
+        for name in ("playlists_read", "playlists_write", "playlists_export", "player_resolve", "player_queue"):
             getattr(self.ctx.limits, name)._hits.clear()
         response = self.ask(method, path, body, **kw)
         assert response.code == status, (method, path, response.body)
@@ -440,6 +479,7 @@ class PlaylistRoutesTest(PlaylistCase):
         """Os status que toda rota tem: sessão, limite, banco fora, falha inesperada, corpo, dono e a chave ocupada."""
         key = {"key": "chave-dos-status"} if path.endswith("/play") else {}
         bucket = "playlists_read" if method == "GET" else "playlists_write"
+        bucket = "playlists_export" if path == "/export" else bucket
         spent = SimpleNamespace(allow=lambda user_id: False, retry_after=lambda user_id: 1, _hits={})
         self.call(401, method, path, body, session="nenhuma", **key)
         with patch.object(self.ctx.limits, bucket, spent):
@@ -474,6 +514,13 @@ class PlaylistRoutesTest(PlaylistCase):
 
         assert reads == [200] * 60 + [429]
         assert writes == [400] * 30 + [429]
+
+    @pytest.mark.regression
+    def test_a_exportacao_tem_o_proprio_limite_de_cada_pessoa(self):
+        codes = [self.ask("GET", "/export").code for _ in range(6)]
+
+        assert codes == [200] * 5 + [429]
+        assert (self.ask("GET").code, self.ask("GET", "/export", session=self.theirs).code) == (200, 200)
 
     def test_importar_e_tocar_gastam_tambem_o_limite_do_player(self):
         playlist = self.new()
