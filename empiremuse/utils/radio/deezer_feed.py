@@ -1,0 +1,98 @@
+"""Os hits de um gênero pronto da rádio personalizada, pela API pública do Deezer (sem chave).
+
+Um gênero junta duas listas, cada uma com a popularidade de agora (``rank``) que o Deezer dá a cada música:
+
+- as músicas mais tocadas de cada artista grande do gênero (``artist/<id>/top``): os clássicos e o que eles lançaram agora;
+- a parada do gênero no Brasil (``chart/<id>/tracks``), se o catálogo indica uma: o que está nas paradas. Quem não é do gênero sai (``rules.radio_hits.of_genre``).
+
+Balde, cache, corpo e log: ``track_feed.py``. O texto de fora passa por ``clean_title``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any
+
+from empiremuse.rules.radio_genres import Genre, chart_strangers
+from empiremuse.rules.radio_hits import GENRE_PER_ARTIST, GENRE_POOL_MAX, Hit, build_hits, of_genre
+from empiremuse.rules.text import clean_title
+from empiremuse.utils.radio.track_feed import TEXT_LIMIT, FeedResult, FeedUnavailable, Row, TrackFeed
+
+if TYPE_CHECKING:
+    from empiremuse.utils.client import BotPool
+
+DEEZER_URL = "https://api.deezer.com/"
+ARTIST_LIMIT = 25  # pedidas por artista: sobra para tirar as versões repetidas e as participações
+CHART_LIMIT = 100
+
+Fetch = Callable[[str, dict[str, str]], Awaitable[Mapping[str, Any]]]
+
+
+class DeezerUnavailable(FeedUnavailable):
+    pass
+
+
+def _number(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _parse(items: object) -> list[Row]:
+    """``[id do artista, artista, título, popularidade]`` de cada música válida; o que não tem essa forma é ignorado."""
+    found: list[Row] = []
+    for item in items if isinstance(items, list) else []:
+        artist = item.get("artist") if isinstance(item, Mapping) else None
+        if not isinstance(artist, Mapping):
+            continue
+        artist_id, rank = _number(artist.get("id")), _number(item.get("rank"))
+        name, title = clean_title(artist.get("name"), 1, TEXT_LIMIT), clean_title(item.get("title"), 1, TEXT_LIMIT)
+        if artist_id is not None and rank is not None and name and title:
+            found.append([artist_id, name, title, rank])
+    return found
+
+
+class DeezerFeed(TrackFeed):
+    source = "Deezer"
+    unavailable = DeezerUnavailable
+
+    def __init__(self, pool: BotPool, *, fetch: Fetch | None = None, **clocks: Any) -> None:
+        super().__init__(pool, **clocks)
+        self._fetch = fetch or self._http_json
+
+    async def _http_json(self, path: str, params: dict[str, str]) -> Mapping[str, Any]:
+        return await self._get_json(DEEZER_URL + path, params)
+
+    async def _hits(self, key: str, path: str, limit: int) -> list[Hit]:
+        async def load() -> tuple[list[Row], bool]:
+            await self._take()
+            data = await self._fetch(path, {"limit": str(limit)})
+            rows = _parse(data.get("data"))
+            if not rows:  # o Deezer responde 200 também no erro (limite, id que sumiu): a última lista boa não pode ser trocada por nada
+                raise DeezerUnavailable
+            return rows, False
+
+        rows, _ = await self._rows(f"deezer:{key}", load)
+        return [Hit(*row) for row in rows if len(row) == 4]
+
+    async def genre_tracks(self, genre: Genre) -> FeedResult:
+        """Os hits do gênero, do maior para o menor. Uma lista que o Deezer não entregou agora não derruba a estação: vale o resto. Só se NADA veio é
+        que ``DeezerUnavailable`` sobe."""
+        roster = {artist.id for artist in genre.artists}
+        hits: list[Hit] = []
+        complete = True
+        for artist_id in roster:
+            try:
+                found = await self._hits(f"artist:{artist_id}", f"artist/{artist_id}/top", ARTIST_LIMIT)
+            except DeezerUnavailable:
+                complete = False
+                continue
+            hits.extend(of_genre(found, roster, None))  # participação na música de outro artista: é dele, não do gênero
+        if genre.chart is not None:
+            try:
+                charted = await self._hits(f"chart:{genre.chart.id}", f"chart/{genre.chart.id}/tracks", CHART_LIMIT)
+            except DeezerUnavailable:
+                charted, complete = [], False
+            hits.extend(of_genre(charted, roster | genre.chart.guests, chart_strangers(genre)))
+        tracks = build_hits(hits, GENRE_PER_ARTIST, GENRE_POOL_MAX, genre.skip)
+        if not tracks:
+            raise DeezerUnavailable
+        return FeedResult(tracks, complete=complete)

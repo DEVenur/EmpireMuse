@@ -12,6 +12,7 @@ from cachetools import TTLCache
 from empiremuse.rules.apoiador import support_link
 from empiremuse.utils.radio.control import RadioControl
 from empiremuse.utils.radio.custom_source import STOCK_SLOTS, ResolvedTracks
+from empiremuse.utils.radio.deezer_feed import DeezerFeed
 from empiremuse.utils.radio.directory import Directory
 from empiremuse.utils.radio.custom_favorites import CustomFavorites
 from empiremuse.utils.radio.favorites import RadioFavorites
@@ -71,7 +72,8 @@ class RadioHub:
         self.stock_slots = asyncio.Semaphore(
             STOCK_SLOTS
         )  # adiantados (a próxima faixa) ao mesmo tempo em todas as rádios do processo
-        self.lastfm = LastFmFeed(pool)  # listas de gênero e de artistas do Last.fm (R5)
+        self.deezer = DeezerFeed(pool)  # os hits de cada gênero pronto
+        self.lastfm = LastFmFeed(pool)  # as músicas mais ouvidas de cada artista (R5)
         self.favorites = RadioFavorites(pool)  # estações favoritas do servidor (painel da rádio ao vivo)
         self.custom_favorites = CustomFavorites(pool)  # favoritas da personalizada, POR MEMBRO
         self.service = RadioService(pool)

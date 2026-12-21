@@ -1,12 +1,15 @@
 """O catálogo FIXO de gêneros das estações personalizadas (item 8, R5, contrato §1): validação pura de um dicionário (o arquivo é ``utils/radio/data/genres.json``).
 
-Cada gênero tem um ``id`` estável, um ``group`` (``international`` ou ``brazilian``, os dois níveis do seletor) e UMA receita:
+Cada gênero tem um ``id`` estável, um ``group`` (``international`` ou ``brazilian``, os dois níveis do seletor) e a receita dos hits dele no Deezer:
 
-- **tags** (1 a 3 tags do Last.fm, unidas): os gêneros internacionais, por ``tag.getTopTracks``;
-- **artists** (12 a 20 artistas curados): os brasileiros, por ``artist.getTopTracks``, porque a tag é social e global e falha em gênero regional.
+- **artists** (12 a 20, ``{"id do Deezer": "nome"}``): os artistas grandes do gênero, de quem se pedem as músicas mais tocadas. O id evita homônimos;
+- **chart** (opcional): a parada do gênero no Brasil. A parada traz gente de fora, então ou é **fechada** (``open`` falso: só passam os ``artists`` e os
+  ``guests``, conhecidos que não gastam uma requisição cada) ou é **aberta** (as brasileiras, em que a parada É o gênero: passa todo mundo, menos os ``artists``
+  dos gêneros de ``without``);
+- **skip** (opcional): títulos que não são do gênero apesar do artista (um sucesso de 2005 numa rádio dos anos 80).
 
 O nome mostrado vem do i18n (``radio.genre.<id>``) e o do grupo de ``radio.genre.group.<group>``. Cada grupo cabe num select (até 24 gêneros). Nada de gênero
-livre: o ``id`` de uma estação só vale se estiver aqui. Nenhum Spotify nem YouTube Music: só o Last.fm (contrato §1).
+livre: o ``id`` de uma estação só vale se estiver aqui.
 """
 
 from __future__ import annotations
@@ -21,38 +24,68 @@ from typing import Any, NamedTuple
 from empiremuse.rules.errors import RuleError
 
 CATALOG_INVALID = "radio_catalog_invalid"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 GROUPS = ("international", "brazilian")
 MAX_PER_GROUP = 24
-MAX_TAGS = 3
 MIN_ARTISTS, MAX_ARTISTS = 12, 20
+MAX_GUESTS = 50
 NAME_LIMIT = 64
 
 _ID = re.compile(r"[a-z][a-z0-9_]{1,23}")
 
 
+class Artist(NamedTuple):
+    id: int  # no Deezer
+    name: str
+
+
+class Chart(NamedTuple):
+    id: int  # a parada do Deezer
+    open: bool
+    guests: frozenset[int] = frozenset()
+    without: tuple[str, ...] = ()
+
+
 class Genre(NamedTuple):
     id: str
     group: str
-    tags: tuple[str, ...] = ()
-    artists: tuple[str, ...] = ()
+    artists: tuple[Artist, ...]
+    chart: Chart | None = None
+    skip: tuple[str, ...] = ()
 
 
-def _names(raw: object, low: int, high: int) -> tuple[str, ...] | None:
-    """Uma lista de nomes (1 a 64 caracteres, sem controle, sem repetir ignorando a caixa) com entre ``low`` e ``high`` itens."""
-    if not isinstance(raw, list) or not low <= len(raw) <= high:
+def _positive(raw: object) -> int | None:
+    return int(raw) if isinstance(raw, str) and raw.isascii() and raw.isdigit() and int(raw) > 0 else None
+
+
+def _artists(raw: object, low: int, high: int) -> tuple[Artist, ...] | None:
+    """``{"id": "nome"}`` com entre ``low`` e ``high`` artistas de ids diferentes e nomes de 1 a 64 caracteres, sem controle."""
+    if not isinstance(raw, Mapping) or not low <= len(raw) <= high:
         return None
-    found: list[str] = []
-    for item in raw:
-        if not isinstance(item, str):
+    found: list[Artist] = []
+    for key, value in raw.items():
+        artist_id = _positive(key)
+        name = value.strip() if isinstance(value, str) else ""
+        if artist_id is None or not 1 <= len(name) <= NAME_LIMIT or any(ord(c) < 32 or ord(c) == 127 for c in name):
             return None
-        name = item.strip()
-        if not 1 <= len(name) <= NAME_LIMIT or any(ord(c) < 32 or ord(c) == 127 for c in name):
-            return None
-        if name.casefold() in {n.casefold() for n in found}:
-            return None
-        found.append(name)
-    return tuple(found)
+        found.append(Artist(artist_id, name))
+    return tuple(found) if len({a.id for a in found}) == len(found) else None
+
+
+def _chart(raw: object) -> Chart | None:
+    if not isinstance(raw, Mapping):
+        return None
+    chart_id, is_open, without = raw.get("id"), raw.get("open"), raw.get("without", [])
+    guests = _artists(raw.get("guests", {}), 0, MAX_GUESTS)
+    if isinstance(chart_id, bool) or not isinstance(chart_id, int) or chart_id < 1 or not isinstance(is_open, bool):
+        return None
+    if guests is None or not isinstance(without, list) or not all(isinstance(g, str) for g in without):
+        return None
+    if is_open == bool(guests) or (
+        without and not is_open
+    ):  # aberta não tem convidados; fechada precisa deles e não exclui ninguém
+        return None
+    return Chart(chart_id, is_open, frozenset(a.id for a in guests), tuple(without))
 
 
 def check_catalog(raw: object) -> tuple[Genre, ...] | RuleError:
@@ -74,12 +107,18 @@ def check_catalog(raw: object) -> tuple[Genre, ...] | RuleError:
         gid, group = item.get("id"), item.get("group")
         if not isinstance(gid, str) or not _ID.fullmatch(gid) or gid in seen or group not in GROUPS:
             return RuleError(CATALOG_INVALID, str(gid)[:24])
-        tags = _names(item["tags"], 1, MAX_TAGS) if "tags" in item else ()
-        artists = _names(item["artists"], MIN_ARTISTS, MAX_ARTISTS) if "artists" in item else ()
-        if tags is None or artists is None or bool(tags) == bool(artists):  # exatamente UMA receita
+        artists = _artists(item.get("artists"), MIN_ARTISTS, MAX_ARTISTS)
+        chart = _chart(item["chart"]) if "chart" in item else None
+        skip = item.get("skip", [])
+        if not isinstance(skip, list) or not all(isinstance(title, str) and title.strip() for title in skip):
+            return RuleError(CATALOG_INVALID, gid)
+        if artists is None or ("chart" in item and chart is None):
             return RuleError(CATALOG_INVALID, gid)
         seen.add(gid)
-        genres.append(Genre(gid, group, tags, artists))
+        genres.append(Genre(gid, group, artists, chart, tuple(skip)))
+    for genre in genres:
+        if genre.chart is not None and not set(genre.chart.without) <= seen - {genre.id}:
+            return RuleError(CATALOG_INVALID, genre.id)
     for group in GROUPS:
         if not 1 <= sum(1 for g in genres if g.group == group) <= MAX_PER_GROUP:
             return RuleError(CATALOG_INVALID, group)
@@ -95,11 +134,6 @@ def find_genre(catalog: tuple[Genre, ...], genre_id: object) -> Genre | None:
     return next((g for g in catalog if g.id == genre_id), None) if isinstance(genre_id, str) else None
 
 
-def recipe(genre: Genre) -> dict[str, Any]:
-    """A receita no formato que o ``lastfm_feed`` usa: ``{"tags": [...]}`` ou ``{"artists": [...]}``."""
-    return {"tags": list(genre.tags)} if genre.tags else {"artists": list(genre.artists)}
-
-
 CATALOG_FILE = Path(__file__).resolve().parent.parent / "utils" / "radio" / "data" / "genres.json"
 
 
@@ -110,3 +144,10 @@ def shipped_catalog() -> tuple[Genre, ...]:
     if isinstance(checked, RuleError):
         raise ValueError(f"catálogo de gêneros inválido ({checked.key})")
     return checked
+
+
+def chart_strangers(genre: Genre) -> frozenset[int] | None:
+    """Quem não entra pela parada aberta do gênero: os artistas dos gêneros de ``without``. ``None`` = parada fechada (ou nenhuma)."""
+    if genre.chart is None or not genre.chart.open:
+        return None
+    return frozenset(a.id for g in shipped_catalog() if g.id in genre.chart.without for a in g.artists)

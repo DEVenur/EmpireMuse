@@ -17,7 +17,7 @@ from empiremuse.utils.radio.custom_source import (
     StreakLimit,
     load_pool,
 )
-from empiremuse.utils.radio.lastfm_feed import FeedResult
+from empiremuse.utils.radio.track_feed import FeedResult
 from tests.persistence.test_radio_store import FakeDb
 
 pytestmark = pytest.mark.critical
@@ -31,15 +31,19 @@ def station(kind, source):
 
 class FakeFeed:
     def __init__(self, tracks=(), unknown=()):
-        self.tracks, self.unknown, self.recipes = list(tracks), tuple(unknown), []
+        self.tracks, self.unknown, self.asked = list(tracks), tuple(unknown), []
 
-    async def recipe_tracks(self, recipe):
-        self.recipes.append(recipe)
+    async def genre_tracks(self, genre):
+        self.asked.append(genre.id)
+        return FeedResult(list(self.tracks))
+
+    async def artists_tracks(self, artists):
+        self.asked.append(artists)
         return FeedResult(list(self.tracks), self.unknown)
 
 
 def hub(feed):
-    return SimpleNamespace(lastfm=feed)
+    return SimpleNamespace(deezer=feed, lastfm=feed)
 
 
 async def no_playlists(names):
@@ -48,12 +52,13 @@ async def no_playlists(names):
 
 class TestLoadPool:
     @pytest.mark.asyncio
-    async def test_a_genre_station_asks_lastfm_for_the_catalog_recipe(self):
+    async def test_a_genre_station_plays_the_biggest_hits_more(self):
         feed = FakeFeed([Track("A", "1"), Track("B", "2")])
 
         loaded = await load_pool(hub(feed), station("genre", {"genre": "rock"}), no_playlists)
 
-        assert feed.recipes == [{"tags": ["rock"]}] and len(loaded.pool) == 2
+        assert feed.asked == ["rock"] and loaded.pool == feed.tracks
+        assert loaded.weights == {("a", "1"): 4.0, ("b", "2"): 1.0}
 
     @pytest.mark.asyncio
     async def test_an_artists_station_reports_the_unknown_ones(self):
@@ -61,7 +66,7 @@ class TestLoadPool:
 
         loaded = await load_pool(hub(feed), station("artists", {"artists": ["A", "Xyzzy"]}), no_playlists)
 
-        assert feed.recipes == [{"artists": ["A", "Xyzzy"]}] and loaded.unknown == ("Xyzzy",)
+        assert feed.asked == [["A", "Xyzzy"]] and loaded.unknown == ("Xyzzy",)
 
     @pytest.mark.asyncio
     async def test_a_playlist_station_reads_only_its_playlists(self):
@@ -74,6 +79,7 @@ class TestLoadPool:
         loaded = await load_pool(hub(FakeFeed()), station("playlists", {"playlists": ["Rock", "Pop"]}), playlists)
 
         assert seen == [["Rock", "Pop"]] and len(loaded.pool) == 2  # a repetida some
+        assert loaded.weights == {}  # numa playlist todas têm a mesma chance
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

@@ -125,7 +125,7 @@
   "panel.radio.station.count": "estações",
   "panel.radio.station.of": "de",
   "panel.radio.station.help": "Crie uma estação com até 10 artistas ou até 5 playlists do servidor. Os 33 gêneros prontos estão disponíveis para consulta abaixo e no seletor da rádio.",
-  "panel.radio.station.lastfm": "Gêneros e artistas vêm do Last.fm.",
+  "panel.radio.station.lastfm": "Os gêneros vêm do Deezer e os artistas, do Last.fm.",
   "panel.radio.station.empty": "Nenhuma estação ainda. Crie a primeira abaixo.",
   "panel.radio.station.create": "Nova estação",
   "panel.radio.station.create_button": "Criar estação",

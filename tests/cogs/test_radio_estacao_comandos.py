@@ -12,6 +12,7 @@ from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.radio import station_commands
 from empiremuse.utils.radio.custom import CustomRadioRunner
 from empiremuse.utils.radio.custom_ports import CustomRadioPorts
+from empiremuse.utils.radio.track_feed import FeedResult, FeedUnavailable
 from empiremuse.utils.radio.custom_source import NoPlayableTracks
 from empiremuse.utils.radio.runner import Phase, ProcessLimits
 from tests.cogs.test_radio_runner import FakePorts
@@ -120,6 +121,7 @@ class TestCustomPorts:
         player = SimpleNamespace(queue=list(queue), current=current, process_next=AsyncMock())
         ports._player = lambda: player
         ports.session = SimpleNamespace(next_playable=AsyncMock(return_value=(Track("a", "b"), "partial")))
+        ports.station = None
         ports._stocking = asyncio.Lock()
         ports.pool = SimpleNamespace(radio=SimpleNamespace(stock_slots=asyncio.Semaphore(2)))
         ports.play_next = AsyncMock()
@@ -352,6 +354,71 @@ class TestEditingWakesABrokenStation:
             await asyncio.wait_for(ports.sleep(5), 0.05)
 
 
+class TestTheHitsAreRenewedOnAir:
+    """Uma rádio 24 h não relê a estação enquanto toca: sem a renovação, as paradas do dia em que ela ligou tocariam por semanas."""
+
+    @staticmethod
+    def make_ports(genre_tracks, *, kind="genre"):
+        clock = [1000.0]
+        ports = object.__new__(CustomRadioPorts)
+        ports.now = lambda: clock[0]
+        ports.station = SimpleNamespace(kind=kind, source={"genre": "rock"})
+        ports.session = SimpleNamespace(pool=[Track("Velha", "1")], weights={}, history=[Track("Velha", "1")])
+        ports.renew_at, ports._renew_task = 1000.0 + 86_400, None
+        ports.pool = SimpleNamespace(radio=SimpleNamespace(deezer=SimpleNamespace(genre_tracks=genre_tracks)))
+        return ports, clock
+
+    @staticmethod
+    async def step(ports):
+        ports._renew_when_due()
+        if ports._renew_task is not None:
+            await ports._renew_task
+
+    @pytest.mark.asyncio
+    async def test_after_a_day_the_pool_changes_and_the_history_stays(self):
+        fresh = AsyncMock(return_value=FeedResult([Track("Nova", "2")]))
+        ports, clock = self.make_ports(fresh)
+
+        await self.step(ports)
+        fresh.assert_not_awaited()
+        clock[0] += 86_400
+        await self.step(ports)
+        await self.step(ports)
+
+        fresh.assert_awaited_once()
+        assert ports.session.pool == [Track("Nova", "2")] and ports.session.weights == {("nova", "2"): 4.0}
+        assert ports.session.history == [Track("Velha", "1")]
+
+    @pytest.mark.asyncio
+    async def test_with_the_source_down_the_old_pool_goes_on_and_it_tries_again_in_ten_minutes(self):
+        down = AsyncMock(side_effect=FeedUnavailable)
+        ports, clock = self.make_ports(down)
+        clock[0] += 86_400
+
+        await self.step(ports)
+
+        assert ports.session.pool == [Track("Velha", "1")] and ports.renew_at == clock[0] + 600
+
+    @pytest.mark.asyncio
+    async def test_an_incomplete_list_is_read_again_in_ten_minutes_not_in_a_day(self):
+        ports, clock = self.make_ports(AsyncMock(return_value=FeedResult([Track("Nova", "2")], complete=False)))
+        clock[0] += 86_400
+
+        await self.step(ports)
+
+        assert ports.session.pool == [Track("Nova", "2")] and ports.renew_at == clock[0] + 600
+
+    @pytest.mark.asyncio
+    async def test_a_playlist_station_is_never_reloaded(self):
+        ports, clock = self.make_ports(AsyncMock(), kind="playlists")
+        ports._playlist_tracks = AsyncMock()
+        clock[0] += 864_000
+
+        await self.step(ports)
+
+        ports._playlist_tracks.assert_not_awaited()
+
+
 class TestABrokenSourceWaitsTenMinutes:
     """§3: pool vazio ou Last.fm fora para a rádio (continua ligada), com nova tentativa em 10 min e nenhuma consulta antes disso."""
 
@@ -362,7 +429,7 @@ class TestABrokenSourceWaitsTenMinutes:
         ports = object.__new__(CustomRadioPorts)
         player = SimpleNamespace(queue=[], current=object(), process_next=AsyncMock())
         ports._player = lambda: player
-        ports.session = SimpleNamespace(streak=5)
+        ports.session, ports.station = SimpleNamespace(streak=5), None
         ports.no_tracks, ports.searching, ports.retry_at = False, False, 0.0
         ports.refresh_panel = MagicMock()
         ports.now = lambda: clock[0]

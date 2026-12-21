@@ -20,6 +20,7 @@ from empiremuse.utils.radio.jukebox_radio import Refused
 from empiremuse.utils.radio.jukebox_station import STATION_MARK, StationNext, is_station_track
 from empiremuse.utils.radio.station_chooser import BACK_VALUE, StationChooser
 from empiremuse.utils.radio.stations import COUNT_TTL_S, StationStore
+from empiremuse.utils.radio.track_feed import FeedResult
 from tests.cogs.test_jukebox_radio_mode import UUID, World, member, on_air, settle
 
 ROCK = "g:rock"
@@ -50,11 +51,10 @@ def make_world(monkeypatch):
     w = World(monkeypatch)
     w.bot.user = NS(id=900)
     w.hub.stations = NS(get=AsyncMock(side_effect=lambda gid, ref: StationStore.builtin(gid, ref)))
-    w.hub.lastfm = NS(
-        recipe_tracks=AsyncMock(
-            return_value=NS(tracks=[Track(f"Artista {i}", f"Faixa {i}") for i in range(40)], unknown=())
-        )
+    w.hub.deezer = NS(
+        genre_tracks=AsyncMock(return_value=FeedResult([Track(f"Artista {i}", f"Faixa {i}") for i in range(40)]))
     )
+    w.hub.lastfm = NS(artists_tracks=AsyncMock(return_value=FeedResult([Track("Artista", "Faixa")])))
     w.hub.premium.get = AsyncMock(return_value=object())
     w.hub.custom_favorites = NS(toggle=AsyncMock(return_value=NS(value="added")))
     return w
@@ -150,7 +150,7 @@ async def test_a_station_vote_that_passes_after_the_station_vanished_changes_not
 
 
 def no_tracks(w):
-    w.hub.lastfm.recipe_tracks = AsyncMock(return_value=NS(tracks=[], unknown=()))
+    w.hub.deezer.genre_tracks = AsyncMock(return_value=FeedResult([]))
 
 
 @pytest.mark.critical
