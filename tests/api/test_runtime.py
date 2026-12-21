@@ -1,5 +1,6 @@
 """Modos do painel (contrato T-456 §6 e §14 [M4, n3]): config inválida = nenhum painel e nenhuma API, e o bot sobe e toca."""
 
+import asyncio
 import json
 import socket
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from empiremuse import web_app
 from empiremuse.api.idempotency import Reply
 from empiremuse.api.runtime import start_external_api
 from empiremuse.panel.state import ensure_panel_state
+from empiremuse.player.service import PlayerControlService
 from tests.api.helpers import NOW, SERVICE_KEY, external_config
 from tests.panel.helpers import load_settings, local_config
 
@@ -25,9 +27,15 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
+def new_pool():
+    pool = SimpleNamespace(bots=[], database=None)
+    pool.player_control = PlayerControlService(pool)
+    return pool
+
+
 @pytest.fixture
 def pool():
-    return SimpleNamespace(bots=[], database=None)
+    return new_pool()
 
 
 def start(pool, **overrides):
@@ -40,6 +48,20 @@ def test_modo_externo_desligado_nao_cria_estado_nem_listener(pool):
 
     assert (status.blocked, status.server) == (False, None)
     assert not hasattr(pool, "panel_sessions") and not hasattr(pool, "panel_api_server")
+
+
+def test_uma_acao_do_player_acorda_as_conexoes_ao_vivo(pool):
+    status, _ = start(pool)
+    try:
+        links = status.server.request_callback.settings["default_handler_args"]["ctx"].live_links
+        link = SimpleNamespace(wake=asyncio.Event())
+        links.add(link)
+
+        pool.player_control._changed()
+
+        assert link.wake.is_set()
+    finally:
+        status.server.stop()
 
 
 def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(pool):
@@ -198,7 +220,7 @@ def test_modo_bloqueado_registra_os_avisos_da_lista_de_proxies(monkeypatch, capl
 
 class ListenerPublicoTest(AsyncTestCase):
     def test_o_listener_publico_nunca_responde_api(self):
-        pool = SimpleNamespace(bots=[], database=None)
+        pool = new_pool()
         publica, interna = free_port(), free_port()
         config = {
             **local_config(PANEL_INSECURE_COOKIES=False),  # o genérico estaria ligado: a API válida deve substituí-lo

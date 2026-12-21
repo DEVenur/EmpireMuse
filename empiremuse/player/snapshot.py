@@ -1,0 +1,272 @@
+"""O estado do player como a tela o vê (contrato do player, I3): as seções comuns, iguais para a call inteira, e ``me``, o que muda por
+pessoa. Só lê: nada aqui promove, vota ou guarda.
+
+``me.can`` sai das regras puras que o ``PlayerControlService`` usa (``authority``, ``votes`` e ``rules/skip_vote``); só orienta a tela, o
+serviço decide de novo. Todo texto de fora passa por ``clean_text`` com um teto; link só ``https``, e nunca o endereço local da rádio.
+"""
+
+from __future__ import annotations
+
+from itertools import islice
+from typing import Any, NamedTuple, Optional
+from urllib.parse import urlsplit
+
+from empiremuse.player.authority import Door, EndAction, Standing, control_power, end_door, radio_back, real_dj
+from empiremuse.player.call import Call, call_has_dj, read_standing
+from empiremuse.player.service import in_radio, track_id_of
+from empiremuse.player.votes import call_listeners, nothing_before
+from empiremuse.rules.skip_vote import Action, eligible_voters, recount, tally, votes_needed
+from empiremuse.rules.text import clean_legacy_text, has_control_or_format, stored_text, visible_text
+from empiremuse.rules.usage import clean_text
+from empiremuse.utils.music.live_mark import is_live
+
+TEXT_MAX = 100  # título, artista, estação, servidor e canal
+NAME_MAX = 32  # nome de pessoa (o teto do Discord)
+SOURCE_MAX = 32
+LINK_MAX = 500
+QUEUE_PAGE = 200  # músicas por mensagem; o resto por ``GET /player?offset=``
+CLOCK_SLACK_MS = 1_500  # o relógio só é mandado de novo se a posição real se afastou disso da que a tela calcula
+
+
+class Scene(NamedTuple):
+    """A call de um player lida uma vez, para montar as seções comuns e o ``me`` de cada pessoa."""
+
+    call: Call
+    guild: Any
+    channel: Any
+    guild_data: Any
+    has_dj: bool
+    eligible: frozenset[int]
+
+    @property
+    def player(self) -> Any:
+        return self.call.player
+
+
+def read_scene(call: Call, guild_data: Any) -> Optional[Scene]:
+    """``None`` se o bot não está mais nessa call ou o cache dela pode estar velho."""
+    guild = call.bot.get_guild(call.guild_id)
+    channel = getattr(getattr(getattr(guild, "me", None), "voice", None), "channel", None)
+    listeners = call_listeners(call.player)
+    if listeners is None or channel is None or channel.id != call.channel_id:
+        return None
+    has_dj = call_has_dj(call.player, channel)
+    return Scene(call, guild, channel, guild_data, has_dj, eligible_voters(listeners))
+
+
+# ---------------------------------------------------------------------- textos, links e pessoas
+
+
+def plain(value: Any, limit: int = TEXT_MAX) -> str:
+    """Texto de fora para a tela: uma linha, só com o que aparece (``visible_text``), até ``limit`` caracteres."""
+    raw = clean_legacy_text("" if value is None else str(value))
+    text = clean_text(raw, len(raw))  # as cores de terminal saem inteiras, antes de o ESC virar espaço
+    return clean_text(text if text.isascii() else visible_text(text), limit)
+
+
+def safe_link(url: Any) -> Optional[str]:
+    """O link se é ``https`` de um domínio, sem usuário nem porta; senão ``None``."""
+    if not isinstance(url, str) or len(url) > LINK_MAX or "\\" in url or " " in url or has_control_or_format(url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or port is not None or "@" in parts.netloc or not host.isascii():
+        return None
+    domain = host.rpartition(".")[2]
+    return url if "." in host and domain and not domain.isdecimal() and "[" not in parts.netloc else None
+
+
+def _avatar(user: Any) -> Optional[str]:
+    return getattr(getattr(user, "avatar", None), "key", None)
+
+
+def _requester(track: Any, scene: Scene) -> Optional[dict[str, Any]]:
+    """Quem pediu; ``None`` na música que o bot escolheu. O id fica mesmo se a pessoa saiu do servidor."""
+    user_id = track.requester
+    if not user_id or user_id == scene.call.bot.user.id:
+        return None
+    member = scene.guild.get_member(user_id)
+    name = plain(member.display_name, NAME_MAX) if member is not None else None
+    return {"id": str(user_id), "name": name, "avatar": _avatar(member)}
+
+
+# ---------------------------------------------------------------------- seções comuns
+
+
+def _has_cover(track: Any) -> bool:
+    try:
+        return safe_link(track.thumb) is not None
+    except KeyError:  # faixa sem capa no que o nó mandou
+        return False
+
+
+def _item(track: Any, scene: Scene) -> dict[str, Any]:
+    stream = bool(track.is_stream)
+    return {
+        "id": track.unique_id,
+        "title": plain(track.single_title),
+        "author": plain(track.author),
+        "duration_ms": None if stream else int(track.duration),
+        "stream": stream,
+        "source": plain(track.info.get("sourceName"), SOURCE_MAX),
+        "has_cover": _has_cover(track),
+        "requester": _requester(track, scene),
+        "autoplay": bool(track.autoplay),
+    }
+
+
+def track_section(scene: Scene) -> Optional[dict[str, Any]]:
+    """A música atual. No ao vivo o título e o nome vêm da rádio: a faixa só tem o endereço local, que nunca sai."""
+    track = scene.player.current
+    if track is None:
+        return None
+    if not is_live(track):
+        return {**_item(track, scene), "url": safe_link(track.uri)}
+    mode = scene.player.radio_mode
+    name, title = _stored(getattr(mode, "name", "")), _stored(getattr(mode, "title", ""))
+    live = {"title": title or name, "author": name, "duration_ms": None, "stream": True, "source": "radio"}
+    return {**_item(track, scene), **live, "has_cover": False, "url": None}
+
+
+def _stored(value: Any) -> str:
+    return stored_text(value, TEXT_MAX, markdown=False)  # a rádio guarda nome e título já escapados
+
+
+def queue_section(scene: Scene, offset: int = 0) -> dict[str, Any]:
+    queue = scene.player.queue
+    items = [_item(track, scene) for track in islice(queue, offset, offset + QUEUE_PAGE)]
+    return {"version": queue.version, "total": len(queue), "offset": offset, "items": items}
+
+
+def queue_people(scene: Scene) -> dict[int, Any]:
+    """Nome e avatar, agora, de quem pediu as músicas da primeira página: o que muda em ``queue_section`` sem mudar a versão da fila."""
+    asked = {track.requester for track in islice(scene.player.queue, QUEUE_PAGE)}
+    members = {user_id: scene.guild.get_member(user_id) for user_id in asked}
+    return {
+        uid: (member.display_name, _avatar(member)) if member is not None else None for uid, member in members.items()
+    }
+
+
+def clock_section(player: Any, now_ms: int) -> Optional[dict[str, Any]]:
+    """A posição em ``at_ms``: a tela soma o tempo que passou vezes ``rate``. ``last_update`` 0 é a música que o nó ainda não relatou:
+    ela está onde começa."""
+    current = player.current
+    if current is None:
+        return None
+    speed = player.filters.get("timescale") or {}
+    rate = float(speed.get("speed", 1.0)) * float(speed.get("rate", 1.0))
+    position = float(player.last_position)
+    if not player.paused and player.last_update:
+        position += (now_ms - player.last_update) * rate
+    limited = position if current.is_stream else min(position, current.duration)
+    return {"position_ms": max(0, int(limited)), "at_ms": now_ms, "rate": rate, "paused": bool(player.paused)}
+
+
+def same_clock(shown: Optional[dict[str, Any]], now: Optional[dict[str, Any]]) -> bool:
+    """A tela, contando sozinha a partir de ``shown``, está no lugar de ``now``?"""
+    if shown is None or now is None:
+        return shown is now
+    if (shown["rate"], shown["paused"]) != (now["rate"], now["paused"]):
+        return False
+    elapsed = 0 if shown["paused"] else (now["at_ms"] - shown["at_ms"]) * shown["rate"]
+    return abs(shown["position_ms"] + elapsed - now["position_ms"]) <= CLOCK_SLACK_MS
+
+
+def _state(player: Any) -> str:
+    if player.current is None:
+        return "idle"
+    return "paused" if player.paused else "playing"
+
+
+def _votes(scene: Scene) -> Any:
+    """Os votos que valem para a música de agora, só entre quem pode votar."""
+    votes = scene.player.votes
+    return recount(votes, track_id_of(scene.player) or votes.track_id, scene.eligible)
+
+
+def _radio(pool: Any, player: Any) -> Optional[dict[str, Any]]:
+    jukebox = getattr(getattr(pool, "radio", None), "jukebox", None)
+    if jukebox is None:
+        return None
+    if (live := jukebox.view(player)) is not None:
+        vote = live.vote
+        return {
+            "kind": "live",
+            "name": _stored(live.name),
+            "since_ms": int(live.since * 1000),
+            "on_air": bool(live.on_air),
+            "vote": vote and {"votes": vote.votes, "needed": vote.needed, "expires_ms": int(vote.expires_at * 1000)},
+        }
+    if (station := jukebox.station_view(player)) is not None:
+        name, since = plain(station.name), int(station.since * 1000)
+        return {"kind": "station", "name": name, "since_ms": since, "on_air": bool(station.playing), "vote": None}
+    return None
+
+
+def common_sections(pool: Any, scene: Scene) -> dict[str, Any]:
+    """O que a call inteira vê, menos ``queue`` e ``clock``, que quem manda refaz só quando mudam."""
+    player, guild, channel, user = scene.player, scene.guild, scene.channel, scene.call.bot.user
+    votes = _votes(scene)
+    counts = {action.value: tally(votes, action, scene.eligible).given for action in Action}
+    return {
+        "state": _state(player),
+        "call": {
+            "guild": {"id": str(guild.id), "name": plain(guild.name), "icon": getattr(guild.icon, "key", None)},
+            "channel": {"id": str(channel.id), "name": plain(channel.name)},
+            "humans": sum(not member.bot for member in channel.members),
+        },
+        "bot": {"id": str(user.id), "name": plain(user.name, NAME_MAX), "avatar": _avatar(user)},
+        "track": track_section(scene),
+        "vote": {"needed": votes_needed(len(scene.eligible)), **counts},
+        "radio": _radio(pool, player),
+        "modes": {
+            "loop": player.loop or "off",
+            "autoplay": bool(player.autoplay),
+            "volume": int(player.volume),
+            "restricted": bool(player.restrict_mode),
+            "approval": False,
+        },
+    }
+
+
+# ---------------------------------------------------------------------- por pessoa
+
+
+def _back(scene: Scene, standing: Standing, control: bool, words: dict[Door, str]) -> str:
+    player, radio = scene.player, in_radio(scene.player)
+    if nothing_before(player):  # recomeçar a música: regra de DJ
+        return "direct" if control and player.current is not None and not radio else "no"
+    door = end_door(EndAction.BACK, standing, others_in_queue=False)
+    playing, queued = player.current is not None, bool(player.queue)
+    if radio and radio_back(standing, door, playing=playing, queued=queued, leave_radio=True) is not None:
+        return "no"
+    return words[door]
+
+
+def me_section(scene: Scene, member: Any, *, others_in_queue: bool) -> dict[str, Any]:
+    """``voted`` e ``can`` da pessoa. ``others_in_queue`` é a conta de ``call.others_in_queue``, que percorre a fila: quem manda a guarda
+    por versão da fila. ``no`` em ``skip``, ``back`` e ``stop`` é não poder nem votar agora; quem já votou vê isso em ``voted``."""
+    player, votes = scene.player, _votes(scene)
+    standing = read_standing(member, player, scene.channel, scene.guild_data)
+    control = control_power(standing, call_has_dj=scene.has_dj).allowed
+    may_vote = member.id in scene.eligible and not votes.closed
+    words = {Door.DIRECT: "direct", Door.VOTE: "vote" if may_vote else "no", Door.FORBID: "no"}
+    if player.current is None and not player.queue:
+        stop = "direct" if control else "no"
+    else:
+        stop = words[end_door(EndAction.STOP, standing, others_in_queue=others_in_queue)]
+    skip = "no" if player.current is None else words[end_door(EndAction.SKIP, standing, others_in_queue=False)]
+    return {
+        "voted": sorted(ballot.action.value for ballot in votes.ballots if ballot.user_id == member.id),
+        "can": {
+            "control": control,
+            "skip": skip,
+            "back": _back(scene, standing, control, words),
+            "stop": stop,
+            "queue": real_dj(standing),
+            "add": "queue" if control else "no",
+        },
+    }

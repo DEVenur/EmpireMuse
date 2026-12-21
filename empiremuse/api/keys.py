@@ -26,6 +26,13 @@ class ServiceKeys:
         self._previous = previous
         self._previous_expires_at = previous_expires_at
 
+    def still_valid(self, fingerprint: str, now: float) -> bool:
+        """A chave desta impressão ainda vale? Para a conexão que fica aberta: a anterior da rotação vence no meio."""
+        if fingerprint == key_fingerprint(self._current):
+            return True
+        previous_valid = self._previous_expires_at is not None and now < self._previous_expires_at
+        return bool(self._previous) and previous_valid and fingerprint == key_fingerprint(self._previous)
+
     def match(self, provided: Any, now: float) -> Optional[str]:
         """A impressão da chave que confere, ou ``None``. As duas comparações rodam sempre (sem curto-circuito)."""
         is_current = same_secret(provided, self._current)

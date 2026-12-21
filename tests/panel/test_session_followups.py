@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from empiremuse.panel.session_persistence import STUCK_WARNING_EVERY
-from empiremuse.panel.sessions import SWEEP_INTERVAL_SECONDS, SessionPurgeError
+from empiremuse.panel.sessions import SWEEP_INTERVAL_SECONDS, ActivitySessionStore, SessionPurgeError
 from tests.support.panel_sessions import (
     FP,
     GUILDS,
@@ -307,7 +307,10 @@ async def test_hardreset_descarta_as_respostas_guardadas_da_idempotency_key(back
     store = await boot(backend, clock)
     replies = IdempotencyStore(clock)
     noop = SimpleNamespace(purge_user=lambda user_id: None)
-    register_user_listeners(store, SimpleNamespace(idempotency=replies, authorizer=noop, member_authorizer=noop))
+    ctx = SimpleNamespace(
+        idempotency=replies, authorizer=noop, member_authorizer=noop, activity_store=ActivitySessionStore()
+    )
+    register_user_listeners(store, ctx)
     ticket = replies.claim(USER.id, "k1", "f").ticket
     replies.settle(ticket, Reply(200, {"ok": True}))
 

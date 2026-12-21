@@ -8,7 +8,7 @@ from tornado.testing import AsyncHTTPTestCase
 
 from empiremuse.api.context import ApiContext
 from empiremuse.api.idempotency import IdempotencyStore
-from empiremuse.api.keys import ServiceKeys
+from empiremuse.api.keys import ServiceKeys, key_fingerprint
 from empiremuse.api.limits import ApiLimits
 from empiremuse.api.runtime import register_user_listeners
 from empiremuse.api.server import API_PREFIX, ApiHTTPServer, build_api_app
@@ -22,6 +22,7 @@ from empiremuse.panel.services.radio import RadioPage
 from empiremuse.panel.services.radio_setup import RadioSetupService
 from empiremuse.panel.services.radio_stations import StationsPage
 from empiremuse.panel.services.tokens import SignedTokens
+from empiremuse.panel.sessions import ActivityPlace, ActivitySessionStore, PanelUser
 from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
@@ -122,6 +123,7 @@ class ApiTestCase(AsyncHTTPTestCase):
             settings=self.settings,
             keys=ServiceKeys(self.settings.service_key, self.settings.previous_key, self.settings.previous_expires_at),
             store=self.store,
+            activity_store=ActivitySessionStore(self.store.now),
             limits=ApiLimits(self.clock),
             oauth_provider=lambda: self.oauth,
             pool=self.pool,
@@ -186,6 +188,11 @@ class ApiTestCase(AsyncHTTPTestCase):
         response = self.login(code, key=key)
         assert response.code == 201, response.body
         return json.loads(response.body)["session_token"]
+
+    def new_activity_session(self, user_id="1001", *, guild_id=1, key=SERVICE_KEY):
+        """O token de uma sessão da Activity (a rota que a cria ainda não existe)."""
+        user = PanelUser(user_id, f"u{user_id}", None, None)
+        return self.ctx.activity_store.create(user, ActivityPlace(guild_id, "i-1"), key_fingerprint(key))
 
 
 def body_of(response) -> dict:

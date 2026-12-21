@@ -64,6 +64,8 @@ tags:
     description: A Jukebox do servidor (opções, configurar e reiniciar por tarefa).
   - name: Rádios
     description: Rádios do servidor, estações personalizadas, busca, cascata de local e redefinição.
+  - name: Player
+    description: O player da call em que a pessoa está (estado e estado ao vivo).
 paths:
   /api/v1/meta:
     get:
@@ -2633,6 +2635,92 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/IdempotencyConflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/player:
+    get:
+      tags:
+        - Player
+      operationId: getPlayer
+      summary: O player da call em que a pessoa está agora
+      description: |
+        Aceita a sessão do painel e a da Activity. A call é a em que os gateways dos bots veem a pessoa (na Activity, só no servidor da sessão): nenhum id de servidor, canal ou bot vem do pedido. Sem call com player, `{state: "detached", reason}` com status 200. Mostra o mesmo que o chat da própria call, inclusive em call privada. Limite próprio: 30 por minuto por pessoa, fora dos limites de leitura e da chave.
+
+        `offset` devolve outra página da fila (200 músicas por página). `seq` é sempre 0 aqui: só conta no `/player/stream`.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - name: offset
+          in: query
+          required: false
+          description: A primeira música da página da fila.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 99999
+            default: 0
+      responses:
+        "200":
+          description: O estado do player, ou `detached`.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerState"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/player/stream:
+    get:
+      tags:
+        - Player
+      operationId: streamPlayer
+      summary: Estado ao vivo do player (WebSocket do servidor do painel)
+      description: |
+        Só existe com `player` em `/meta.features`.
+
+        Uma conexão WebSocket do **servidor do painel** com o bot, com a chave de serviço na abertura e muitas assinaturas dentro (uma por aba). Um pedido com `Origin` é recusado: nenhum navegador fala com esta rota.
+
+        **Do painel para o bot** (texto JSON, até 1 KiB; `PlayerStreamCommand`): `subscribe` com `sub` e o token de sessão da pessoa (painel ou Activity), `unsubscribe`, `resync` (no máximo um `snapshot` a cada 2 s por assinatura) e `ping`/`pong`. O `sub` é sorteado pelo servidor do painel (22 a 64 caracteres de `A-Za-z0-9_-`, 128 bits ou mais) e **nunca é usado de novo**: repetido enquanto aberto, a assinatura antiga e a nova acabam. Depois de fechado, a nova não abre (`session_ended`). Ao fechar a aba o painel manda `unsubscribe` e descarta qualquer quadro de um `sub` que não conhece.
+
+        **Do bot para o painel** (`PlayerStreamFrame`): `to` diz a quais assinaturas o quadro vai; o resto é a mensagem para a aba. `snapshot` no começo, depois do `resync` e quando a pessoa entra em outra call; `patch` com as seções que mudaram, inteiras, e `seq` um a mais; `me` quando muda o que a pessoa pode fazer ou o voto dela (sem `seq`); `detached` quando ela não vê mais a call (a tela limpa tudo), e a assinatura continua: um `snapshot` chega se ela voltar. `bot_offline` é trocado por outro `detached` se o bot volta e ela não está em nenhuma call com player. Só depois de `session_ended` a assinatura acaba. `error` com `code: limit`: a assinatura não foi aberta (3 por sessão, 5 por pessoa, 500 por conexão).
+
+        O bot compara o estado uma vez por segundo, e logo depois de cada ação ou voto (com 200 ms ou mais entre duas comparações), e confere a sessão, o banimento, o gateway e a pessoa na call antes de cada envio. Uma aba aberta não conta como uso da sessão. Posição da música: `clock.paused` ? `position_ms` : `position_ms + (agora - at_ms) * rate`, até a duração, com o "agora" tirado de `server_ms`.
+
+        Os dois lados mandam `ping` a cada 25 s e respondem `pong`; 60 s sem nada recebido fecham a conexão. Códigos de fechamento: `4401` chave de serviço vencida, `1008` mensagem que não é um objeto JSON, `1009` mensagem grande demais, `1013` tentar de novo.
+      security:
+        - ServiceKey: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "101":
+          description: Conexão aberta. As mensagens são `PlayerStreamCommand` (painel para o bot) e `PlayerStreamFrame` (bot para o painel).
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/KeyRejected"
+        "403":
+          $ref: "#/components/responses/ForbiddenAction"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -5499,3 +5587,328 @@ components:
           $ref: "#/components/schemas/RadioFavoriteList"
         mine:
           $ref: "#/components/schemas/RadioFavoriteList"
+    PlayerPerson:
+      description: "Quem pediu a música; `null` nas que o bot escolheu (autoplay, estação). `name` é `null` se a pessoa saiu do servidor."
+      type: [object, "null"]
+      additionalProperties: false
+      required: [id, name, avatar]
+      properties:
+        id: {type: string, pattern: "^[0-9]+$"}
+        name: {type: [string, "null"], maxLength: 32}
+        avatar: {type: [string, "null"], description: O hash do avatar no Discord.}
+    PlayerQueueItem:
+      type: object
+      additionalProperties: false
+      required: [id, title, author, duration_ms, stream, source, has_cover, requester, autoplay]
+      properties:
+        id: {type: string}
+        title: {type: string, maxLength: 100}
+        author: {type: string, maxLength: 100}
+        duration_ms: {type: [integer, "null"], minimum: 0, description: "`null` no ao vivo."}
+        stream: {type: boolean}
+        source: {type: string, maxLength: 32}
+        has_cover: {type: boolean}
+        requester:
+          $ref: "#/components/schemas/PlayerPerson"
+        autoplay: {type: boolean}
+    PlayerTrack:
+      description: A música atual; `null` sem música.
+      type: [object, "null"]
+      additionalProperties: false
+      required: [id, title, author, duration_ms, stream, source, has_cover, requester, autoplay, url]
+      properties:
+        id: {type: string}
+        title: {type: string, maxLength: 100}
+        author: {type: string, maxLength: 100}
+        duration_ms: {type: [integer, "null"], minimum: 0, description: "`null` no ao vivo."}
+        stream: {type: boolean}
+        source: {type: string, maxLength: 32}
+        has_cover: {type: boolean}
+        requester:
+          $ref: "#/components/schemas/PlayerPerson"
+        autoplay: {type: boolean}
+        url: {type: [string, "null"], pattern: "^https://", maxLength: 500, description: Só `https` de um domínio; nunca o endereço local da rádio.}
+    PlayerClock:
+      description: A posição da música em `at_ms`; `rate` é a velocidade do filtro.
+      type: [object, "null"]
+      additionalProperties: false
+      required: [position_ms, at_ms, rate, paused]
+      properties:
+        position_ms: {type: integer, minimum: 0}
+        at_ms: {type: integer, minimum: 0}
+        rate: {type: number, exclusiveMinimum: 0}
+        paused: {type: boolean}
+    PlayerQueue:
+      type: object
+      additionalProperties: false
+      required: [version, total, offset, items]
+      properties:
+        version: {type: string, description: Muda a cada mudança na fila; é a expectativa das ações.}
+        total: {type: integer, minimum: 0}
+        offset: {type: integer, minimum: 0}
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/PlayerQueueItem"
+    PlayerCall:
+      type: object
+      additionalProperties: false
+      required: [guild, channel, humans]
+      properties:
+        guild:
+          type: object
+          additionalProperties: false
+          required: [id, name, icon]
+          properties:
+            id: {type: string, pattern: "^[0-9]+$"}
+            name: {type: string, maxLength: 100}
+            icon: {type: [string, "null"]}
+        channel:
+          type: object
+          additionalProperties: false
+          required: [id, name]
+          properties:
+            id: {type: string, pattern: "^[0-9]+$"}
+            name: {type: string, maxLength: 100}
+        humans: {type: integer, minimum: 0, description: Quantas pessoas (sem bots) estão na call.}
+    PlayerBot:
+      type: object
+      additionalProperties: false
+      required: [id, name, avatar]
+      properties:
+        id: {type: string, pattern: "^[0-9]+$"}
+        name: {type: string, maxLength: 32}
+        avatar: {type: [string, "null"], description: O hash do avatar no Discord.}
+    PlayerVotes:
+      description: "As três votações da música atual, só em contagem: nunca quem votou."
+      type: object
+      additionalProperties: false
+      required: [needed, skip, back, stop]
+      properties:
+        needed: {type: integer, minimum: 1}
+        skip: {type: integer, minimum: 0}
+        back: {type: integer, minimum: 0}
+        stop: {type: integer, minimum: 0}
+    PlayerRadio:
+      description: O ao vivo ou a estação da Jukebox; `null` fora deles.
+      type: [object, "null"]
+      additionalProperties: false
+      required: [kind, name, since_ms, on_air, vote]
+      properties:
+        kind: {enum: [live, station]}
+        name: {type: string, maxLength: 100}
+        since_ms: {type: integer, minimum: 0}
+        on_air: {type: boolean, description: "No ao vivo, o áudio está chegando; na estação, a música atual veio dela."}
+        vote:
+          description: A votação aberta para trocar ou sair da rádio.
+          type: [object, "null"]
+          additionalProperties: false
+          required: [votes, needed, expires_ms]
+          properties:
+            votes: {type: integer, minimum: 0}
+            needed: {type: integer, minimum: 1}
+            expires_ms: {type: integer, minimum: 0}
+    PlayerModes:
+      type: object
+      additionalProperties: false
+      required: [loop, autoplay, volume, restricted, approval]
+      properties:
+        loop: {enum: ["off", current, queue]}
+        autoplay: {type: boolean}
+        volume: {type: integer, minimum: 0}
+        restricted: {type: boolean}
+        approval: {type: boolean, description: "Pedidos com aprovação do DJ; hoje sempre `false`."}
+    PlayerCan:
+      description: "O que a pessoa pode agora. Só orienta a tela: cada ação é decidida de novo. `no` em `skip`, `back` e `stop` é não poder nem votar; quem já votou vê isso em `voted`."
+      type: object
+      additionalProperties: false
+      required: [control, skip, back, stop, queue, add]
+      properties:
+        control: {type: boolean, description: "Pausar, volume, repetir e o resto da regra de DJ."}
+        skip: {enum: [direct, vote, "no"]}
+        back: {enum: [direct, vote, "no"]}
+        stop: {enum: [direct, vote, "no"]}
+        queue: {type: boolean, description: "Mexer na fila dos outros: pular para uma música, tocar agora, mover, embaralhar, limpar, trocar."}
+        add: {enum: [queue, ask, "no"]}
+    PlayerMe:
+      type: object
+      additionalProperties: false
+      required: [voted, can]
+      properties:
+        voted:
+          type: array
+          items: {enum: [back, skip, stop]}
+        can:
+          $ref: "#/components/schemas/PlayerCan"
+    PlayerSnapshot:
+      type: object
+      additionalProperties: false
+      required: [epoch, seq, server_ms, state, call, bot, track, clock, queue, vote, radio, modes, me]
+      properties:
+        epoch: {type: string, description: Sorteado por player.}
+        seq: {type: integer, minimum: 0}
+        server_ms: {type: integer, minimum: 0}
+        state: {enum: [idle, playing, paused]}
+        call:
+          $ref: "#/components/schemas/PlayerCall"
+        bot:
+          $ref: "#/components/schemas/PlayerBot"
+        track:
+          $ref: "#/components/schemas/PlayerTrack"
+        clock:
+          $ref: "#/components/schemas/PlayerClock"
+        queue:
+          $ref: "#/components/schemas/PlayerQueue"
+        vote:
+          $ref: "#/components/schemas/PlayerVotes"
+        radio:
+          $ref: "#/components/schemas/PlayerRadio"
+        modes:
+          $ref: "#/components/schemas/PlayerModes"
+        me:
+          $ref: "#/components/schemas/PlayerMe"
+    PlayerDetached:
+      description: A pessoa não está numa call com player.
+      type: object
+      additionalProperties: false
+      required: [state, reason]
+      properties:
+        state: {const: detached}
+        reason: {enum: [left_call, no_player, moved, bot_offline, session_ended]}
+    PlayerState:
+      oneOf:
+        - $ref: "#/components/schemas/PlayerSnapshot"
+        - $ref: "#/components/schemas/PlayerDetached"
+    PlayerFrameSnapshot:
+      type: object
+      additionalProperties: false
+      required: [to, type, epoch, seq, server_ms, state, call, bot, track, clock, queue, vote, radio, modes, me]
+      properties:
+        to:
+          type: array
+          minItems: 1
+          items: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+        type: {const: snapshot}
+        epoch: {type: string, description: Sorteado por player.}
+        seq: {type: integer, minimum: 0}
+        server_ms: {type: integer, minimum: 0}
+        state: {enum: [idle, playing, paused]}
+        call:
+          $ref: "#/components/schemas/PlayerCall"
+        bot:
+          $ref: "#/components/schemas/PlayerBot"
+        track:
+          $ref: "#/components/schemas/PlayerTrack"
+        clock:
+          $ref: "#/components/schemas/PlayerClock"
+        queue:
+          $ref: "#/components/schemas/PlayerQueue"
+        vote:
+          $ref: "#/components/schemas/PlayerVotes"
+        radio:
+          $ref: "#/components/schemas/PlayerRadio"
+        modes:
+          $ref: "#/components/schemas/PlayerModes"
+        me:
+          $ref: "#/components/schemas/PlayerMe"
+    PlayerFramePatch:
+      type: object
+      additionalProperties: false
+      required: [to, type, epoch, seq, server_ms]
+      properties:
+        to:
+          type: array
+          minItems: 1
+          items: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+        type: {const: patch}
+        epoch: {type: string, description: Sorteado por player.}
+        seq: {type: integer, minimum: 0}
+        server_ms: {type: integer, minimum: 0}
+        state: {enum: [idle, playing, paused]}
+        call:
+          $ref: "#/components/schemas/PlayerCall"
+        bot:
+          $ref: "#/components/schemas/PlayerBot"
+        track:
+          $ref: "#/components/schemas/PlayerTrack"
+        clock:
+          $ref: "#/components/schemas/PlayerClock"
+        queue:
+          $ref: "#/components/schemas/PlayerQueue"
+        vote:
+          $ref: "#/components/schemas/PlayerVotes"
+        radio:
+          $ref: "#/components/schemas/PlayerRadio"
+        modes:
+          $ref: "#/components/schemas/PlayerModes"
+    PlayerFrameMe:
+      type: object
+      additionalProperties: false
+      required: [to, type, voted, can]
+      properties:
+        to:
+          type: array
+          minItems: 1
+          items: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+        type: {const: me}
+        voted:
+          type: array
+          items: {enum: [back, skip, stop]}
+        can:
+          $ref: "#/components/schemas/PlayerCan"
+    PlayerFrameDetached:
+      type: object
+      additionalProperties: false
+      required: [to, type, reason]
+      properties:
+        to:
+          type: array
+          minItems: 1
+          items: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+        type: {const: detached}
+        reason: {enum: [left_call, no_player, moved, bot_offline, session_ended]}
+    PlayerFrameError:
+      type: object
+      additionalProperties: false
+      required: [to, type, code]
+      properties:
+        to:
+          type: array
+          minItems: 1
+          items: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+        type: {const: error}
+        code: {const: limit}
+    PlayerFrameHeartbeat:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {enum: [ping, pong]}
+    PlayerStreamFrame:
+      description: Uma mensagem do bot para o painel no `/player/stream`.
+      oneOf:
+        - $ref: "#/components/schemas/PlayerFrameSnapshot"
+        - $ref: "#/components/schemas/PlayerFramePatch"
+        - $ref: "#/components/schemas/PlayerFrameMe"
+        - $ref: "#/components/schemas/PlayerFrameDetached"
+        - $ref: "#/components/schemas/PlayerFrameError"
+        - $ref: "#/components/schemas/PlayerFrameHeartbeat"
+    PlayerStreamCommand:
+      description: Uma mensagem do painel para o bot no `/player/stream`.
+      oneOf:
+        - type: object
+          required: [type, sub, token]
+          properties:
+            type: {const: subscribe}
+            sub: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+            token: {type: string, description: "O token de sessão da pessoa (o mesmo do `X-EM-Session`)."}
+        - type: object
+          required: [type, sub]
+          properties:
+            type: {enum: [unsubscribe, resync]}
+            sub: {type: string, pattern: "^[A-Za-z0-9_-]{22,64}$"}
+        - type: object
+          required: [type]
+          properties:
+            type: {enum: [ping, pong]}

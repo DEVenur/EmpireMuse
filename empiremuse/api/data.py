@@ -127,10 +127,6 @@ class DataHandler(ApiHandler):
             raise ApiError(401, SESSION_EXPIRED)
         self.send(reply)
 
-    def session_alive(self) -> bool:
-        """A sessão desta requisição ainda existe (não foi encerrada pelo apagamento de dados nem pelo banimento)."""
-        return self.ctx.store.get_api(self.session_token, self.key_fingerprint) is not None
-
     # ------------------------------------------------------------------ contextos (o usuário é sempre o da sessão)
 
     async def submit_alive(self, section: Any, ctx: AccountContext, action: str, args: Any) -> AccountOutcome:

@@ -20,6 +20,7 @@ from empiremuse.api.errors import (
     ApiError,
     rate_limited,
 )
+from empiremuse.api.session_kinds import PANEL_ONLY, find_session, is_session_token
 from empiremuse.panel.sessions import Session, SessionStore, sessions_available
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.rules.error_code import safe_error_code
@@ -32,7 +33,6 @@ REQUEST_ID_HEADER = "X-Request-ID"
 JSON_CONTENT_TYPE = "application/json"
 REQUEST_ID_BYTES = 8
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,64}", re.ASCII)
-_SESSION_TOKEN = re.compile(r"[A-Za-z0-9_-]{20,128}", re.ASCII)
 _READ_METHODS = frozenset({"GET", "HEAD"})
 
 AUTH_NONE = "none"  # só o /health, que fica na porta interna
@@ -54,6 +54,8 @@ class ApiHandler(tornado.web.RequestHandler):
     """Toda rota da API herda daqui. Cookies são ignorados (nunca lidos) e toda resposta sai ``no-store``."""
 
     auth = AUTH_KEY
+    session_kinds = PANEL_ONLY  # quais sessões a rota aceita; a da Activity só na rota que a declara
+    own_limit: Optional[str] = None  # o balde por pessoa desta rota (``ApiLimits``), no lugar dos de leitura e da chave
     creates_sessions = False  # a rota gasta também o balde de criação de sessões
     revokes_before_ready = (
         False  # C5: o ``DELETE`` desta rota revoga o token mesmo antes do ``ready`` (só ``/session``)
@@ -84,6 +86,9 @@ class ApiHandler(tornado.web.RequestHandler):
             return
         if self.auth != AUTH_KEY:
             self._load_session(required=self.auth == AUTH_SESSION)
+        if self.own_limit is not None and self.session is not None:
+            self._spend(getattr(self.ctx.limits, self.own_limit), self.session.user.id)
+            return
         if self.session is not None:  # por usuário (não por sessão), antes do balde da chave
             limiter = self.ctx.limits.user_read if self.request.method in _READ_METHODS else self.ctx.limits.user_write
             self._spend(limiter, self.session.user.id)
@@ -98,12 +103,7 @@ class ApiHandler(tornado.web.RequestHandler):
         self._spend(self.ctx.limits.key, self.key_fingerprint)
         token = self.request.headers.get(SESSION_HEADER, "")
         closing = getattr(self.ctx.store, "closing", False)  # no desligamento nem o logout vale: não chegaria ao banco
-        if (
-            self.revokes_before_ready
-            and not closing
-            and self.request.method == "DELETE"
-            and _SESSION_TOKEN.fullmatch(token)
-        ):
+        if self.revokes_before_ready and not closing and self.request.method == "DELETE" and is_session_token(token):
             self.ctx.store.destroy_api(token)
             self.set_status(204)
             self.finish()
@@ -132,9 +132,9 @@ class ApiHandler(tornado.web.RequestHandler):
     def _load_session(self, *, required: bool) -> None:
         token = self.request.headers.get(SESSION_HEADER, "")
         session = None
-        if _SESSION_TOKEN.fullmatch(token):
+        if is_session_token(token):
             store = self.ctx.store
-            session = store.get_api(token, self.key_fingerprint)
+            session = find_session(self.ctx, token, self.key_fingerprint, self.session_kinds)
             bans = user_bans_of(self.ctx.pool)
             if session is not None and bans is not None and bans.is_blocked(session.user.id):
                 _destroy_user(store, session.user.id)  # E5: o banido perde todas as sessões
@@ -144,6 +144,10 @@ class ApiHandler(tornado.web.RequestHandler):
                 raise ApiError(401, SESSION_EXPIRED)
             return
         self.session_token, self.session = token, session
+
+    def session_alive(self) -> bool:
+        """A sessão desta requisição ainda existe (não foi encerrada pelo apagamento de dados nem pelo banimento)."""
+        return find_session(self.ctx, self.session_token or "", self.key_fingerprint, self.session_kinds) is not None
 
     # ------------------------------------------------------------------ corpo e resposta
 
