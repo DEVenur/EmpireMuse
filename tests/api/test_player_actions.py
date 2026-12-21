@@ -580,6 +580,21 @@ class QueueTest(PlayerWriteCase):
         assert world.player.current.single_title == "Música x" and not world.player.queue
 
     @pytest.mark.regression
+    def test_a_troca_da_fila_desfeita_pelo_bot_que_caiu_nao_oferece_desfazer(self):
+        world = self.enter(current=None, queue=[song("a", 2)], dj_role={ME})
+        world.guild.me.voice = world.player.channel_id = None
+
+        async def plays_and_falls(*_):
+            await world.player.process_next()
+            raise GenericError("sem conexão de voz")
+
+        with patch("empiremuse.player.enqueue.join_voice", plays_and_falls):
+            answer = body_of(self.ask(*self.refs("x"), replace=True, **fila(world)))
+
+        assert answer["pending"] is True and "undo" not in answer
+        assert world.player.queue_undo is None and [track.single_title for track in world.player.queue] == ["Música a"]
+
+    @pytest.mark.regression
     def test_o_pedido_que_parou_depois_de_mudar_a_fila_nao_e_feito_de_novo(self):
         world = self.enter(dj_role={ME})
         refs, body = self.refs("x"), {"replace": True, **fila(world)}
