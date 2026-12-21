@@ -11,6 +11,7 @@ from empiremuse.api.idempotency import (
     TTL_SECONDS,
     IdempotencyConflict,
     IdempotencyStore,
+    IdempotencyUnknown,
     Reply,
     request_fingerprint,
 )
@@ -81,6 +82,22 @@ def test_resposta_grande_demais_nao_e_guardada():
     run(store, "1", "k1", reply=big)
 
     assert store.claim("1", "k1", "f").replay is None
+
+
+@pytest.mark.regression
+def test_o_que_pode_ter_gravado_prende_a_chave_ate_vencer():
+    clock = Clock()
+    store = IdempotencyStore(clock)
+    store.settle(store.claim("1", "k1", "f").ticket, None, wrote=True)
+
+    with pytest.raises(IdempotencyUnknown):
+        store.claim("1", "k1", "f")
+    with pytest.raises(IdempotencyConflict) as other:
+        store.claim("1", "k1", "outro")
+    clock.now += TTL_SECONDS + 1
+
+    assert not isinstance(other.value, IdempotencyUnknown)
+    assert store.claim("1", "k1", "f").ticket is not None
 
 
 def test_vence_em_10_minutos_pelo_relogio():

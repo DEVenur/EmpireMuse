@@ -21,6 +21,34 @@ deezer_regex = re.compile(
 )
 
 
+def _track_of(song: dict, album: dict, requester: int, playlist: Optional[LavalinkPlaylist] = None) -> LavalinkTrack:
+    """Uma faixa da API com os dados dela; ``album`` é o dela, que numa lista do próprio álbum pode não vir na faixa."""
+    trackinfo = {
+        "title": song["title"],
+        "author": song["artist"]["name"],
+        "length": int(song["duration"] * 1000),
+        "identifier": str(song["id"]),
+        "isStream": False,
+        "uri": song["link"],
+        "sourceName": "deezer",
+        "position": 0,
+        "artworkUrl": album["cover_big"],
+        "isrc": song.get("isrc"),
+    }
+    track = LavalinkTrack(id_=encode_track(trackinfo)[1], info=trackinfo, requester=requester, playlist=playlist)
+    artists = song.get("contributors") or [song["artist"]]
+    extra = track.info["extra"]
+    extra["authors"] = [a["name"] for a in artists]
+    extra["authors_md"] = ", ".join(md_link(a["name"], f"https://www.deezer.com/artist/{a['id']}") for a in artists)
+    extra["artist_id"] = song["artist"]["id"]
+    if song["title"] != album["title"]:
+        extra["album"] = {
+            "name": album["title"],
+            "url": album["tracklist"].replace("https://api.", "https://"),
+        }
+    return track
+
+
 class DeezerClient:
     base_url = "https://api.deezer.com"
 
@@ -130,36 +158,7 @@ class DeezerClient:
         if url_type == "track":
             result = await self.get_track_info(url_id)
 
-            trackinfo = {
-                "title": result["title"],
-                "author": result["artist"]["name"],
-                "length": int(result["duration"] * 1000),
-                "identifier": str(result["id"]),
-                "isStream": False,
-                "uri": result["link"],
-                "sourceName": "deezer",
-                "position": 0,
-                "artworkUrl": result["album"]["cover_big"],
-                "isrc": result.get("isrc"),
-            }
-
-            t = LavalinkTrack(id_=encode_track(trackinfo)[1], info=trackinfo, requester=requester)
-
-            artists = result.get("contributors") or [result["artist"]]
-
-            t.info["extra"]["authors"] = [a["name"] for a in artists]
-            t.info["extra"]["authors_md"] = ", ".join(
-                md_link(a["name"], f"https://www.deezer.com/artist/{a['id']}") for a in artists
-            )
-            t.info["extra"]["artist_id"] = result["artist"]["id"]
-
-            if result["title"] != result["album"]["title"]:
-                t.info["extra"]["album"] = {
-                    "name": result["album"]["title"],
-                    "url": result["album"]["tracklist"].replace("https://api.", "https://"),
-                }
-
-            return [t]
+            return [_track_of(result, result["album"], requester)]
 
         data = {
             "loadType": "PLAYLIST_LOADED",
@@ -181,38 +180,7 @@ class DeezerClient:
                 tracks_data = result["tracks"]["data"]
 
             else:
-                result_track = result["tracks"]["data"][0]
-
-                trackinfo = {
-                    "title": result["title"],
-                    "author": result["artist"]["name"],
-                    "length": int(result["duration"] * 1000),
-                    "identifier": str(result["id"]),
-                    "isStream": False,
-                    "uri": result["link"],
-                    "sourceName": "deezer",
-                    "position": 0,
-                    "artworkUrl": result["album"]["cover_big"],
-                    "isrc": result.get("isrc"),
-                }
-
-                t = LavalinkTrack(id_=encode_track(trackinfo)[1], info=trackinfo, requester=requester)
-
-                artists = result_track.get("contributors") or [result_track["artist"]]
-
-                t.info["extra"]["authors"] = [a["name"] for a in artists]
-                t.info["extra"]["authors_md"] = ", ".join(
-                    md_link(a["name"], f"https://www.deezer.com/artist/{a['id']}") for a in artists
-                )
-                t.info["extra"]["artist_id"] = result["artist"]["id"]
-
-                if result["title"] != result_track["title"]:
-                    result_track.info["extra"]["album"] = {
-                        "name": result["title"],
-                        "url": result["tracklist"].replace("https://api.", "https://"),
-                    }
-
-                return [t]
+                return [_track_of(result["tracks"]["data"][0], result, requester)]
 
         elif url_type == "artist":
             cache_key = f"partial:deezer:{url_type}:{url_id}"
@@ -266,37 +234,7 @@ class DeezerClient:
         playlist_info = playlist if url_type != "album" else None
 
         for t in tracks_data:
-            trackinfo = {
-                "title": result["title"],
-                "author": result["artist"]["name"],
-                "length": int(result["duration"] * 1000),
-                "identifier": str(result["id"]),
-                "isStream": False,
-                "uri": result["link"],
-                "sourceName": "deezer",
-                "position": 0,
-                "artworkUrl": result["album"]["cover_big"],
-                "isrc": result.get("isrc"),
-            }
-
-            track = LavalinkTrack(
-                id_=encode_track(trackinfo)[1], info=trackinfo, requester=requester, playlist=playlist_info
-            )
-
-            artists = t.get("contributors") or [t["artist"]]
-
-            track.info["extra"]["authors"] = [a["name"] for a in artists]
-            track.info["extra"]["authors_md"] = ", ".join(
-                md_link(a["name"], f"https://www.deezer.com/artist/{a['id']}") for a in artists
-            )
-            track.info["extra"]["artist_id"] = t["artist"]["id"]
-
-            if t["title"] != t["album"]["title"]:
-                track.info["extra"]["album"] = {
-                    "name": t["album"]["title"],
-                    "url": t["album"]["tracklist"].replace("https://api.", "https://"),
-                }
-
-            playlist.tracks.append(track)
+            album = result if url_type == "album" else t["album"]
+            playlist.tracks.append(_track_of(t, album, requester, playlist_info))
 
         return playlist

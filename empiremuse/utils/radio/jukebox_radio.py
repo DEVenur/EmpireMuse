@@ -439,10 +439,11 @@ class JukeboxRadio(JukeboxStationMixin):
         player.radio_switched_at = self.now()
         _changed(player)
         try:
-            await self._drop_vote(player)  # uma transição real anula o voto aberto e fecha a mensagem dele (m2, MI1)
+            # a sessão de antes acaba antes da primeira espera: um cancelamento nela não a deixa aberta
             if previous is not None:
                 self._cancel_tasks(previous)
                 await self._revoke(previous)
+            self._drop_vote(player)  # uma transição real anula o voto aberto e fecha a mensagem dele (m2, MI1)
             player.votes = SongVotes()  # também os que chegaram durante as esperas acima
             if player.radio_mode is not mode:
                 raise Refused("jukebox.radio.player_closed")  # o player foi destruído durante a limpeza
@@ -569,16 +570,17 @@ class JukeboxRadio(JukeboxStationMixin):
                 await self.hub.relay.revoke(token)
 
     async def _leave(self, player: Any, mode: Optional[RadioMode] = None) -> None:
-        """Tira o player de R (sob o lock): ``radio_mode = None``, revoga o token, cancela voto e tarefas. Não toca nada."""
+        """Tira o player de R (sob o lock): ``radio_mode = None``, revoga o token, cancela voto e tarefas. Não toca nada.
+        Daqui até quem chama parar o player nada espera a rede: fora de R, o fim do ao vivo que ainda toca começaria outra música."""
         mode = mode or player.radio_mode
         if mode is None:
             return
         self._bump(player)  # ainda em R: os votos dela caem aqui
         if player.radio_mode is mode:
             player.radio_mode = None
-        await self._drop_vote(player)
         self._cancel_tasks(mode)
         await self._revoke(mode)
+        self._drop_vote(player)
         _changed(player)
 
     async def _to_idle(self, player: Any, mode: Optional[RadioMode] = None) -> None:
@@ -674,10 +676,10 @@ class JukeboxRadio(JukeboxStationMixin):
         mode, player.radio_mode = player.radio_mode, None
         player.station = None
         self._bump(player)
-        await self._drop_vote(player)
         if mode is not None:
             self._cancel_tasks(mode)
             await self._revoke(mode)
+        self._drop_vote(player)
 
     # ------------------------------------------------------------------ visão (§1.5.1)
 
@@ -712,13 +714,14 @@ class JukeboxRadio(JukeboxStationMixin):
 
     # ------------------------------------------------------------------ votação (§2.3)
 
-    async def _drop_vote(self, player: Any) -> None:
-        """Uma transição ou a destruição anula o voto aberto: cancela o prazo e fecha a mensagem ("A votação acabou. Nada mudou."), sem botão."""
+    def _drop_vote(self, player: Any) -> None:
+        """Uma transição ou a destruição anula o voto aberto: cancela o prazo e fecha a mensagem ("A votação acabou. Nada mudou."), sem botão.
+        A mensagem fecha numa tarefa própria: a transição nunca espera o Discord."""
         from empiremuse.utils.music import jukebox_ui
 
         vote = self._cancel_vote(player)
         if vote is not None:
-            await self._close_vote_message(vote, jukebox_ui.vote_expired(self._tr(player)))
+            self._spawn(self._close_vote_message(vote, jukebox_ui.vote_expired(self._tr(player))))
 
     def _may_open_vote(self, player: Any, member: Any) -> None:
         """Pode abrir um voto agora? Um por player, o cooldown do autor depois de um expirado [m5], e o autor tem de poder votar (S6)."""
@@ -838,7 +841,7 @@ class JukeboxRadio(JukeboxStationMixin):
             if vote is None or not secrets.compare_digest(vote.nonce, str(nonce)):
                 return "jukebox.radio.vote.over", {}
             if vote.epoch != player.radio_epoch:
-                await self._drop_vote(player)  # anulado, não expirado: sem o cooldown do autor (Crivo S1)
+                self._drop_vote(player)  # anulado, não expirado: sem o cooldown do autor (Crivo S1)
                 return "jukebox.radio.vote.over", {}
             if self.now() >= vote.deadline:
                 return "jukebox.radio.vote.over", {}  # fora do prazo: o encerramento recontará os votos já aceitos
@@ -874,8 +877,9 @@ class JukeboxRadio(JukeboxStationMixin):
             if vote.target is Target.LIVE and vote.uuid is not None:
                 await self._entry_checks(player.guild.id, channel_id, player.bot)
                 station = await self._look_up(vote.author_id, vote.uuid, self.hub.directory.fresh_for_play)
-                if not vote.uncapped and self._over_songs(player, vote) and not self._passes(player, vote):
-                    raise Refused("jukebox.radio.vote.expired")  # a call não votou tirar as músicas que entraram agora
+                if not self._passes(player, vote):
+                    # durante as leituras alguém que votou saiu, ou entraram músicas que a call não votou tirar
+                    raise Refused("jukebox.radio.vote.expired")
                 await self._start(player, station, starter_id=vote.author_id, place_node=vote.place_node)
                 text = jukebox_ui.vote_passed_live(tr, station.name)
             elif vote.target is Target.STATION and vote.uuid is not None:

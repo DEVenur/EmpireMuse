@@ -1,11 +1,13 @@
 """O estado que o resultado de uma ação carrega: a música seguinte de verdade, ou ``pending`` enquanto o player ainda a escolhe."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from empiremuse.player.call import voice_guild
 from empiremuse.player.results import Actor, Done, Refused, Voted
+from empiremuse.utils.music.models import LavalinkPlayer, player_playback
 from tests.support.live_world import LiveWorld, join_pools
 from tests.support.player_world import Player, World, song
 
@@ -81,6 +83,50 @@ async def test_a_task_that_still_draws_the_song_of_now_does_not_hide_it():
 
     assert (paused.track_id, paused.pending) == ("atual", False)
     room.player.track_load_task.cancel()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_song_that_did_not_start_is_pending_until_the_player_recovers(monkeypatch):
+    """O começo da música de verdade falha no nó: durante a espera antes da próxima, a que falhou não sai como a atual."""
+    waiting, end = asyncio.Event(), asyncio.Event()
+
+    async def wait(_seconds):
+        waiting.set()
+        await end.wait()
+
+    async def starts(player, _req):
+        player.current, player.started_by, player.locked = song("falha"), asyncio.current_task(), False
+        raise ConnectionError
+
+    async def goes_on(*_):
+        return False
+
+    for name in ("_pn_pre_checks", "_pn_next_track", "_pn_sources", "_pn_native", "_pn_encoded"):
+        monkeypatch.setattr(player_playback, name, goes_on)
+    monkeypatch.setattr(player_playback, "_pn_start", starts)
+    monkeypatch.setattr(player_playback, "asyncio", SimpleNamespace(sleep=wait))
+    room = World(1, movers={1}, auto_pause=False, track_load_task=None, _new_node_task=None)
+    room.bot.get_cog = lambda _: None
+    room.player.track_load_task = asyncio.create_task(LavalinkPlayer._process_next(room.player))
+    await waiting.wait()
+
+    louder = await room.do.volume(Actor(1), 40)
+    end.set()
+    await room.player.track_load_task
+
+    assert (louder.track_id, louder.pending) == (None, True)
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_player_that_recovers_from_a_failed_song_is_pending():
+    """A falha que o nó avisa tira a música atual e trava o player até ele tentar de novo."""
+    room = World(1, movers={1}, current=None, locked=True)
+
+    result = await room.do.autoplay(Actor(1), on=True)
+
+    assert (result.track_id, result.pending) == (None, True)
 
 
 @pytest.mark.regression

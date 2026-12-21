@@ -79,11 +79,13 @@ class PlaylistWriteDropped(Exception):
 
 
 class Writer(NamedTuple):
-    """Quem grava. ``read_at``: ``erasure_tombstones.now()`` do começo do pedido; ``alive``: a sessão ainda vale?"""
+    """Quem grava. ``read_at``: ``erasure_tombstones.now()`` do começo do pedido; ``alive``: a sessão ainda vale? ``on_write``: chamado logo
+    antes de uma playlist nova ir para o banco: até ali nada foi gravado."""
 
     user_id: int
     read_at: float
     alive: Callable[[], bool]
+    on_write: Callable[[], None] = lambda: None
 
 
 Change = Callable[[Playlist], Changed]
@@ -160,13 +162,13 @@ class UserPlaylists:
     async def create(self, writer: Writer, name: str, items: Sequence[Item] = ()) -> Playlist:
         async with self._writing(writer):
             await self._room(writer.user_id)
-            return await self._insert(writer.user_id, name, tuple(items))
+            return await self._insert(writer, name, tuple(items))
 
     async def copy(self, writer: Writer, playlist_id: str) -> Playlist:
         async with self._writing(writer):
             source = await self.get(writer.user_id, playlist_id)
             others = await self._room(writer.user_id)
-            return await self._insert(writer.user_id, copy_name(source.name, others), source.items)
+            return await self._insert(writer, copy_name(source.name, others), source.items)
 
     async def change(self, writer: Writer, playlist_id: str, rev: int, change: Change) -> Changed:
         """``change`` é síncrona e devolve a playlist nova; uma exceção dela sobe e nada é gravado."""
@@ -229,12 +231,13 @@ class UserPlaylists:
             raise TooManyPlaylists
         return names
 
-    async def _insert(self, user_id: int, name: str, items: tuple[Item, ...]) -> Playlist:
+    async def _insert(self, writer: Writer, name: str, items: tuple[Item, ...]) -> Playlist:
         await self._index()
         now = self._now_ms()
+        writer.on_write()
         for _ in range(ID_TRIES):
             new = Playlist(new_id(), name, items, 1, now, now)
-            if await self._save(user_id, new, None):
+            if await self._save(writer.user_id, new, None):
                 return new
         raise PlaylistsUnavailable
 

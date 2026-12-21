@@ -9,11 +9,12 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import disnake
 import pytest
+from disnake.errors import InteractionResponded
 from disnake.webhook.async_ import async_context
 
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import radio_guard
-from empiremuse.music_cog.player_control import actor_of, refusal
+from empiremuse.music_cog.player_control import Reply, actor_of, refusal
 from empiremuse.player.results import Refused
 from empiremuse.utils.music import checks
 from empiremuse.utils.music.errors import GenericError, NotDJorStaff, NoVoice
@@ -306,6 +307,32 @@ async def test_the_move_window_updates_the_list_the_person_sees():
     assert await move_by_modal(world, 2, defer=disnake.InteractionResponse(parent).defer) is None
     sent = adapter.create_interaction_response.await_args.kwargs["type"]
     assert sent == disnake.InteractionResponseType.deferred_message_update.value
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("busy", [True, False])
+async def test_the_queue_list_shows_the_new_order_also_after_waiting_for_another_action(busy):
+    """Quem espera o lock adia a resposta; a lista então é a mensagem original, e não uma segunda resposta."""
+    world = queue_world()
+    world.dj_role, world.people[1].roles = {1}, [NS(id=777)]
+    view = QueueInteraction.__new__(QueueInteraction)
+    view.bot, view.user, view.current_track, view.message = world.bot, NS(guild=world.guild), song("b"), object()
+    view.update_pages, view.update_embed, view.embed = Mock(), Mock(), None
+    cog, errors, inter = world.cog(Music), [], click(world, 1)
+
+    async def rotate(inter, **_):
+        await Reply(cog, inter).wait() if busy else None
+
+    world.bot.get_slash_command = {"rotate": Mock(side_effect=rotate, checks=[], _buckets=NS(_cooldown=None))}.get
+    world.bot.dispatch = lambda event, inter, error: errors.append(error)
+    inter.data, inter.edit_original_message, answered = NS(custom_id="queue_rotate"), AsyncMock(), []
+    inter.response = NS(is_done=lambda: bool(answered), defer=AsyncMock(side_effect=lambda **_: answered.append(1)))
+    inter.response.edit_message = AsyncMock(side_effect=InteractionResponded(inter) if busy else None)
+    await view.invoke_command(inter)
+    assert errors == []
+    assert (inter.edit_original_message.await_count, inter.response.edit_message.await_count) == (
+        (1, 0) if busy else (0, 1)
+    )
 
 
 @pytest.mark.parametrize(("value", "promoted"), [(3, True), (2, False)])

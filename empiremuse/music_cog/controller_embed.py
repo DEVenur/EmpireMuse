@@ -173,7 +173,7 @@ async def _pc_embed_playlist(self, req):
     ):
         return
 
-    async def announce(done: Done) -> None:
+    async def announce(player, done: Done) -> None:
         await interaction.send(
             player.tr(
                 "player.the_playlist_was_added_successfully",
@@ -269,7 +269,7 @@ async def _pc_embed_track(self, req):
         ):
             return  # a porta do modo rádio logo antes de enfileirar (Alicerce N-m1)
 
-        async def announce(done: Done) -> None:
+        async def announce(player, done: Done) -> None:
             self.log_request(player, interaction, done.fields["placed"], text="", emoji="", ephemeral=False, warning="")
             if done.fields["placed"] == "now":
                 return

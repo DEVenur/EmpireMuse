@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, replace
 from typing import Any, Optional
 
@@ -17,7 +17,7 @@ from empiremuse.api.live import detached_reason, read_guild_data
 from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
-from empiremuse.api.writes_player import Enqueue, Placement, parse_action, parse_enqueue, parse_resolve, parse_search
+from empiremuse.api.writes_player import Placement, parse_action, parse_enqueue, parse_resolve, parse_search
 from empiremuse.player.call import call_songs, look, others_in_queue, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.saved import saved_cover
@@ -90,6 +90,12 @@ class PlayerWriteHandler(DataHandler):
             return Actor(int(self.session.user.id), "panel")
         return Actor(int(self.session.user.id), "activity", place.guild_id)
 
+    @property
+    def scope(self) -> str:
+        """O servidor da Activity na impressão da ``Idempotency-Key``. O painel não tem um: a repetição do clique é o mesmo pedido, mesmo se
+        a pessoa trocou de call."""
+        return str(self.actor().guild_id or "")
+
     def require_idempotency_key(self) -> None:
         """Para o que põe música na fila: sem a chave, um pedido repetido a poria duas vezes."""
         if IDEMPOTENCY_HEADER not in self.request.headers:
@@ -100,19 +106,33 @@ class PlayerWriteHandler(DataHandler):
         actor = self.actor()
         return call_songs(self.ctx.pool, actor.user_id, actor.guild_id, track_ids)
 
-    async def put_in_queue(self, actor: Actor, tracks: list[Any], placement: Placement) -> Result:
-        """Pela porta única (``enqueue``), que decide tudo."""
+    async def run_enqueue(self, body: Any, add: Callable[[Callable[[bool], None]], Awaitable[Result]]) -> None:
+        """Um pedido que põe música na fila. ``add`` recebe o ``on_write`` do ``put_in_queue``: o que parou depois dele não é feito de novo
+        pela mesma chave."""
+        touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
+
+        async def work() -> Reply:
+            return enqueue_reply(await add(touched.append))
+
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
+
+    async def put_in_queue(
+        self, actor: Actor, tracks: list[Any], placement: Placement, on_write: Callable[[bool], None]
+    ) -> Result:
+        """Pela porta única (``enqueue``), que decide tudo. ``on_write``: como no ``enqueue`` do serviço."""
         entered: list[Done] = []
 
-        async def on_queue(result: Any) -> None:
+        async def on_queue(_player: Any, result: Done) -> None:
             entered.append(result)
 
         try:
-            return await self.ctx.pool.player_control.enqueue(actor, tracks, **asdict(placement), announce=on_queue)
+            return await self.ctx.pool.player_control.enqueue(
+                actor, tracks, **asdict(placement), announce=on_queue, on_write=on_write
+            )
         except Exception as error:
             if not entered:
                 raise
-            # a música já está na fila e o que falhou foi o bot entrar ou tocar: um erro aqui convidaria a pedir de novo
+            # a música já está na fila, com o bot na call: um erro aqui convidaria a pedir de novo
             logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
 
@@ -139,7 +159,8 @@ class PlayerActionsHandler(PlayerWriteHandler):
                 result = Refused(BOT_UNAVAILABLE)  # nada ficou guardado: a pessoa pode pedir de novo
             return action_reply(op, result)
 
-        await self.run_write(body, work)
+        # uma ação que parou no meio pode ter valido: repetir pularia duas músicas
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: True)
 
 
 class PlayerQueueHandler(PlayerWriteHandler):
@@ -152,17 +173,14 @@ class PlayerQueueHandler(PlayerWriteHandler):
         order = parse_enqueue(body)
         self.require_idempotency_key()
 
-        async def work() -> Reply:
-            return enqueue_reply(await self._enqueue(order))
+        async def add(on_write: Callable[[bool], None]) -> Result:
+            actor = self.actor()
+            tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
+            if tracks is None:
+                raise not_found()
+            return await self.put_in_queue(actor, tracks, order.placement, on_write)
 
-        await self.run_write(body, work)
-
-    async def _enqueue(self, order: Enqueue) -> Result:
-        actor = self.actor()
-        tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
-        if tracks is None:
-            raise not_found()
-        return await self.put_in_queue(actor, tracks, order.placement)
+        await self.run_enqueue(body, add)
 
 
 class PlayerEnginesHandler(PlayerWriteHandler):
