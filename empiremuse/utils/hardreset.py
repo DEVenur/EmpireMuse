@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music import session_store
+from empiremuse.utils.music.audio_sources import spotify_profile
 from empiremuse.utils.radio.premium import GLOBAL_DB, PREMIUM_DB
 from empiremuse.utils.track_counts import HIDDEN_DB
 
@@ -68,6 +69,7 @@ def _forget_memory(pool: BotPool) -> None:
     pool.servers.forget_all()
     pool.user_prefix_cache.clear()
     pool.guild_prefix_cache.clear()
+    spotify_profile.forget_person()
     if (counts := getattr(pool, "track_counts", None)) is not None:
         counts.forget_all()
     sessions = getattr(pool, "panel_sessions", None)

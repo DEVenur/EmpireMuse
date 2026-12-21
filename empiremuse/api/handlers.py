@@ -7,9 +7,9 @@ import re
 from typing import Any
 
 from empiremuse.api.base import AUTH_KEY, AUTH_NONE, AUTH_SESSION, AUTH_SESSION_OPTIONAL, ApiHandler
+from empiremuse.api.discord_token import read_with_code
 from empiremuse.api.errors import (
     BOT_UNAVAILABLE,
-    DISCORD_UNAVAILABLE,
     FORBIDDEN,
     REAUTH_USER_MISMATCH,
     SESSION_EXPIRED,
@@ -18,7 +18,6 @@ from empiremuse.api.errors import (
 )
 from empiremuse.panel.oauth import (
     DiscordOAuthClient,
-    DiscordOAuthError,
     parse_managed_guilds,
     parse_member_guild_ids,
     parse_user,
@@ -45,6 +44,7 @@ FEATURES = [
     "player-approval",
 ]
 PLAYLISTS_FEATURE = "player-playlists"  # só com ``USER_PLAYLISTS`` ligada
+LINKED_ACCOUNTS_FEATURE = "linked-accounts"  # só com ``LINKED_ACCOUNTS`` ligada
 DISCOVER_FEATURE = "player-discover"  # só com ``PLAYER_DISCOVER`` ligada
 FOR_YOU_FEATURE = "player-for-you"  # também precisa das chaves do Last.fm do bot
 STATUS_NAME_MAX = 80  # ``str(bot.user)`` aparado: o nome é texto externo para quem consome
@@ -52,7 +52,6 @@ STATUS_COMMIT_LENGTH = 12
 _COMMIT = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
 CODE_MAX_LENGTH = 512
 _CODE_VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}", re.ASCII)  # RFC 7636
-_CODE_REFUSED = 400  # só o 400 diz que o código é inválido, já usado ou vencido; 401 é o client OAuth recusado
 
 
 def user_payload(user: PanelUser) -> dict[str, Any]:
@@ -146,9 +145,10 @@ class MetaHandler(ApiHandler):
 
     def _switched(self) -> list[str]:
         """As que dependem de uma variável do bot."""
-        playlists, discover = self.ctx.playlists, self.ctx.discover
+        playlists, linked, discover = self.ctx.playlists, self.ctx.linked_accounts, self.ctx.discover
         return [
             *([PLAYLISTS_FEATURE] if playlists is not None else ()),
+            *([LINKED_ACCOUNTS_FEATURE] if linked is not None else ()),
             *([DISCOVER_FEATURE] if discover is not None else ()),
             *([FOR_YOU_FEATURE] if discover is not None and discover.has_last_fm else ()),
         ]
@@ -240,33 +240,11 @@ class SessionsHandler(ApiHandler):
     async def _read_identity(
         self, oauth: DiscordOAuthClient, code: str, verifier: str
     ) -> tuple[PanelUser, tuple[ManagedGuild, ...], list[Any]]:
-        """Troca o código e lê usuário e servidores (os gerenciáveis e a lista bruta, que só serve para os de membro e nunca é guardada
-        nem logada); o token do Discord é sempre revogado e nunca guardado nem logado."""
-        access_token = None
-        try:
-            try:
-                access_token = await oauth.exchange_code(code, verifier)
-            except DiscordOAuthError as error:
-                if error.status == _CODE_REFUSED:
-                    logger.warning("API do painel externo: o Discord recusou o código: %s", error)
-                    raise validation_failed("code") from None
-                logger.error("API do painel externo: falha na troca do código com o Discord: %s", error)
-                raise ApiError(502, DISCORD_UNAVAILABLE) from None
-            try:
-                user = parse_user(await oauth.fetch_user(access_token))
-                raw = await oauth.fetch_guilds(access_token)
-                guilds = parse_managed_guilds(raw)
-            except DiscordOAuthError as error:
-                logger.warning("API do painel externo: falha ao ler a identidade no Discord: %s", error)
-                raise ApiError(502, DISCORD_UNAVAILABLE) from None
-            return user, guilds, raw if isinstance(raw, list) else []
-        finally:
-            if access_token:
-                await self._revoke(oauth, access_token)
+        """Lê usuário e servidores (os gerenciáveis e a lista bruta, que só serve para os de membro e nunca é guardada nem logada)."""
 
-    @staticmethod
-    async def _revoke(oauth: DiscordOAuthClient, access_token: str) -> None:
-        try:
-            await oauth.revoke(access_token)
-        except DiscordOAuthError as error:
-            logger.warning("API do painel externo: não foi possível revogar o token do Discord: %s", error)
+        async def read(access_token: str) -> tuple[PanelUser, tuple[ManagedGuild, ...], list[Any]]:
+            user = parse_user(await oauth.fetch_user(access_token))
+            raw = await oauth.fetch_guilds(access_token)
+            return user, parse_managed_guilds(raw), raw if isinstance(raw, list) else []
+
+        return await read_with_code(oauth, code, verifier, read)

@@ -82,6 +82,16 @@ def test_as_playlists_de_cada_pessoa_so_ligam_pela_configuracao(pool, config, li
         status.server.stop()
 
 
+@pytest.mark.parametrize("config", [{}, {"LINKED_ACCOUNTS": False}, {"LINKED_ACCOUNTS": True}])
+def test_as_contas_ligadas_so_ligam_pela_configuracao(pool, config):
+    status, _ = start(pool, **config)
+    try:
+        ctx = status.server.request_callback.settings["default_handler_args"]["ctx"]
+        assert (ctx.linked_accounts is not None) is config.get("LINKED_ACCOUNTS", False)
+    finally:
+        status.server.stop()
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
     pool.track_counts = TrackCounts(pool, enabled=enabled)

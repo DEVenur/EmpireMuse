@@ -40,6 +40,7 @@ EXTERNAL_KEYS = (
 SECRET_MIN_LENGTH = 32
 PREVIOUS_MAX_DAYS_AHEAD = 7
 CALLBACK_PATH = "/auth/callback"
+CONNECTIONS_CALLBACK_PATH = "/auth/connections/callback"
 MAX_PORT = 65535
 
 type IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -65,6 +66,11 @@ class ExternalPanelSettings:
     @property
     def redirect_uri(self) -> str:
         return f"{self.base_url}{CALLBACK_PATH}"
+
+    @property
+    def connections_redirect_uri(self) -> str:
+        """A volta do consentimento das contas ligadas: outro endereço, para a resposta dele nunca ser lida como um login."""
+        return f"{self.base_url}{CONNECTIONS_CALLBACK_PATH}"
 
 
 def _text(config: Mapping[str, Any], key: str) -> str:

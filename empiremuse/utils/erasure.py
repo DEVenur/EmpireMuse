@@ -42,6 +42,7 @@ from empiremuse.rules.erasure import (
 )
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.utils.db import stored_rev
+from empiremuse.utils.music.audio_sources import spotify_profile
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -327,6 +328,7 @@ class ErasureService:
         """Passo 5 (e passada 2): de novo os caches que quem leu antes pode ter enchido (o RPC e as sessões ficam em ``_close_connections``)."""
         self.pool.lastfm_sessions.pop(user_id, None)
         self.pool.user_prefix_cache.pop(user_id, None)
+        spotify_profile.forget_person(user_id)
         for store in STORES:
             if store.action is StoreAction.DELETE:
                 self._database(store).cache.pop(f"{store.database}:{store.collection}:{user_id}", None)

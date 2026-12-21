@@ -95,8 +95,8 @@ class NotReadyTest(ApiTestCase):
         """O desligamento começa enquanto a troca com o Discord está em voo (N1)."""
         exchange = self.oauth.exchange_code
 
-        async def exchange_then_close(code, code_verifier):
-            result = await exchange(code, code_verifier)
+        async def exchange_then_close(code, code_verifier, **kw):
+            result = await exchange(code, code_verifier, **kw)
             await self.store.close()
             return result
 

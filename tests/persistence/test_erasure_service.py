@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from empiremuse.utils.music.audio_sources import spotify_profile
 from empiremuse.panel.services.service import SettingsService
 from empiremuse.panel.sessions import PanelUser, SessionStore
 from empiremuse.player.requests import Request
@@ -393,7 +394,9 @@ def _usuario(user_id: int) -> PanelUser:
 
 
 @pytest.mark.asyncio
-async def test_memoria_caches_rpc_e_sessoes_do_painel_so_do_alvo(mundo):
+async def test_memoria_caches_rpc_e_sessoes_do_painel_so_do_alvo(mundo, monkeypatch):
+    fora_do_limite = []
+    monkeypatch.setattr(spotify_profile, "forget_person", fora_do_limite.append)
     outro = PREFIXO_DO_ALVO
     loja = mundo.pool.panel_sessions = _loja_de_sessoes()
     ids = [loja.create(_usuario(ALVO), ()) for _ in range(3)] + [loja.create(_usuario(outro), ())]
@@ -406,6 +409,7 @@ async def test_memoria_caches_rpc_e_sessoes_do_painel_so_do_alvo(mundo):
 
     assert mundo.rpc_fechados == [ALVO, ALVO]  # passo 2 e passo 5
     assert esquecidos == [ALVO, ALVO]  # passo 2 e passo 5: os pedidos ao DJ e o desfazer da fila
+    assert fora_do_limite == [ALVO]  # o limite de leituras do Spotify guarda de quem foi cada uma
     assert mundo.pool.lastfm_sessions == {outro: {"sessionkey": "x"}} and mundo.pool.user_prefix_cache == {outro: "?"}
     assert [loja.get(sid) is None for sid in ids] == [True, True, True, False]
     assert relatorio.counts["memory"] == 7  # 2 caches + RPC + 3 sessões, e o RPC falso "fecha" de novo no passo 5

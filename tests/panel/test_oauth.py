@@ -221,11 +221,21 @@ def test_fetch_guilds_requests_limit_200_and_returns_list():
     assert kwargs.get("headers", {}).get("Authorization") == f"Bearer {ACCESS_TOKEN}"
 
 
+def test_fetch_connections_reads_the_list_once_with_the_token_only_in_the_header():
+    client, session = _real_client(lambda m, u, k: (200, [{"type": "youtube"}]))
+    assert _run(client.fetch_connections(ACCESS_TOKEN)) == [{"type": "youtube"}]
+    [(method, url, kwargs)] = session.requests
+    assert (method, urlsplit(url).path, ACCESS_TOKEN in url) == ("GET", "/api/v10/users/@me/connections", False)
+    assert kwargs["headers"]["Authorization"] == f"Bearer {ACCESS_TOKEN}"
+
+
 @pytest.mark.parametrize(
     "method_name,outcome",
     [
         ("fetch_user", (401, {})),
         ("fetch_guilds", asyncio.TimeoutError()),
+        ("fetch_connections", (403, {})),
+        ("fetch_connections", (200, {"connections": []})),
     ],
 )
 def test_fetch_failures_raise_discord_oauth_error_without_token(method_name, outcome):

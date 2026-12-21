@@ -108,6 +108,8 @@ DEFAULT_CONFIG = {
     "USER_PLAYLISTS": False,
     "MAX_USER_PLAYLISTS": 25,
     "MAX_PLAYLIST_ITEMS": 200,
+    # Contas do YouTube e do Spotify de cada pessoa, no painel. Desligadas até a Política de Privacidade que fala delas estar publicada.
+    "LINKED_ACCOUNTS": False,
     # Descobrir, no painel e na Activity: as mais tocadas do bot (que só conta com isto ligado), a parada e "para você". Desligado até a
     # Política de Privacidade que fala da contagem estar publicada.
     "PLAYER_DISCOVER": False,
@@ -417,6 +419,7 @@ def load_config():
         "FORCE_USE_DEEZER_CLIENT",
         "ENABLE_SONGREQUEST_MENTION",
         "USER_PLAYLISTS",
+        "LINKED_ACCOUNTS",
         "PLAYER_DISCOVER",
     ]:
         if isinstance(

@@ -10,6 +10,7 @@ from empiremuse.api.context import ApiContext
 from empiremuse.api.idempotency import IdempotencyStore
 from empiremuse.api.keys import ServiceKeys, key_fingerprint
 from empiremuse.api.limits import ApiLimits
+from empiremuse.api.linked_accounts import Consents, LinkedAccounts
 from empiremuse.api.runtime import register_user_listeners
 from empiremuse.api.server import API_PREFIX, ApiHTTPServer, build_api_app
 from empiremuse.api.settings import load_external_panel_settings
@@ -25,12 +26,14 @@ from empiremuse.panel.services.tokens import SignedTokens
 from empiremuse.panel.sessions import ActivityPlace, ActivitySessionStore, PanelUser
 from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
+from empiremuse.player.linked_lists import LinkedLists
 from empiremuse.player.discover import Discover
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import parse_cover_hosts
 from empiremuse.rules.user_playlists import Limits
 from empiremuse.utils.music.player_covers import PlayerCovers
+from empiremuse.utils.user_connections import UserConnections
 from empiremuse.utils.track_counts import TrackCounts
 from empiremuse.utils.user_playlists import UserPlaylists
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
@@ -76,7 +79,7 @@ class FakeOAuth(DiscordOAuthClient):
         self._arrived = 0
         self._gate: asyncio.Event | None = None
 
-    async def exchange_code(self, code, code_verifier):
+    async def exchange_code(self, code, code_verifier, *, redirect_uri=None):
         self.calls.append("exchange")
         if self.hold_until:
             self._gate = self._gate or asyncio.Event()
@@ -182,6 +185,7 @@ class ApiTestCase(AsyncHTTPTestCase):
                 wait_s=self.cover_wait_s,
             ),
             playlists=self.make_playlists(),
+            linked_accounts=self.make_linked_accounts(),
             discover=Discover(self.pool, self.counts, refs, search.unsafe_links, clock=self.clock),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
@@ -190,6 +194,16 @@ class ApiTestCase(AsyncHTTPTestCase):
     def make_playlists(self):
         """As playlists de cada pessoa, ligadas aqui; no padrão da configuração são ``None`` e as rotas não existem."""
         return UserPlaylists(self.pool, Limits(), wall_clock=self.wall)
+
+    def make_linked_accounts(self):
+        """As contas ligadas, ligadas aqui como as playlists."""
+        lists = LinkedLists(self.channel_page, lambda: self.spotify_reader, clock=self.clock)
+        return LinkedAccounts(UserConnections(self.pool, wall_clock=self.wall), lists, Consents(self.clock))
+
+    spotify_reader = SimpleNamespace(forget=lambda profile_id: None)
+
+    def channel_page(self, url):
+        raise AssertionError("nenhum teste abre um canal de verdade")
 
     def make_pool(self):
         bot = SimpleNamespace(application_id=CLIENT_ID, is_ready=lambda: False, get_guild=lambda guild_id: None)

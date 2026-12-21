@@ -98,6 +98,7 @@ class MetaHealthTest(ApiTestCase):
                 "player-actions",
                 "player-approval",
                 "player-playlists",
+                "linked-accounts",
                 "player-discover",
             ],
         }

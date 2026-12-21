@@ -21,6 +21,7 @@ PLAYER_COVERS_PER_MINUTE = 240
 PLAYLISTS_READ_PER_MINUTE = 60
 PLAYLISTS_WRITE_PER_MINUTE = 30
 PLAYLISTS_EXPORT_PER_MINUTE = 5
+CONNECTIONS_PER_MINUTE = 6  # de cada um dos quatro baldes das contas ligadas
 DISCOVER_PER_MINUTE = 30  # as três listas juntas
 FAVORITES_CHECK_PER_MINUTE = 60
 SESSIONS_PER_MINUTE = 120
@@ -50,6 +51,11 @@ class ApiLimits:
         self.playlists_read = RateLimiter(PLAYLISTS_READ_PER_MINUTE, clock=clock)
         self.playlists_write = RateLimiter(PLAYLISTS_WRITE_PER_MINUTE, clock=clock)
         self.playlists_export = RateLimiter(PLAYLISTS_EXPORT_PER_MINUTE, clock=clock)
+        # num balde só, abrir a tela, ligar as contas e ver as duas listas já passaria do limite
+        self.connections_read = RateLimiter(CONNECTIONS_PER_MINUTE, clock=clock)
+        self.connections_write = RateLimiter(CONNECTIONS_PER_MINUTE, clock=clock)
+        self.connections_playlists = RateLimiter(CONNECTIONS_PER_MINUTE, clock=clock)
+        self.connections_export = RateLimiter(CONNECTIONS_PER_MINUTE, clock=clock)
         self.discover = RateLimiter(DISCOVER_PER_MINUTE, clock=clock)
         # a tela confere as estrelas a cada mudança da fila: quem mexe nela não gasta as leituras dos outros
         self.favorites_check = RateLimiter(FAVORITES_CHECK_PER_MINUTE, clock=clock)

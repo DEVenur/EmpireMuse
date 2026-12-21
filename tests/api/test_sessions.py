@@ -358,6 +358,7 @@ def test_destroy_user_drops_the_guild_authorizer_cache_through_the_runtime_wirin
         authorizer=GuildAuthorizer(pool, clock=clock),
         member_authorizer=MemberAuthorizer(pool, clock=clock),
         player_search=PlayerSearch(pool, RefStore(clock)),
+        linked_accounts=None,
     )
     register_user_listeners(store, ctx)
     access = GuildAccess(guild_id="42", name="S", icon_url=None, bots=())

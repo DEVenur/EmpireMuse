@@ -96,6 +96,7 @@ class PrepareTest(ErasureCase):
         assert body["expires_in"] == TOKEN_TTL_S
         assert "confirmation_word" not in body["summary"]  # a tela escolhe a palavra pelo idioma da página
         assert set(body) == {"confirm_token", "expires_in", "summary"}
+        assert {"playlists", "linked_accounts"} <= set(body["summary"]["erases"])
         assert self.stored(UID) and self.alive(self.token)
 
     def test_sem_sessao_ou_sem_servico_nada_e_emitido(self):

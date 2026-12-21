@@ -313,6 +313,7 @@ async def test_hardreset_descarta_as_respostas_guardadas_da_idempotency_key(back
         member_authorizer=noop,
         activity_store=ActivitySessionStore(),
         player_search=SimpleNamespace(forget_all=lambda: None, forget_user=noop.purge_user),
+        linked_accounts=None,
     )
     register_user_listeners(store, ctx)
     ticket = replies.claim(USER.id, "k1", "f").ticket

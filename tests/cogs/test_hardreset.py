@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from disnake.ext import commands
 
+from empiremuse.utils.music.audio_sources import spotify_profile
 from empiremuse.cogs import hardreset as hardreset_cog
 from empiremuse.i18n import get_i18n
 from empiremuse.rules.owner_gate import OwnerGateMode
@@ -77,6 +78,8 @@ async def test_a_non_owner_is_refused_and_nothing_is_deleted(tmp_path, monkeypat
 async def test_premium_survives_and_everything_else_is_gone(tmp_path, monkeypatch):
     w = build(tmp_path, monkeypatch)
     await seed(w)
+    everyone_forgotten = MagicMock()
+    monkeypatch.setattr(spotify_profile, "forget_person", everyone_forgotten)
     view = hardreset_cog.ConfirmHardReset(w.bot, get_i18n().for_locale("pt-BR"), OWNER)
     interaction = SimpleNamespace(
         author=SimpleNamespace(id=OWNER),
@@ -86,6 +89,7 @@ async def test_premium_survives_and_everything_else_is_gone(tmp_path, monkeypatc
 
     await view.confirmed(interaction)
 
+    everyone_forgotten.assert_called_once_with()
     assert all_tables(w.db) == {"global.premium"}
     kept = await w.db.find_doc(500, db_name="premium", collection="global")
     assert kept["active"] == 1 and kept["granted_by"] == "1"
