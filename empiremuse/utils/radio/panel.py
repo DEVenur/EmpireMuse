@@ -120,6 +120,7 @@ class CustomView(NamedTuple):
 
 
 LASTFM_URL = "https://www.last.fm"
+DEEZER_URL = "https://www.deezer.com"
 UNKNOWN_SHOWN = 3
 
 
@@ -290,8 +291,8 @@ def custom_payload(
             lines.append(f"-# ⚠️ {tr('radio.panel.custom.unknown', artists=shown)}")
         if view.credit:
             lines.append(
-                f"-# [{tr('radio.panel.custom.credit')}]({LASTFM_URL})"
-            )  # o link vem do código: o catálogo de textos não aceita link
+                f"-# {tr('radio.panel.custom.credit')} [Last.fm]({LASTFM_URL}) · [Deezer]({DEEZER_URL})"
+            )  # os links vêm do código, um por fonte: o catálogo de textos não aceita link
         embed.add_field(name=fit(f"▶️ {station}", 256), value="\n".join(lines), inline=False)
         buttons = []
         if view.has_list:

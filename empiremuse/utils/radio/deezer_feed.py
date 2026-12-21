@@ -82,8 +82,9 @@ class DeezerFeed(TrackFeed):
         listed = await self._rows(f"deezer2:{key}", load)
         return [Hit(*row[:5]) for row in listed.rows if len(row) >= 4], not listed.stale
 
-    async def _artist_id(self, name: str) -> int | None:
-        """O artista de mesmo nome com mais fãs; ``None`` = o Deezer respondeu e não tem ninguém com esse nome."""
+    async def _artist_id(self, name: str) -> tuple[int | None, bool]:
+        """``(artista, velho)``: o de mesmo nome com mais fãs (``None`` = o Deezer respondeu e não tem ninguém com esse nome); ``velho`` = o Deezer falhou
+        agora e o nome veio da última resposta boa."""
 
         async def load() -> Listed:
             data = await self._fetch("search/artist", {"q": name, "limit": str(NAMES_LIMIT)})
@@ -95,19 +96,19 @@ class DeezerFeed(TrackFeed):
 
         listed = await self._rows(f"deezer2:name:{normalize_name(name)}", load)
         if listed.rows:
-            return int(listed.rows[0][0])
+            return int(listed.rows[0][0]), listed.stale
         if listed.stale:  # "não conhece" de ontem, com o Deezer fora agora, não é resposta
             raise DeezerUnavailable
-        return None
+        return None, False
 
     async def artist_hits(self, name: str) -> tuple[list[Hit], Listed]:
         """``(músicas, lista)`` do artista ``name``, com a nota pelo lugar na lista DELE (como no Last.fm); ``unknown`` = o Deezer não o conhece."""
-        artist_id = await self._artist_id(name)
+        artist_id, name_stale = await self._artist_id(name)
         if artist_id is None:
             return [], Listed([], unknown=True)
         path = f"artist/{artist_id}/top"
         hits, fresh = await self._hits(f"artist40:{artist_id}", path, TYPED_ARTIST_LIMIT, may_be_empty=True)
-        return [hit._replace(score=-place) for place, hit in enumerate(hits)], Listed([], stale=not fresh)
+        return [hit._replace(score=-place) for place, hit in enumerate(hits)], Listed([], stale=name_stale or not fresh)
 
     async def _chart(self, chart_id: int) -> tuple[list[Hit], bool]:
         return await self._hits(f"chart:{chart_id}", f"chart/{chart_id}/tracks", CHART_LIMIT)
