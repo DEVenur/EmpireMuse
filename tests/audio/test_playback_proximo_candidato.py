@@ -170,9 +170,76 @@ async def test_selection_records_current_resolution_path_even_over_an_old_marker
     player.node.info["sourceManagers"] = ["soundcloud"]
     player.node.only_use_native_search_providers = False
     if cached:
-        player.bot.pool.partial_track_cache[_rt_cache_key(track)] = [candidate("a")]
+        player.bot.pool.partial_track_cache[_rt_cache_key(track, source != "spotify")] = [candidate("a")]
 
     await PlayerAutoqueueMixin.resolve_track(player, track)
 
     assert track.id == "a"
     assert track.info["extra"]["resolved_by_search"] is (source == "spotify")
+
+
+def named(source, **info):
+    track = PartialTrack(title="Song", author="Artist", duration=180_000, source_name=source)
+    track.info.update(info)
+    return track
+
+
+async def test_each_song_comes_from_its_own_search():
+    links = [named("soundcloud", uri=f"https://example.invalid/{name}") for name in "ab"]
+    isrcs = ["BRABC2600001", "BRABC2600002"]
+    codes = [named("spotify", isrc=isrc) for isrc in isrcs]
+    text = named("soundcloud", title="https://example.invalid/a")
+    players = [resolver(None), resolver(None)]
+    shared = players[0].bot = players[1].bot
+    for player in players:
+        player.node.get_tracks = AsyncMock(side_effect=lambda query, **kw: [candidate(query)])
+        player.node.partial_providers = ["{isrc}", "scsearch:{title}"]
+        player.node.only_use_native_search_providers = False
+    linked, searched = players
+    linked.node.info["sourceManagers"] = ["soundcloud"]
+    again = named("soundcloud", uri=links[0].uri)
+
+    for player, track in (
+        *((linked, t) for t in links),
+        *((searched, t) for t in codes),
+        (searched, text),
+        (linked, again),
+    ):
+        await PlayerAutoqueueMixin.resolve_track(player, track)
+
+    assert [track.id for track in links] == [track.uri for track in links]
+    assert [track.id for track in codes] == isrcs
+    assert text.id == "scsearch:https://example.invalid/a"
+    assert (again.id, linked.node.get_tracks.await_count) == (links[0].id, 2)  # o mesmo link é buscado uma vez
+    assert len(shared.pool.partial_track_cache) == 5
+
+
+@pytest.mark.parametrize(
+    "isrc",
+    ['BRABC26"0001', "BRABC26000012", "BRABC2600001\n", "BRABC260000\u0661", "\u0131RABC2600001", {"$ne": 1}, 5, None],
+)
+async def test_a_broken_recording_code_never_reaches_the_node(isrc):
+    player, track = resolver(None), named("spotify", isrc=isrc)
+    player.node.get_tracks = AsyncMock(side_effect=lambda query, **kw: [candidate(query)])
+    player.node.partial_providers = ['ytsearch:"{isrc}"', "scsearch:{title}"]
+    player.node.only_use_native_search_providers = False
+
+    await PlayerAutoqueueMixin.resolve_track(player, track)
+
+    assert [call.args[0] for call in player.node.get_tracks.await_args_list] == ["scsearch:Song"]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", [{"title": "Another"}, {"author": "Another"}])
+async def test_songs_that_differ_only_in_title_or_in_authors_do_not_share_a_search(change):
+    player = resolver(None)
+    player.node.get_tracks = AsyncMock(side_effect=lambda query, **kw: [candidate(query)])
+    player.node.partial_providers = ["scsearch:{author} {title}"]
+    player.node.only_use_native_search_providers = False
+    songs = [named("spotify"), named("spotify", **change)]
+
+    for song in songs:
+        await PlayerAutoqueueMixin.resolve_track(player, song)
+
+    assert songs[0].id == "scsearch:Artist Song"
+    assert songs[1].id == "scsearch:{author} {title}".format(**{"author": "Artist", "title": "Song", **change})

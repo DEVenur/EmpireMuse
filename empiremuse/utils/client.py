@@ -82,6 +82,7 @@ from empiremuse.utils.radio.notice import refuse_radio_only
 from empiremuse.utils.jukebox_panel import JukeboxPanel
 from empiremuse.utils.servers import ServerStore
 from empiremuse.rules.usage import KIND_PREFIX, KIND_SLASH
+from empiremuse.utils.track_counts import TrackCounts
 from empiremuse.utils.usage import UsageRecorder, usage_of
 from empiremuse.utils.music.audio_sources.deezer import DeezerClient
 from empiremuse.utils.music.audio_sources.spotify import SpotifyClient
@@ -237,6 +238,8 @@ class BotPool:
     update_ready_checked = False  # on_pool_ready roda uma vez, na primeira vez em que o pool fica saudável
     update_watch_task: Optional[asyncio.Task] = None
     usage: Optional[UsageRecorder] = None
+    track_counts: Optional[TrackCounts] = None
+    discover: Any = None  # as listas de descobrir da API, quando ela abre com ``PLAYER_DISCOVER``
     guild_bans: Optional[GuildBans] = None
     user_bans: Optional[UserBans] = None
     servers: Optional[ServerStore] = None
@@ -315,6 +318,7 @@ class BotPool:
         self.heartbeat_task: Optional[asyncio.Task] = None
         self.metrics = MetricsCollector()
         self.usage = UsageRecorder(self)
+        self.track_counts = TrackCounts(self, enabled=bool(self.config["PLAYER_DISCOVER"]))
         self.guild_bans = GuildBans(self)
         self.user_bans = UserBans(self, owners=frozenset(parse_owner_ids(self.config["OWNER_IDS"])))
         self.i18n = get_i18n()
@@ -802,6 +806,8 @@ class BotPool:
 
         if self.usage is not None:
             await self.usage.close()  # grava o que sobrou no buffer do registro de uso
+        if (counts := getattr(self, "track_counts", None)) is not None:
+            await counts.aclose()
 
         flush_logging()  # por último: sai a contagem dos repetidos que ainda estava pendente
 
@@ -1592,6 +1598,7 @@ class BotPool:
         self.start_heartbeat()
         self.start_logs_task()
         self.usage.start(self.loop)
+        self.track_counts.start(self.loop)
         self.start_update_watch()
 
         # Catálogos de idioma: estritos (``en-US``/``pt-BR`` quebrado derruba a subida, release quebrada), e a migração do idioma dos

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from typing import Any, NamedTuple, Optional, Union
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -19,7 +20,7 @@ from empiremuse.player.call import Call, resolve_call, voice_channel, voice_guil
 from empiremuse.player.refs import REFS_PER_USER, RefStore
 from empiremuse.player.results import Actor, Refused
 from empiremuse.player.seats import Seats
-from empiremuse.player.snapshot import plain, safe_link, track_fields
+from empiremuse.player.snapshot import found_item, plain
 from empiremuse.rules.cover import HostRule
 from empiremuse.rules.node_links import DEEZER, SPOTIFY
 from empiremuse.rules.player_links import DESTINATION_MAX, SHORT_HOSTS, PlayerLink, read_player_link, short_player_link
@@ -27,7 +28,7 @@ from empiremuse.rules.search_engines import SEARCH_PROVIDERS, active_engines
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkPlaylist, LavalinkTrack
-from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
+from empiremuse.utils.url_guard import SAVED_LINK_THREADS, UnsafeUrl, ensure_public_url, log_refusal, saved_link_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -36,14 +37,26 @@ RESOLVE_WAIT_S = 15.0  # uma playlist grande demora mais que uma busca
 REQUEST_MAX_S = 30.0  # o nó não sabe que ninguém espera mais: o pedido segura a vaga até terminar, no máximo isto
 SEARCHES, SEARCHES_PER_CALL = 4, 2
 RESULTS_PER_ENGINE = 10
+# a conferência dos links que vêm do banco: o prazo a partir da primeira vaga do pedido e, antes, o da espera por ela. O painel espera 20 s, e
+# depois dela ainda vêm a trava da fila e a entrada na call
+LINKS_WAIT_S, LINKS_TURN_WAIT_S = 8.0, 6.0
 
 OK, FAILED, TIMEOUT = "ok", "failed", "timeout"
+
+
+class Found(NamedTuple):
+    """O que um link abriu: uma faixa (``name`` é ``None``) ou uma lista."""
+
+    name: Optional[str]
+    tracks: list[Any]
+
 
 Answer = Union[dict[str, Any], Refused]
 Running = list[asyncio.Task[Any]]  # os pedidos ao nó feitos com a vaga
 Job = Callable[[Running], Awaitable[Answer]]
 Location = Callable[[str], Awaitable[Optional[str]]]
-Guard = Callable[[object], Awaitable[None]]
+Guard = Callable[..., Awaitable[None]]
+Lookup = Callable[[str, int], asyncio.Future[list[str]]]
 
 
 class Spot(NamedTuple):
@@ -79,12 +92,17 @@ class PlayerSearch:
         *,
         search_wait_s: float = SEARCH_WAIT_S,
         resolve_wait_s: float = RESOLVE_WAIT_S,
+        links_wait_s: float = LINKS_WAIT_S,
         location: Location = short_link_target,
         guard: Guard = ensure_public_url,
+        saved_lookup: Lookup = saved_link_lookup,
     ) -> None:
         self._pool, self._refs = pool, refs
         self._search_wait_s, self._resolve_wait_s = search_wait_s, resolve_wait_s
         self._location, self._guard = location, guard
+        self._links_wait_s, self._saved_lookup = links_wait_s, saved_lookup
+        # uma vaga por thread do DNS e uma por pessoa: a playlist grande de uma não deixa a de outra sem conferência
+        self._link_seats = Seats(SAVED_LINK_THREADS, 1, turns=True)
         self._seats = Seats(SEARCHES, SEARCHES_PER_CALL)
         self._jobs: dict[int, asyncio.Task[Answer]] = {}
 
@@ -194,6 +212,78 @@ class PlayerSearch:
 
     async def resolve(self, actor: Actor, url: str) -> Answer:
         """A faixa, a lista ou, no vídeo aberto dentro de uma playlist, os dois links para a pessoa escolher."""
+
+        def show(found: Found) -> Answer:
+            if found.name is None:
+                return {"kind": "track", "item": self._items(actor.user_id, found.tracks[:1])[0]}
+            items = self._items(actor.user_id, found.tracks[:REFS_PER_USER])
+            return {"kind": "list", "name": found.name, "total": len(found.tracks), "items": items}
+
+        return await self._open(actor, url, show)
+
+    async def open_list(self, actor: Actor, url: str) -> Found | Refused:
+        """A lista inteira de um link, para guardar: pelas mesmas regras e vagas de ``resolve``, sem ``ref``. No vídeo aberto dentro de uma
+        playlist é a playlist; uma faixa só é recusada."""
+        opened: list[Found] = []
+
+        def keep(found: Found) -> Answer:
+            if found.name is None:
+                return Refused("url_refused", {"reason": "not_a_list"})
+            opened.append(found)
+            return {}
+
+        answer = await self._open(actor, url, keep, want_list=True)
+        return answer if isinstance(answer, Refused) else opened[0]
+
+    async def unsafe_links(self, user_id: int, urls: Iterable[str]) -> frozenset[str] | Refused:
+        """Destes links, já lidos por ``rules/player_links``, os que o filtro de IP recusa e os que ele não conferiu a tempo. ``busy``: o prazo
+        acabou sem nenhum aceito, e recusar os links seria dizer que são ruins sem ter olhado.
+
+        Uma consulta de DNS por site, um site por vez por pessoa (o Bandcamp tem um por artista). O de mais músicas vai primeiro."""
+        by_host: dict[str, list[str]] = {}
+        for url in urls:
+            by_host.setdefault(urlsplit(url).netloc, []).append(url)
+        bad, started, late = dict(by_host), False, False
+        try:
+            async with asyncio.timeout(LINKS_TURN_WAIT_S) as limit:
+                for host, group in sorted(by_host.items(), key=lambda site: -len(site[1])):
+                    looking: list[asyncio.Future[Any]] = []
+                    async with self._link_seats.hold(user_id, looking):
+                        if not started:  # o prazo da conferência não corre enquanto a pessoa espera a vez
+                            started = True
+                            limit.reschedule(asyncio.get_running_loop().time() + self._links_wait_s)
+                        if await self._safe_site(group[0], looking):
+                            del bad[host]
+                        elif not all(asked.done() for asked in looking):  # o filtro desistiu antes de o DNS responder
+                            late = True
+        except TimeoutError:
+            late = True
+        if bad:  # só a conta: o site é o artista, e a playlist é particular
+            logger.warning(
+                "Links guardados: %d de %d sites recusados ou não conferidos a tempo", len(bad), len(by_host)
+            )
+        if late and len(bad) == len(by_host):
+            return Refused("busy", {"reason": "timeout"})
+        return frozenset(url for group in bad.values() for url in group)
+
+    async def _safe_site(self, url: str, looking: list[asyncio.Future[Any]]) -> bool:
+        """``looking`` recebe a consulta: a vaga só volta quando a thread dela termina, mesmo que o filtro já tenha desistido."""
+
+        async def resolve(host: str, port: int) -> list[str]:
+            looking.append(asked := self._saved_lookup(host, port))
+            await asyncio.wait({asked})  # não cancela a consulta: a thread não para no meio
+            return asked.result()
+
+        try:
+            await self._guard(url, resolve=resolve)
+        except UnsafeUrl:
+            return False
+        return True
+
+    async def _open(
+        self, actor: Actor, url: str, show: Callable[[Found], Answer], *, want_list: bool = False
+    ) -> Answer:
+        """Abre o link e responde por ``show``. ``want_list``: entre o vídeo e a playlist dele, a playlist, sem perguntar."""
         link, short = read_player_link(url), short_player_link(url)
         if link is None and short is None:
             return Refused("url_refused")
@@ -201,7 +291,9 @@ class PlayerSearch:
         if isinstance(spot, Refused):
             return spot
         if link is not None and link.playlist_url:
-            return _choice(link)
+            if not want_list:
+                return _choice(link)
+            link = PlayerLink(link.source, link.playlist_url)
 
         deadline = asyncio.get_running_loop().time() + self._resolve_wait_s
 
@@ -222,13 +314,16 @@ class PlayerSearch:
                 ) is None:  # um salto só: outro atalho também é recusado
                     return Refused("url_refused")
                 if target.playlist_url:
-                    return _choice(target)
+                    if not want_list:
+                        return _choice(target)
+                    target = PlayerLink(target.source, target.playlist_url)
             assert target is not None
-            return await self._load(spot.bot, target, actor.user_id, running)
+            found = await self._load(spot.bot, target, actor.user_id, running)
+            return found if isinstance(found, Refused) else show(found)
 
         return await self._run(actor.user_id, spot, deadline, job)
 
-    async def _load(self, bot: Any, link: PlayerLink, user_id: int, running: Running) -> Answer:
+    async def _load(self, bot: Any, link: PlayerLink, user_id: int, running: Running) -> Found | Refused:
         nodes = [node for node in _nodes(bot) if link.source in node.info.get("sourceManagers", ())]
         client = {SPOTIFY: self._from_spotify, DEEZER: self._from_deezer}.get(link.source)
         if not nodes and client is None:
@@ -252,10 +347,7 @@ class PlayerSearch:
         tracks = list(getattr(found, "tracks", found or ()))
         if not tracks:
             return Refused("no_results")
-        if not hasattr(found, "tracks"):
-            return {"kind": "track", "item": self._items(user_id, tracks[:1])[0]}
-        items = self._items(user_id, tracks[:REFS_PER_USER])
-        return {"kind": "list", "name": plain(found.name), "total": len(tracks), "items": items}
+        return Found(plain(found.name) if hasattr(found, "tracks") else None, tracks)
 
     async def _from_spotify(self, bot: Any, url: str, user_id: int) -> Any:
         client = self._pool.spotify
@@ -292,10 +384,7 @@ class PlayerSearch:
 
     def _items(self, user_id: int, tracks: Sequence[Any]) -> list[dict[str, Any]]:
         refs = self._refs.keep(user_id, tracks)
-        return [
-            {**track_fields(track), "requester": None, "url": safe_link(track.uri), "ref": ref}
-            for track, ref in zip(tracks, refs, strict=True)
-        ]
+        return [found_item(track, ref) for track, ref in zip(tracks, refs, strict=True)]
 
     def forget_user(self, user_id: int) -> None:
         """O apagamento de dados: para o pedido em curso e descarta as músicas achadas."""

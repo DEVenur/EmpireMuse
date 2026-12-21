@@ -264,3 +264,94 @@ async def _ciclo_indice_de_estacoes():
 
 def test_mongo_station_name_index_and_resolved_ttl_against_a_real_mongod():
     asyncio.run(_ciclo_indice_de_estacoes())
+
+
+async def _ciclo_playlists_de_cada_pessoa(monkeypatch):
+    """S8: o índice do dono, os campos pedidos dentro de ``items``, o compare-and-set e o filtro pelo dono num MongoDB de verdade."""
+    from types import SimpleNamespace
+
+    from empiremuse.rules.user_playlists import Item, Limits
+    from empiremuse.utils import user_playlists as store
+    from empiremuse.utils.erasure import ErasureTombstones
+    from empiremuse.utils.user_locks import UserLocks
+
+    banco = MongoDatabase(URI, timeout=5)
+    nome = f"litmus_{uuid.uuid4().hex}"
+    monkeypatch.setattr(store, "GLOBAL_DB", nome)
+    pool = SimpleNamespace(database=banco, user_locks=UserLocks(), erasure_tombstones=ErasureTombstones())
+    playlists = store.UserPlaylists(pool, Limits(), wall_clock=lambda: 1_700_000_000.0)
+    musica = Item(
+        "a" * 16, "spotify", "Música", "Artista", 1000, "https://open.spotify.com/track/a", "https://i.scdn.co/a"
+    )
+    try:
+        minha = await playlists.create(playlists.writer(1, lambda: True), "Minha", [musica])
+        await playlists.create(playlists.writer(2, lambda: True), "De outra pessoa")
+        assert "owner_1" in await banco._connect[nome][store.PLAYLISTS_DB].index_information()
+
+        favoritas, resumo = await playlists.summaries(1)
+        assert (favoritas.favorites, favoritas.rev) == (True, 0)  # vêm sempre, e nada delas está no banco
+        assert (resumo.items[0].title, resumo.items[0].duration_ms, resumo.items[0].cover_url) == (
+            "",
+            1000,
+            musica.cover_url,
+        )
+        assert await playlists.all(1) == [minha]
+        with pytest.raises(store.PlaylistNotFound):
+            await playlists.get(2, minha.id)
+        with pytest.raises(store.PlaylistConflict):
+            await playlists.delete(playlists.writer(1, lambda: True), minha.id, 7)
+        await playlists.delete(playlists.writer(1, lambda: True), minha.id, 1)
+        assert (await playlists.all(1), len(await playlists.all(2))) == ([], 1)
+    finally:
+        await banco._connect.drop_database(nome)
+        await banco._connect.close()
+
+
+def test_mongo_user_playlists_round_trip_against_a_real_mongod(monkeypatch):
+    asyncio.run(_ciclo_playlists_de_cada_pessoa(monkeypatch))
+
+
+async def _ciclo_contagem_das_mais_tocadas(monkeypatch):
+    """S13: a soma num pedido só, o campo do TTL só na criação e os dois índices, num MongoDB de verdade. A música é de um dia que não
+    vence: o monitor do TTL usa o relógio do mongod, e um documento já vencido poderia sumir no meio do teste."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from empiremuse.rules.user_playlists import Item
+    from empiremuse.utils import track_counts as store
+
+    banco = MongoDatabase(URI, timeout=5)
+    nome = f"litmus_{uuid.uuid4().hex}"
+    monkeypatch.setattr(store, "GLOBAL_DB", nome)
+    counts = store.TrackCounts(SimpleNamespace(database=banco), enabled=True, wall_clock=lambda: 1_700_000_000.0)
+    musica = Item("a" * 32, "youtube", "Música", "Artista", 1000, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    try:
+        await asyncio.gather(*(counts._save("2099-11-14", musica, 0) for _ in range(5)))
+        table = banco._connect[nome][store.COUNTS_DB]
+        [doc] = [each async for each in table.find()]
+        indexes = await table.index_information()
+
+        assert (doc["_id"], doc["n"], doc["title"]) == (f"2099-11-14:{musica.item_id}", 5, "Música")
+        assert doc["expire_at"].replace(tzinfo=UTC) == datetime(2099, 12, 19, tzinfo=UTC)
+        assert indexes["expire_at_1"]["expireAfterSeconds"] == 0 and "day_1" in indexes
+
+        table_docs = [
+            {"_id": f"2023-11-{day}:{key * 32}", "day": f"2023-11-{day}", "n": n}
+            for day, key, n in [("06", "b", 99), ("07", "b", 7), ("13", "b", 8), ("14", "b", 99), ("13", "c", 14)]
+        ]
+        await table.insert_many(table_docs)
+        window = {"first": "2023-11-07", "before": "2023-11-14", "at_least": 15}
+        summed = await banco.sum_days(**window, db_name=store.COUNTS_DB, collection=nome)
+        assert summed == [{"_id": "b" * 32, "n": 15, "newest": f"2023-11-13:{'b' * 32}"}]  # como no banco local
+
+        await counts.hide(store.Hidden(musica.item_id, musica.url))
+        assert [row.key for row in await counts.hidden()] == [musica.item_id]
+        await counts._prune("2099-12-19")
+        assert await table.count_documents({}) == 0
+    finally:
+        await banco._connect.drop_database(nome)
+        await banco._connect.close()
+
+
+def test_mongo_track_counts_add_up_and_expire_against_a_real_mongod(monkeypatch):
+    asyncio.run(_ciclo_contagem_das_mais_tocadas(monkeypatch))

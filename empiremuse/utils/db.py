@@ -156,6 +156,8 @@ def stored_rev(stored: collections.abc.Mapping) -> object:
     return stored.get("rev", LEGACY_REV)
 
 
+DAY_PREFIX, DAY_KEY_MAX = len("2026-12-21:"), 64  # o ``_id`` de ``add_one`` e ``sum_days`` é ``<dia>:<chave>``
+
 DUPLICATE_KEY = 11000  # o código do MongoDB para chave repetida num índice único (na escrita e na criação do índice)
 
 
@@ -359,9 +361,33 @@ class LocalDatabase(BaseDB):
     async def count_duplicate_groups(self, keys: list[str], *, match: dict, db_name: str, collection: str) -> int:
         return 0
 
+    async def ensure_index(self, field: str, *, db_name: str, collection: str) -> None:
+        """Sem índice no TinyDB: a coleção já está na memória."""
+        return None
+
     async def ensure_ttl_index(self, field: str, *, db_name: str, collection: str) -> None:
         """Sem TTL no TinyDB: a validade fica com a conferência no código de quem lê."""
         return None
+
+    async def add_one(self, id_, doc: dict, *, expire_at: datetime, db_name: str, collection: str) -> None:
+        """Soma 1 a ``n`` do documento, criado com ``doc`` se não existe. Sem TTL no TinyDB: quem usa poda pelo dia."""
+        table = self._connect[collection][db_name]
+        if stored := table.find_one({"_id": str(id_)}):
+            table.update_one({"_id": str(id_)}, {"$set": {"n": stored["n"] + 1}})
+        else:
+            table.insert_one({**doc, "_id": str(id_), "n": 1})
+
+    async def sum_days(self, *, first: str, before: str, at_least: int, db_name: str, collection: str) -> list[dict]:
+        """A soma de ``n`` por chave nos documentos ``<dia>:<chave>`` de ``first`` até antes de ``before``, só de quem chega a ``at_least``:
+        ``{"_id": chave, "n": soma, "newest": _id do dia mais novo}``."""
+        days = {"day": {"$gte": first, "$lt": before}}
+        rows: dict[str, dict] = {}
+        for doc in self._connect[collection][db_name].find(days, {"n": 1}):
+            key, n = str(doc["_id"])[DAY_PREFIX:], doc.get("n")
+            row = rows.setdefault(key, {"_id": key, "n": 0, "newest": ""})
+            row["n"] += n if isinstance(n, int) and not isinstance(n, bool) else 0
+            row["newest"] = max(row["newest"], str(doc["_id"]))
+        return [row for row in rows.values() if row["n"] >= at_least]
 
     async def delete_matching(self, filter: dict, *, db_name: str, collection: str) -> int:
         """Sem TTL no TinyDB não há o que limpar por filtro (a validade é conferida por quem lê): nada é apagado."""
@@ -603,6 +629,10 @@ class MongoDatabase(BaseDB):
         rows = [row async for row in cursor]
         return int(rows[0]["groups"]) if rows else 0
 
+    async def ensure_index(self, field: str, *, db_name: str, collection: str) -> None:
+        """Cria (idempotente) o índice simples de ``field``."""
+        await self._connect[collection][db_name].create_index(field)
+
     async def ensure_ttl_index(self, field: str, *, db_name: str, collection: str) -> None:
         """O MongoDB apaga o documento quando a data em ``field`` passa (``expireAfterSeconds=0``); documento sem o campo não expira por aqui."""
         try:
@@ -611,6 +641,25 @@ class MongoDatabase(BaseDB):
             if error.code in INDEX_DEFINITION_CODES:
                 raise IndexDefinitionConflict from error
             raise
+
+    async def add_one(self, id_, doc: dict, *, expire_at: datetime, db_name: str, collection: str) -> None:
+        """Soma 1 a ``n`` do documento, criado com ``doc`` se não existe; ``expire_at`` é o campo do índice TTL."""
+        await self._connect[collection][db_name].update_one(
+            {"_id": str(id_)}, {"$inc": {"n": 1}, "$setOnInsert": {**doc, "expire_at": expire_at}}, upsert=True
+        )
+
+    async def sum_days(self, *, first: str, before: str, at_least: int, db_name: str, collection: str) -> list[dict]:
+        """A soma de ``n`` por chave nos documentos ``<dia>:<chave>`` de ``first`` até antes de ``before``, só de quem chega a ``at_least``:
+        ``{"_id": chave, "n": soma, "newest": _id do dia mais novo}``. A conta é do banco: só essas linhas vêm."""
+        key = {"$substrBytes": ["$_id", DAY_PREFIX, DAY_KEY_MAX]}
+        pipeline: list[dict] = [
+            {"$match": {"day": {"$gte": first, "$lt": before}}},
+            {"$project": {"n": 1}},
+            {"$group": {"_id": key, "n": {"$sum": "$n"}, "newest": {"$max": "$_id"}}},
+            {"$match": {"n": {"$gte": at_least}}},
+        ]
+        cursor = await self._connect[collection][db_name].aggregate(pipeline)
+        return [row async for row in cursor]
 
     async def delete_matching(self, filter: dict, *, db_name: str, collection: str) -> int:
         """Apaga os documentos que casam ``filter`` e devolve quantos. Só para coleção sem cache de documento (o cache por id não é tocado)."""

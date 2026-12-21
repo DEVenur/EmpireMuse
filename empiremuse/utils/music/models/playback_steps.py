@@ -452,6 +452,7 @@ async def _pn_start(self, req):
         self.last_update = time() * 1000
         self.current = track
         self.current_encoded = None
+        self.sent_from = None  # o início e o fim da faixa são simulados: o nó não recebe nada
         self.start_auto_skip()
         self.bot.loop.create_task(self.node.on_event(TrackStart({"track": track, "player": self, "node": self.node})))
         self.set_command_log(

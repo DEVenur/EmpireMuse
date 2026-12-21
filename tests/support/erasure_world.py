@@ -37,6 +37,7 @@ class Mundo(SimpleNamespace):
     pool: Any
     service: ErasureService
     relogio: RelogioFalso
+    parede: RelogioFalso
     gate: asyncio.Event
     rpc_fechados: list[int]
     database: LocalDatabase
@@ -44,7 +45,7 @@ class Mundo(SimpleNamespace):
 
 
 def montar_mundo(tmp_path, *, passada2_livre: bool = False) -> Mundo:
-    relogio = RelogioFalso()
+    relogio, parede = RelogioFalso(), RelogioFalso(1_700_000_000.0)
     database = LocalDatabase(str(tmp_path / "principal"))
     local = LocalDatabase(str(tmp_path / "local"))
     pool = SimpleNamespace(
@@ -68,12 +69,13 @@ def montar_mundo(tmp_path, *, passada2_livre: bool = False) -> Mundo:
         rpc_fechados.append(user_id)
         return True
 
-    service = ErasureService(pool, clock=relogio, sleep=dormir, rpc_closer=fechar_rpc)
+    service = ErasureService(pool, clock=relogio, wall_clock=parede, sleep=dormir, rpc_closer=fechar_rpc)
     pool.erasure = service
     return Mundo(
         pool=pool,
         service=service,
         relogio=relogio,
+        parede=parede,
         gate=gate,
         rpc_fechados=rpc_fechados,
         database=database,

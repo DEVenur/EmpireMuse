@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable
-from dataclasses import replace
-from typing import Any
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import asdict, replace
+from typing import Any, Optional
 
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
@@ -18,18 +18,20 @@ from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
 from empiremuse.api.writes_player import (
-    Enqueue,
+    Placement,
     parse_action,
     parse_decision,
     parse_enqueue,
     parse_resolve,
     parse_search,
 )
-from empiremuse.player.call import Call, look, others_in_queue, read_guild_data, resolve_call
+from empiremuse.player.call import call_songs, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
+from empiremuse.player.saved import saved_cover
 from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
 from empiremuse.rules.search_engines import LABELS
 from empiremuse.utils.music.player_covers import SIDES
+from empiremuse.utils.user_playlists import COVER_FIELDS, PlaylistNotFound, PlaylistsUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,50 @@ class PlayerWriteHandler(DataHandler):
         a pessoa trocou de call."""
         return str(self.actor().guild_id or "")
 
+    def require_idempotency_key(self) -> None:
+        """Para o que põe música na fila: sem a chave, um pedido repetido a poria duas vezes."""
+        if IDEMPOTENCY_HEADER not in self.request.headers:
+            raise validation_failed("idempotency_key")
+
+    def playing(self, track_ids: Collection[str]) -> dict[str, Any]:
+        """Destas músicas, as que estão agora na call da pessoa, por id."""
+        actor = self.actor()
+        return call_songs(self.ctx.pool, actor.user_id, actor.guild_id, track_ids)
+
+    async def run_enqueue(self, body: Any, add: Callable[[list[bool]], Awaitable[Result]]) -> None:
+        """Um pedido que põe música na fila. ``add`` recebe o ``touched`` do ``put_in_queue``: o que parou com a fila mudada não é feito
+        de novo pela mesma chave."""
+        touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
+
+        async def work() -> Reply:
+            return enqueue_reply(await add(touched))
+
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
+
+    async def put_in_queue(self, actor: Actor, tracks: list[Any], placement: Placement, touched: list[bool]) -> Result:
+        """Pela porta única (``enqueue``), que decide tudo. ``touched`` recebe o que o ``on_write`` do serviço diz."""
+        entered: list[Done] = []
+
+        async def on_queue(_player: Any, result: Done) -> None:
+            entered.append(result)
+
+        try:
+            result: Result = await self.ctx.pool.player_control.enqueue(
+                actor, tracks, **asdict(placement), announce=on_queue, on_write=touched.append
+            )
+        except Exception as error:
+            if not entered:
+                raise
+            # a música já está na fila (ou o pedido, com o DJ), com o bot na call: um erro aqui convidaria a pedir de novo
+            logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
+            return replace(entered[0], track_id=None, queue_version=None, pending=True)
+        if isinstance(result, Refused) and result.fields.get("reason") == "join_failed" and touched[-1:] == [True]:
+            # o bot caiu, mas uma música do pedido já tocou ou outra pessoa a tirou: a recusa também convidaria a pedir de novo.
+            # O desfazer não vai na resposta: a troca da fila já foi desfeita
+            fields = {name: value for name, value in entered[0].fields.items() if name != "undo"}
+            return replace(entered[0], track_id=None, queue_version=None, fields=fields, pending=True)
+        return result
+
 
 class PlayerActionsHandler(PlayerWriteHandler):
     """``POST /player/actions``: uma ação do player, um esquema por ``op``."""
@@ -136,50 +182,16 @@ class PlayerQueueHandler(PlayerWriteHandler):
     async def post(self) -> None:
         body = self.json_body()
         order = parse_enqueue(body)
-        if IDEMPOTENCY_HEADER not in self.request.headers:  # sem ela, um pedido repetido poria a música duas vezes
-            raise validation_failed("idempotency_key")
+        self.require_idempotency_key()
 
-        touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
+        async def add(touched: list[bool]) -> Result:
+            actor = self.actor()
+            tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
+            if tracks is None:
+                raise not_found()
+            return await self.put_in_queue(actor, tracks, order.placement, touched)
 
-        async def work() -> Reply:
-            return enqueue_reply(await self._enqueue(order, touched))
-
-        await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
-
-    async def _enqueue(self, order: Enqueue, touched: list[bool]) -> Result:
-        """``touched`` recebe o que o ``on_write`` do serviço diz."""
-        actor = self.actor()
-        tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
-        if tracks is None:
-            raise not_found()
-        entered: list[Done] = []
-
-        async def on_queue(_player: Any, result: Done) -> None:
-            entered.append(result)
-
-        try:
-            result: Result = await self.ctx.pool.player_control.enqueue(
-                actor,
-                tracks,
-                now=order.now,
-                replace=order.replace,
-                leave_radio=order.leave_radio,
-                expected_queue=order.expected_queue,
-                announce=on_queue,
-                on_write=touched.append,
-            )
-        except Exception as error:
-            if not entered:
-                raise
-            # a música já está na fila (ou o pedido, com o DJ), com o bot na call: um erro aqui convidaria a pedir de novo
-            logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
-            return replace(entered[0], track_id=None, queue_version=None, pending=True)
-        if isinstance(result, Refused) and result.fields.get("reason") == "join_failed" and touched[-1:] == [True]:
-            # o bot caiu, mas uma música do pedido já tocou ou outra pessoa a tirou: a recusa também convidaria a pedir de novo.
-            # O desfazer não vai na resposta: a troca da fila já foi desfeita
-            fields = {name: value for name, value in entered[0].fields.items() if name != "undo"}
-            return replace(entered[0], track_id=None, queue_version=None, fields=fields, pending=True)
-        return result
+        await self.run_enqueue(body, add)
 
 
 class PlayerRequestHandler(PlayerWriteHandler):
@@ -241,8 +253,9 @@ class PlayerResolveHandler(PlayerFindHandler):
 
 
 class PlayerCoverHandler(PlayerWriteHandler):
-    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa ou de um pedido que ela vê (``t``), ou de um ``ref`` dela (``r``). Todo o resto é o
-    mesmo ``404``, para ninguém descobrir por aqui o que toca em outra call."""
+    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa ou de um pedido que ela vê (``t``), de um ``ref`` dela
+    (``r``) ou de uma música de uma playlist dela (``p``). Todo o resto é o mesmo ``404``, para ninguém descobrir por aqui o que toca em
+    outra call."""
 
     own_limit = "player_covers"
 
@@ -250,10 +263,13 @@ class PlayerCoverHandler(PlayerWriteHandler):
         sizes = self.get_query_arguments("s", strip=False)
         if len(sizes) != 1 or sizes[0] not in COVER_SIZES:
             raise validation_failed("s")
-        track = self._track(kind, ident)
-        if track is None and kind == "t":
-            track = await self.ctx.pool.player_control.requested_track(self.actor(), ident)
-        link = cover_link(track) if track is not None else None
+        if kind == "p":
+            link = await self._saved(ident)
+        else:
+            link = self._found(kind, ident)
+            if link is None and kind == "t":
+                track = await self.ctx.pool.player_control.requested_track(self.actor(), ident)
+                link = cover_link(track) if track is not None else None
         if link is None:
             raise not_found()
         cover = await self.ctx.player_covers.webp(link, COVER_SIZES[sizes[0]], int(self.session.user.id))
@@ -267,15 +283,28 @@ class PlayerCoverHandler(PlayerWriteHandler):
         self.set_header("Cache-Control", COVER_CACHE)
         self.finish(cover.webp)
 
-    def _track(self, kind: str, ident: str) -> Any:
-        actor = self.actor()
-        if kind == "r":
-            return self.ctx.player_refs.get(actor.user_id, ident)
-        call = resolve_call(self.ctx.pool, actor.user_id, actor.guild_id) if kind == "t" else None
-        if not isinstance(call, Call):
+    async def _saved(self, ident: str) -> Optional[str]:
+        """A capa de ``<playlist>.<música>``, só da dona da playlist."""
+        playlists, (playlist_id, _, item_id) = self.ctx.playlists, ident.partition(".")
+        if playlists is None:
             return None
-        songs = (call.player.current, *call.player.queue)
-        return next((song for song in songs if song is not None and song.unique_id == ident), None)
+        try:
+            playlist = await playlists.get(int(self.session.user.id), playlist_id, projection=COVER_FIELDS)
+        except PlaylistNotFound:
+            return None
+        except PlaylistsUnavailable:
+            raise ApiError(503, BOT_UNAVAILABLE) from None
+        return next((saved_cover(item) for item in playlist.items if item.item_id == item_id), None)
+
+    def _found(self, kind: str, ident: str) -> Optional[str]:
+        """A capa de uma música da call, de uma que a pessoa achou ou de uma que ela tirou de uma playlist."""
+        user_id = int(self.session.user.id)
+        if kind == "r" and (removed := self.ctx.player_refs.undo(user_id, ident)) is not None:
+            return saved_cover(removed)
+        track = self.ctx.player_refs.get(user_id, ident) if kind == "r" else None
+        if kind == "t":
+            track = self.playing({ident}).get(ident)
+        return cover_link(track) if track is not None else None
 
 
 def player_routes() -> list[tuple[str, Any, str]]:
@@ -289,5 +318,5 @@ def player_routes() -> list[tuple[str, Any, str]]:
         ("/player/engines", PlayerEnginesHandler, "/player/engines"),
         ("/player/search", PlayerSearchHandler, "/player/search"),
         ("/player/resolve", PlayerResolveHandler, "/player/resolve"),
-        ("/player/covers/([a-z])/([A-Za-z0-9_-]{1,64})", PlayerCoverHandler, "/player/covers/{kind}/{id}"),
+        ("/player/covers/([a-z])/([A-Za-z0-9_.-]{1,64})", PlayerCoverHandler, "/player/covers/{kind}/{id}"),
     ]

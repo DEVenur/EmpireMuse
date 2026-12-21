@@ -44,6 +44,9 @@ FEATURES = [
     "player-actions",
     "player-approval",
 ]
+PLAYLISTS_FEATURE = "player-playlists"  # só com ``USER_PLAYLISTS`` ligada
+DISCOVER_FEATURE = "player-discover"  # só com ``PLAYER_DISCOVER`` ligada
+FOR_YOU_FEATURE = "player-for-you"  # também precisa das chaves do Last.fm do bot
 STATUS_NAME_MAX = 80  # ``str(bot.user)`` aparado: o nome é texto externo para quem consome
 STATUS_COMMIT_LENGTH = 12
 _COMMIT = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
@@ -137,9 +140,18 @@ class MetaHandler(ApiHandler):
                 "bot_version": self.ctx.bot_version(),
                 "client_id": client_id,
                 "redirect_uri": settings.redirect_uri,
-                "features": FEATURES,
+                "features": [*FEATURES, *self._switched()],
             }
         )
+
+    def _switched(self) -> list[str]:
+        """As que dependem de uma variável do bot."""
+        playlists, discover = self.ctx.playlists, self.ctx.discover
+        return [
+            *([PLAYLISTS_FEATURE] if playlists is not None else ()),
+            *([DISCOVER_FEATURE] if discover is not None else ()),
+            *([FOR_YOU_FEATURE] if discover is not None and discover.has_last_fm else ()),
+        ]
 
 
 class SessionHandler(ApiHandler):

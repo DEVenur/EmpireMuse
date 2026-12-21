@@ -37,7 +37,7 @@ class Room:
             self.opened.append(url)
             return (locations or {}).get(url)
 
-        async def guard(url):
+        async def guard(url, **_):
             self.guarded.append(url)
             if url in unsafe:
                 raise UnsafeUrl("address")
@@ -305,6 +305,16 @@ def test_o_link_recusado_nao_chega_ao_no_nem_ao_dns():
 
     assert codes(answers) == ["url_refused"] * 2
     assert (room.guarded, room.opened, room.node.asked) == ([VIDEO], [], [])
+
+
+def test_os_links_guardados_sao_conferidos_uma_vez_por_site_e_o_log_so_leva_a_conta(caplog):
+    good, bad = (f"https://{name}.bandcamp.com/track/" for name in ("bom", "ruim"))
+    room = Room(unsafe={bad + "1"})
+    unsafe = asyncio.run(room.do.unsafe_links(1, [good + "1", bad + "1", good + "2", bad + "2"]))
+
+    assert unsafe == {bad + "1", bad + "2"}
+    assert room.guarded == [good + "1", bad + "1"]
+    assert "1 de 2" in caplog.text and "ruim" not in caplog.text
 
 
 def test_video_dentro_de_playlist_pede_a_escolha_sem_gastar_vaga():

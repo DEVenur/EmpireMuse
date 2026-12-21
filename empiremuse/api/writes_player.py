@@ -30,6 +30,9 @@ def _id(value: Any) -> bool:
     return isinstance(value, str) and _ID.fullmatch(value) is not None
 
 
+is_ref = _id
+
+
 def _id_or_null(value: Any) -> bool:
     return value is None or _id(value)
 
@@ -95,16 +98,24 @@ ACTIONS: dict[str, Schema] = {
     "radio_leave": _schema(),
     "stop": _schema(**SONG),
 }
-ENQUEUE = _schema({"now": _flag, "replace": _flag, "leave_radio": _flag, "expected_queue": _version}, items=_items)
+PLACE: dict[str, Check] = {"replace": _flag, "leave_radio": _flag, "expected_queue": _version}
+ENQUEUE = _schema({"now": _flag, **PLACE}, items=_items)
+
+
+@dataclass(frozen=True)
+class Placement:
+    """Onde as músicas entram, com os nomes que ``enqueue`` usa."""
+
+    now: bool = False
+    replace: bool = False
+    leave_radio: bool = False
+    expected_queue: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class Enqueue:
     refs: tuple[str, ...]
-    now: bool = False
-    replace: bool = False
-    leave_radio: bool = False
-    expected_queue: Optional[str] = None
+    placement: Placement
 
 
 def checked(body: Mapping[str, Any], schema: Schema) -> dict[str, Any]:
@@ -129,6 +140,13 @@ def parse_action(body: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     return op, args
 
 
+def placement_of(args: Mapping[str, Any]) -> Placement:
+    placement = Placement(**args)
+    if placement.replace and placement.expected_queue is None:
+        raise validation_failed("expected_queue")
+    return placement
+
+
 def parse_decision(body: Mapping[str, Any]) -> bool:
     """``POST /player/requests/{id}``: ``{approve}``."""
     return checked(body, _schema(approve=_flag))["approve"]
@@ -137,12 +155,9 @@ def parse_decision(body: Mapping[str, Any]) -> bool:
 def parse_enqueue(body: Mapping[str, Any]) -> Enqueue:
     args = checked(body, ENQUEUE)
     refs = tuple(item["ref"] for item in args.pop("items"))
-    order = Enqueue(refs, **args)
-    if order.now and (order.replace or len(refs) != 1):
+    if args.get("now") and (args.get("replace") or len(refs) != 1):
         raise validation_failed("now")
-    if order.replace and order.expected_queue is None:
-        raise validation_failed("expected_queue")
-    return order
+    return Enqueue(refs, placement_of(args))
 
 
 QUERY_MIN, QUERY_MAX, MAX_ENGINES = 2, 120, 4
