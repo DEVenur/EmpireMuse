@@ -24,7 +24,7 @@ from empiremuse.utils.music.errors import (
 )
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.music_cog.player_control import control_of, finish, placement_note
-from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.music_cog.radio_guard import RadioPass, confirm_leave_radio, enqueue_songs
 from empiremuse.player.bring import join_voice
 from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Actor, Done
@@ -129,22 +129,23 @@ def embed_actor(req) -> Actor:
     return Actor(req.interaction.author.id, "button", req.interaction.guild_id, req.bot.user.id)
 
 
-async def _pc_embed_enqueue(self, req, player, tracks, announce, *, now: bool = False) -> None:
-    """O pedido do embed pela porta única. O ``radio_epoch`` é lido logo depois da porta do modo rádio."""
+async def _pc_embed_enqueue(self, req, player, passed: RadioPass, tracks, announce, *, now: bool = False) -> None:
+    """O pedido do embed pela porta única."""
 
     async def connect(player) -> None:
         await join_voice(player, req.bot.get_channel(req.vc_id))
 
-    result = await control_of(self).enqueue(
+    await enqueue_songs(
+        control_of(self),
         embed_actor(req),
+        req.interaction,
+        player,
+        passed,
         tracks,
         now=now,
-        radio_epoch=player.radio_epoch,
         connect=connect,
-        request=request_of(req.interaction),
         announce=announce,
     )
-    await finish(req.interaction, player, result)
 
 
 async def _pc_embed_playlist(self, req):
@@ -168,9 +169,8 @@ async def _pc_embed_playlist(self, req):
     result, node = await self.get_tracks(url, interaction, author, source=False, node=player.node, bot=bot)
     result = await self.check_player_queue(interaction.author, bot, interaction.guild_id, tracks=result)
     # a porta do modo rádio logo antes de enfileirar, depois da busca (Alicerce N-m1)
-    if not await confirm_leave_radio(
-        self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain"
-    ):
+    passed = await confirm_leave_radio(self.bot.pool, self.bot, interaction, player)
+    if passed is None:
         return
 
     async def announce(done: Done) -> None:
@@ -185,7 +185,7 @@ async def _pc_embed_playlist(self, req):
             ephemeral=True,
         )
 
-    await _pc_embed_enqueue(self, req, player, result.tracks, announce)
+    await _pc_embed_enqueue(self, req, player, passed, result.tracks, announce)
 
     req.node = node
     req.player = player
@@ -264,9 +264,8 @@ async def _pc_embed_track(self, req):
             )
         if control == PlayerControls.embed_enqueue_track:
             await self.check_player_queue(interaction.author, bot, interaction.guild_id)
-        if not await confirm_leave_radio(
-            self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain", now=now
-        ):
+        passed = await confirm_leave_radio(self.bot.pool, self.bot, interaction, player)
+        if passed is None:
             return  # a porta do modo rádio logo antes de enfileirar (Alicerce N-m1)
 
         async def announce(done: Done) -> None:
@@ -287,7 +286,7 @@ async def _pc_embed_track(self, req):
 
         # da busca vem uma lista de resultados: vale o primeiro
         await _pc_embed_enqueue(
-            self, req, player, track[:1] if isinstance(track, list) else track.tracks, announce, now=now
+            self, req, player, passed, track[:1] if isinstance(track, list) else track.tracks, announce, now=now
         )
 
     req.node = node

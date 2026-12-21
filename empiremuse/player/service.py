@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Optional
@@ -178,7 +178,6 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self._in_flight: set[tuple[int, int]] = set()
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
         self.preparing = Preparing(now, self.creating)
-        self._admitted: dict[Hashable, float] = {}  # pedido que já gastou o intervalo do ``enqueue`` -> até quando vale
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
         self._listeners: list[Callable[[], Any]] = []
@@ -200,14 +199,14 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self,
         actor: Actor,
         op: str,
-        body: Callable[[Ctx], Awaitable[Any]],
+        body: Callable[[Ctx], Awaitable[Result]],
         *,
         expected_track: Optional[str] = None,
         expected_queue: Optional[str] = None,
         on_wait: OnWait = None,
         found: Optional[Call | str] = None,
-    ) -> Any:
-        """Tudo o que uma ação confere antes de ``body``, com o lock. ``body`` que devolve ``None`` não mudou nada."""
+    ) -> Result:
+        """Tudo o que uma ação confere antes de ``body``, com o lock."""
         spec = SPECS[op]
         found = found or resolve_call(
             self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id, bot_away=spec.bot_away

@@ -132,6 +132,8 @@ def placement_note(tr: Translate, done: Done, player: Any, *, asked: bool = Fals
 def _busy(tr: Translate, reason: Optional[str]) -> Exception:
     if reason == "loading":
         return GenericError(tr("legacy.checks.queue_loading"))
+    if reason == "vote_running":
+        return GenericError(tr("jukebox.radio.vote.running"))
     if reason == "in_flight":
         return commands.MaxConcurrencyReached(1, commands.BucketType.member)
     return GenericError(tr("player.control.busy"))

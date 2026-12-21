@@ -138,7 +138,7 @@ class Player:
         self.restrict_mode = restrict
         self.player_creator = creator
         self.dj = set()
-        self.is_closing = False
+        self.is_closing = self.locked = False
         self.volume = 70
         self.node = NS(identifier="LOCAL")
         self.text_channel = NS(id=60, send=AsyncMock(side_effect=self._sent))

@@ -5,9 +5,8 @@ from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, placement_note
-from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.music_cog.radio_guard import confirm_leave_radio, enqueue_songs
 from empiremuse.i18n import localized
-from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Done, Refused
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -141,9 +140,8 @@ class QueueEditMixin:
             # antes da porta: sem nada a readicionar, a rádio não para por um pedido que não faria nada
             raise GenericError(await guild_text(bot, inter.guild, "legacy.queue.no_played"))
 
-        if not await confirm_leave_radio(
-            self.bot.pool, bot, inter, player, stopped_key="jukebox.radio.leave.stopped_plain"
-        ):
+        passed = await confirm_leave_radio(self.bot.pool, bot, inter, player)
+        if passed is None:
             return  # ``/readd`` em R é um pedido de música: passa pela porta
 
         # de novo: a espera da confirmação pode ter mudado o histórico
@@ -155,16 +153,18 @@ class QueueEditMixin:
         async def announce(done: Done) -> None:
             await self.announce_readd(reply, player, done)
 
-        result = await control_of(self).enqueue(
+        accepted = await enqueue_songs(
+            control_of(self),
             actor_of(inter),
+            inter,
+            player,
+            passed,
             [*reversed(player.failed_tracks), *reversed(player.played)],
-            radio_epoch=player.radio_epoch,
-            request=request_of(inter),
             announce=announce,
             on_wait=reply.wait,
         )
-        await finish(inter, player, result)
-        await player.update_message()
+        if accepted:
+            await player.update_message()
 
     async def announce_readd(self, reply: Reply, player: LavalinkPlayer, done: Done) -> None:
         inter, qsize, note = reply.inter, done.fields["added"], placement_note(player.tr, done, player)

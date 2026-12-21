@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Hashable, MutableMapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, Optional
 
 from empiremuse.player import effects
@@ -16,7 +17,7 @@ from empiremuse.player.authority import control_power, real_dj
 from empiremuse.player.bring import join, join_voice
 from empiremuse.player.call import Call, look, resolve_call, voice_guild
 from empiremuse.player.next_state import state_after
-from empiremuse.player.preparing import PREPARING_S, Preparing
+from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import NOT_DJ, refill, remember_undo
 from empiremuse.player.queue_rules import arrange, queue_limit
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
@@ -30,8 +31,8 @@ Connect = Callable[[Any], Awaitable[Any]]
 
 @dataclass(frozen=True)
 class Order:
-    """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``radio_epoch``: o do player quando o comando
-    passou pela porta da rádio; uma rádio que começou depois descarta o pedido. ``admitted``: o ``admit`` já gastou o intervalo dele."""
+    """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``leave_radio``: ela confirmou que a rádio pare.
+    ``radio_epoch``: o do player quando ela pediu ou confirmou; uma rádio que começou depois descarta o pedido e continua."""
 
     tracks: tuple[Any, ...]
     now: bool = False
@@ -39,7 +40,6 @@ class Order:
     replace: bool = False
     leave_radio: bool = False
     radio_epoch: Optional[int] = None
-    admitted: bool = False
 
 
 def _forget_history(player: Any, ids: set[str]) -> None:
@@ -56,8 +56,6 @@ class EnqueueOps:
     now: Callable[[], float]
     _creating: MutableMapping[int, asyncio.Lock]
     preparing: Preparing
-    _admitted: dict[Hashable, float]
-    _admit: Callable[..., Awaitable[Optional[Refused]]]
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
     _find_or_bring: Callable[..., Awaitable[Any]]
@@ -67,20 +65,6 @@ class EnqueueOps:
     def creating(self, guild_id: int) -> asyncio.Lock:
         """A vaga de criar o player do servidor: um pedido por vez."""
         return self._creating.setdefault(guild_id, asyncio.Lock())
-
-    async def admit(self, actor: Actor, request: Hashable, *, now: bool = False) -> Optional[Refused]:
-        """O pedido de um comando, antes de a rádio parar por ele: as regras de quem pode e o intervalo, gasto aqui. O ``enqueue`` com o
-        mesmo ``request`` não o gasta de novo, então um pedido recusado nunca deixa a call sem a rádio e sem a música."""
-
-        async def body(ctx: Ctx) -> Optional[Refused]:
-            if refused := self._may_ask(ctx, Order((), now)) or await self._admit(ctx):
-                return refused
-            at = self.now()
-            kept = {who: until for who, until in self._admitted.items() if until > at}
-            self._admitted = kept | {request: at + PREPARING_S}
-            return None
-
-        return await self._guarded(actor, "enqueue", body)
 
     async def enqueue(
         self,
@@ -104,8 +88,7 @@ class EnqueueOps:
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
-        admitted = self._admitted.pop(request, 0.0) > self.now()
-        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch, admitted)
+        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch)
         run = (actor, order, expected_queue, connect, announce, on_wait)
         guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self.pool, actor.user_id)
         try:
@@ -196,7 +179,7 @@ class EnqueueOps:
 
     @staticmethod
     def _may_ask(ctx: Ctx, order: Order) -> Optional[Refused]:
-        """Quem pode pedir assim; acerta em ``ctx.spec`` o que o ``_admit`` confere e gasta."""
+        """Quem pode pedir assim; acerta em ``ctx.spec`` o que o ``_admit`` confere."""
         dj = real_dj(ctx.standing)
         if order.replace and not dj:
             return NOT_DJ
@@ -205,7 +188,7 @@ class EnqueueOps:
         now = order.now and dj
         if (now or order.replace) and ctx.player.locked:
             return Refused("busy", {"reason": "loading"})
-        ctx.spec = replace(ctx.spec, stage=now, bucket=None if order.admitted else ctx.spec.bucket)
+        ctx.spec = replace(ctx.spec, stage=now)
         return None
 
     async def _place(
@@ -234,22 +217,26 @@ class EnqueueOps:
         if full():
             return Refused("queue_full", {"limit": limit})
 
-        def too_late() -> Optional[Refused]:
+        def too_late(epoch: Optional[int]) -> Optional[Refused]:
             """O que mudou enquanto a rádio parava ou o pedido era conferido."""
             if isinstance(place := look(ctx.call, ctx.actor.user_id), str):
                 return Refused(place)
-            if player.radio_mode is not None or order.radio_epoch not in (None, player.radio_epoch):
+            if player.radio_mode is not None or epoch not in (None, player.radio_epoch):
                 return Refused("radio_active", {"reason": "discarded"})
             return Refused("queue_full", {"limit": limit}) if full() else None
 
         async def effect() -> Optional[Refused]:
-            leaving = player.radio_mode is not None and order.leave_radio
-            if leaving:
-                if refused := await self._leave_live(ctx):
-                    return refused
-                ctx.acted = True  # a rádio parou, mesmo se a música não puder mais entrar
-            if refused := too_late():
-                if leaving:
+            epoch, stopped = order.radio_epoch, False
+            if order.leave_radio:
+                if player.radio_mode is not None:
+                    if refused := await self._leave_live(ctx, order.radio_epoch):
+                        return refused
+                    stopped = player.radio_mode is None
+                    ctx.acted = stopped  # a rádio parou, mesmo se a música não puder mais entrar
+                if player.radio_mode is None and player.station is None:
+                    epoch = None  # a rádio que ela confirmou parou, agora ou sozinha: a mudança era essa
+            if refused := too_late(epoch):
+                if stopped:
                     await effects.rest(player)
                 return refused
             before = [] if order.replace else list(player.queue)
@@ -272,9 +259,13 @@ class EnqueueOps:
 
         return await self._commit(ctx, None, effect, promote=power.would_promote and bool(fresh()))
 
-    async def _leave_live(self, ctx: Ctx) -> Optional[Refused]:
-        """A rádio ao vivo para pela porta dela: DJ na hora, os outros por votação (a música não entra enquanto ela não passa)."""
-        left = await self._leave_radio_by(self.pool.radio.jukebox.leave_for_music, ctx.player, ctx.place.member)
+    async def _leave_live(self, ctx: Ctx, epoch: Optional[int]) -> Optional[Refused]:
+        """A rádio ao vivo para pela porta dela: DJ na hora, os outros por votação (a música não entra enquanto ela não passa). Se já não é
+        a que a pessoa confirmou (``epoch``), ela segue."""
+        leave = partial(
+            self.pool.radio.jukebox.leave_for_music, still_valid=lambda: epoch in (None, ctx.player.radio_epoch)
+        )
+        left = await self._leave_radio_by(leave, ctx.player, ctx.place.member)
         if isinstance(left, Voted):
             ctx.acted = True  # a votação abriu: quem ouve as mudanças a mostra já
             return Refused("radio_active", {"reason": "vote_opened", "votes": left.votes, "needed": left.needed})

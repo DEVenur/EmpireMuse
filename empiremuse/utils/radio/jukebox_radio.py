@@ -203,7 +203,7 @@ class JukeboxRadio(JukeboxStationMixin):
     @staticmethod
     def state_of(player: Any) -> PlayerState:
         return PlayerState(
-            playing=player.current is not None,
+            playing=player.current is not None or player.locked,  # a que ainda carrega já saiu da fila
             queued=bool(player.queue),
             radio=player.radio_mode is not None,
             station=getattr(player, "station", None) is not None,
@@ -632,19 +632,28 @@ class JukeboxRadio(JukeboxStationMixin):
         """Parar a rádio sem pedir música, pela mesma porta: o player fica ocioso. ``Refused`` como em ``leave_for_music``."""
         await self._leave_by(member, player, self._to_idle)
 
-    async def leave_for_music(self, member: Any, player: Any) -> None:
+    async def leave_for_music(
+        self, member: Any, player: Any, *, still_valid: Callable[[], bool] = lambda: True
+    ) -> None:
         """O ponto único de interceptação do pedido de música em R (§2.2): DJ sai na hora; membro abre o voto (plano B, Q3); modo restrito recusa.
 
-        Volta normalmente quando o pedido pode seguir; ``Refused`` quando não pode (o voto foi aberto, ou a recusa)."""
-        await self._leave_by(member, player, self._leave_and_stop)
+        Volta normalmente quando o pedido pode seguir; ``Refused`` quando não pode (o voto foi aberto, ou a recusa). ``still_valid``: ainda é
+        a rádio que a pessoa confirmou, perguntado depois da espera do lock; não é = ela segue, e nada muda."""
+        await self._leave_by(member, player, self._leave_and_stop, still_valid)
 
-    async def _leave_by(self, member: Any, player: Any, effect: Callable[[Any], Awaitable[None]]) -> None:
+    async def _leave_by(
+        self,
+        member: Any,
+        player: Any,
+        effect: Callable[[Any], Awaitable[None]],
+        still_valid: Callable[[], bool] = lambda: True,
+    ) -> None:
         member = player.guild.get_member(member.id) or member
         async with player.radio_lock:
             # antes do ``radio_mode``: ``forget`` zera o modo de um player destruído na espera do lock (Crivo S-2)
             if player.is_closing:
                 raise Refused("jukebox.radio.player_closed")
-            if player.radio_mode is None:
+            if player.radio_mode is None or not still_valid():
                 return
             # o clique pode vir até 45 s depois do pedido (passo de confirmação): quem pediu ainda está na call do player (Sentinela N1)
             self._requester_channel(member, player)

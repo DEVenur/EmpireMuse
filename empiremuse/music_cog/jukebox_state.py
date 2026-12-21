@@ -17,7 +17,7 @@ class JukeboxParseState:
         "text_channel",
         "tracks",
         "stopped",
-        "radio_epoch",
+        "radio_pass",
         "reader",
     )
 
@@ -33,9 +33,9 @@ class JukeboxParseState:
         self.embed = None
         self.player = None
         self.tracks = None
-        # o pedido parou no passo de confirmação do modo rádio (cancelado, expirado ou votação aberta)
+        # o pedido parou no passo de confirmação do modo rádio (cancelado ou expirado)
         self.stopped = False
-        self.radio_epoch = None  # lido logo depois da porta do modo rádio; conferido no enfileirar
+        self.radio_pass = None  # a resposta do passo de confirmação do modo rádio; o ``enqueue`` a confere
         self.reader = None  # o bot que leu a mensagem: a resposta (e o clique nela) é dele, não do executor
 
 
