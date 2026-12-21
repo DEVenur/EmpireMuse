@@ -7,7 +7,7 @@ vêm depois dele, para um pedido não segurar o dos outros. "Tocar agora" termin
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Hashable, MutableMapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -15,6 +15,7 @@ from empiremuse.player import effects
 from empiremuse.player.authority import control_power, real_dj
 from empiremuse.player.bring import join, join_voice
 from empiremuse.player.call import Call, look, resolve_call, voice_guild
+from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import NOT_DJ, refill, remember_undo
 from empiremuse.player.queue_rules import arrange, queue_limit
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
@@ -51,7 +52,8 @@ class EnqueueOps:
 
     pool: Any
     now: Callable[[], float]
-    _creating: dict[int, asyncio.Lock]
+    _creating: MutableMapping[int, asyncio.Lock]
+    preparing: Preparing
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
     _find_or_bring: Callable[..., Awaitable[Any]]
@@ -74,41 +76,37 @@ class EnqueueOps:
         radio_epoch: Optional[int] = None,
         expected_queue: Optional[str] = None,
         connect: Optional[Connect] = None,
+        request: Optional[Hashable] = None,
         announce: Announce = None,
         on_wait: OnWait = None,
     ) -> Result:
         """Põe ``tracks`` na fila. ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
         primeiros viram o fim da fila (``placed: "queue"``) e o ``replace`` é recusado. Sem player na call, traz o bot. ``connect``: o
-        comando já criou o player e conecta do jeito dele. ``announce`` recebe o ``Done`` com a música já na fila, antes de tocar."""
+        comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o ``Done`` com a música já na fila, antes de tocar."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch)
         run = (actor, order, expected_queue, connect, announce, on_wait)
         guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self.pool, actor.user_id)
-        result = await self._bring_and_add(guild_id, run)
-        if isinstance(result, Refused) and guild_id is not None:
-            await self._drop_idle(guild_id, actor)
+        request, refused = object() if request is None else request, True
+        try:
+            result = await self._bring_and_add(guild_id, request, run)
+            refused = isinstance(result, Refused)
+        finally:
+            await self.preparing.finish(request, refused=refused)
         return result
 
-    async def _bring_and_add(self, guild_id: Optional[int], run: tuple) -> Result:
+    async def _bring_and_add(self, guild_id: Optional[int], request: Hashable, run: tuple) -> Result:
         actor, connect = run[0], run[3]
         found = resolve_call(self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id)
         if isinstance(found, Call):
+            self.preparing.mark(found.player, request)
             return await self._add(found, *run)
         if guild_id is None or found not in ("no_player", "not_in_voice"):
             return Refused(found)
         async with self.creating(guild_id):
-            call = await self._find_or_bring(actor, guild_id, checked=connect is not None)
+            call = await self._find_or_bring(actor, guild_id, request, checked=connect is not None)
             return call if isinstance(call, Refused) else await self._add(call, *run)
-
-    async def _drop_idle(self, guild_id: int, actor: Actor) -> None:
-        """O player criado só para um pedido que não valeu: sem call, sem música e sem fila."""
-        for bot in self.pool.get_all_bots():
-            player = bot.music.players.get(guild_id) if bot.user else None
-            if player is None or player.is_closing or player.is_connected or player.player_creator != actor.user_id:
-                continue
-            if getattr(player, "radio_id", None) is None and player.current is None and not player.queue:
-                await player.destroy()
 
     async def _add(
         self,

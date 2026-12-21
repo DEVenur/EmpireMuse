@@ -592,18 +592,19 @@ async def test_a_jukebox_channel_request_in_radio_mode_stops_at_the_gate_after_t
         radio_mode=object(), radio_epoch=3, message=NS(jump_url="https://discord.com/channels/1/2/3"), queue=deque()
     )
     order = []
+    preparing = NS(mark=lambda marked, request: order.append((marked is player, request)))
     cog = NS(
         bot=NS(
             get_guild=lambda i: guild,
             get_channel=lambda i: None,
             music=NS(players={1: player}),
-            pool=NS(),
+            pool=NS(player_control=NS(preparing=preparing)),
             get_color=lambda m: 0,
         ),
         get_tracks=AsyncMock(side_effect=lambda *a, **k: order.append("search") or ([faixa_youtube(1)], None)),
         check_player_queue=AsyncMock(side_effect=lambda author, bot, gid, tracks: tracks),
     )
-    message = NS(guild=guild, author=NS(voice=NS(channel=voice)), channel=NS(), content="música")
+    message = NS(id=77, guild=guild, author=NS(voice=NS(channel=voice)), channel=NS(), content="música")
     req = NS(
         data={"check_other_bots_in_vc": False},
         message=message,
@@ -623,7 +624,7 @@ async def test_a_jukebox_channel_request_in_radio_mode_stops_at_the_gate_after_t
 
     monkeypatch.setattr(jukebox_steps, "confirm_leave_radio", gate)
     await jukebox_steps._pr_checks(cog, req)
-    assert order == ["search", "gate"] and req.stopped is True and not player.queue
+    assert order == [(True, 77), "search", "gate"] and req.stopped is True and not player.queue
 
 
 @pytest.mark.critical

@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Optional
+from weakref import WeakValueDictionary
 
 import disnake
 from disnake.ext import commands
@@ -38,6 +39,7 @@ from empiremuse.player.authority import (
 from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
+from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import QueueOps
 from empiremuse.player.radio_ops import RadioOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
@@ -163,7 +165,8 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self.pool = pool
         self.now = now
         self._in_flight: set[tuple[int, int]] = set()
-        self._creating: dict[int, asyncio.Lock] = {}
+        self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
+        self.preparing = Preparing(now)
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
         self._listeners: list[Callable[[], Any]] = []

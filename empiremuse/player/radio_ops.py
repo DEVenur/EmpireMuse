@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, Optional, Union
 
 from empiremuse.player.bring import bring_player, join, join_voice
 from empiremuse.player.call import Call, look, resolve_call, voice_guild
+from empiremuse.player.preparing import Preparing
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 
 VOTE_OPENED = "jukebox.radio.vote.opened"
@@ -51,12 +52,14 @@ class RadioOps:
     pool: Any
     now: Callable[[], float]
     creating: Callable[[int], asyncio.Lock]
+    preparing: Preparing
     _changed: Callable[[], None]
 
     async def _find_or_bring(
         self,
         actor: Actor,
         guild_id: int,
+        request: Hashable,
         *,
         checked: bool = False,
         ready: Optional[Callable[[Any, Any], Awaitable[Any]]] = None,
@@ -64,41 +67,70 @@ class RadioOps:
         """Com a vaga de criação: o player da call, que outro pedido pode ter trazido durante a espera, ou o que vai entrar nela."""
         found = resolve_call(self.pool, actor.user_id, guild_id, bot_id=actor.bot_id)
         if isinstance(found, Call):
+            self.preparing.mark(found.player, request)
             return found
-        return await bring_player(self.pool, actor, guild_id, checked=checked, now=self.now(), ready=ready)
+        return await bring_player(
+            self.pool,
+            actor,
+            guild_id,
+            checked=checked,
+            now=self.now(),
+            mark=lambda player: self.preparing.mark(player, request),
+            ready=ready,
+        )
 
     async def radio_play(self, actor: Actor, station: str) -> Result:
         """Toca a estação ao vivo (só o uuid; o resto é relido) na call de quem pediu, e traz o bot se ele não está lá."""
         from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
+
+        request, joined, refused = object(), [], True
+        try:
+            result = await self._bring_and_play(actor, station, request, joined)
+            refused = isinstance(result, Refused)
+        except RadioRefused as error:
+            return radio_refusal(error)
+        finally:
+            await self.preparing.finish(request, refused=refused, joined=joined[0] if joined else None)
+        return result
+
+    async def _bring_and_play(self, actor: Actor, station: str, request: Hashable, joined: list[Any]) -> Result:
+        """``joined`` recebe o player que este pedido pôs na call. Um player só nasce ou entra depois de a estação ser achada."""
         from empiremuse.utils.radio.live_play import local_node
 
         jukebox = self.pool.radio.jukebox
         guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self.pool, actor.user_id)
         call: Any = resolve_call(self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id)
 
+        found = False
+
+        async def check(bot: Any, channel_id: int) -> None:
+            nonlocal found
+            await jukebox.check_live(guild_id, channel_id, bot, station)
+            if not found:
+                await jukebox.find_station(actor.user_id, station)
+                found = True
+
         async def ready(bot: Any, voice: Any) -> Any:
-            await jukebox.check_live(guild_id, voice.id, bot, station)
+            await check(bot, voice.id)
             return local_node(bot)
 
-        try:
-            if not isinstance(call, Call):
-                if guild_id is None or call not in ("no_player", "not_in_voice"):
-                    return Refused(call)
-                async with self.creating(guild_id):
-                    call = await self._find_or_bring(actor, guild_id, ready=ready)
-                    if isinstance(call, Refused):
-                        return call
-                    if not call.player.is_connected:
-                        await jukebox.check_live(guild_id, call.channel_id, call.bot, station)
-                        voice = call.bot.get_guild(guild_id).get_channel(call.channel_id)
-                        await join(call.player, join_voice(call.player, voice), self.now())
-            place = look(call, actor.user_id)
-            if isinstance(place, str):
-                return Refused(place)
-            await jukebox.check_live(call.guild_id, call.channel_id, call.bot, station)
-            key, fields = await jukebox.play_live(place.member, call.player, station)
-        except RadioRefused as refused:
-            return radio_refusal(refused)
+        if not isinstance(call, Call):
+            if guild_id is None or call not in ("no_player", "not_in_voice"):
+                return Refused(call)
+            async with self.creating(guild_id):
+                call = await self._find_or_bring(actor, guild_id, request, ready=ready)
+                if isinstance(call, Refused):
+                    return call
+                if not call.player.is_connected:
+                    await check(call.bot, call.channel_id)
+                    voice = call.bot.get_guild(guild_id).get_channel(call.channel_id)
+                    joined.append(call.player)
+                    await join(call.player, join_voice(call.player, voice), self.now())
+        place = look(call, actor.user_id)
+        if isinstance(place, str):
+            return Refused(place)
+        await jukebox.check_live(call.guild_id, call.channel_id, call.bot, station)
+        key, fields = await jukebox.play_live(place.member, call.player, station)
         self._changed()
         if key == VOTE_OPENED:
             return self._radio_vote(call.player, "radio_play")

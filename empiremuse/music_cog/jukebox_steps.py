@@ -12,6 +12,7 @@ from disnake.ext import commands
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.music_cog.player_control import control_of, finish, placement_note
+from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Actor
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
@@ -93,6 +94,7 @@ async def _pr_checks(self, req):
         player = self.bot.music.players[message.guild.id]
         await check_player_perm(message, self.bot, message.channel, guild_data=data)
         drop_dj(message)  # quem promove é o ``enqueue``, quando a música entra
+        control_of(self).preparing.mark(player, request_of(message))
         destroy_message = bool(req.destroy_message)
     except KeyError:
         destroy_message = False
@@ -169,6 +171,7 @@ async def _pr_enqueue(self, req):
         req.tracks[:1] if single else req.tracks.tracks,
         radio_epoch=req.radio_epoch,
         connect=connect,
+        request=request_of(message),
         announce=announce,
     )
     await finish(message, player, result)

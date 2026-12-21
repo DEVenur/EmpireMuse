@@ -54,7 +54,7 @@ class Player:
         self.channel_id, self.joined_at = world.channel.id, None
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
-        self.controller_link, self.static, self.text_channel = "", False, None
+        self.controller_link, self.static, self.text_channel, self.has_thread = "", False, None, False
         self.update_stage_topic, self.process_rpc, self.update_message = AsyncMock(), AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)
@@ -230,7 +230,7 @@ class World:
     def inter(self, uid, **extra):
         """O comando da pessoa ``uid`` neste servidor, visto pelo bot que toca."""
         response = NS(is_done=lambda: False, defer=AsyncMock(), edit_message=AsyncMock())
-        fields = dict(author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
+        fields = dict(id=77, author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
         fields.update(music_guild=self.guild, channel=NS(id=3), channel_id=3, send=AsyncMock(), response=response)
         fields.update(data=NS(custom_id=""))
         return NS(**(fields | extra))
