@@ -132,15 +132,15 @@ class PlayerQueueHandler(PlayerWriteHandler):
         if IDEMPOTENCY_HEADER not in self.request.headers:  # sem ela, um pedido repetido poria a música duas vezes
             raise validation_failed("idempotency_key")
 
-        touched: list[bool] = []
+        touched: list[bool] = []  # a última diz se a fila ainda tem o que este pedido pôs
 
         async def work() -> Reply:
-            return enqueue_reply(await self._enqueue(order, lambda: touched.append(True)))
+            return enqueue_reply(await self._enqueue(order, touched.append))
 
-        await self.run_write(body, work, scope=self.scope, wrote=lambda: bool(touched))
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: touched[-1:] == [True])
 
-    async def _enqueue(self, order: Enqueue, on_write: Callable[[], None]) -> Result:
-        """``on_write`` é chamado logo antes de a fila mudar."""
+    async def _enqueue(self, order: Enqueue, on_write: Callable[[bool], None]) -> Result:
+        """``on_write``: como no ``enqueue`` do serviço."""
         actor = self.actor()
         tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
         if tracks is None:

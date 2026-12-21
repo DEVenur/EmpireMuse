@@ -36,7 +36,7 @@ Answer = Optional[Callable[[Any, Done], Awaitable[Any]]]
 class Order:
     """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``radio_epoch``: o do player quando o comando
     passou pela porta da rádio; uma rádio que começou depois descarta o pedido. ``admitted``: o ``admit`` já gastou o intervalo dele.
-    ``on_write``: chamado logo antes de a fila mudar."""
+    ``on_write``: chamado com ``True`` logo antes de a fila mudar e com ``False`` se as músicas saíram dela."""
 
     tracks: tuple[Any, ...]
     now: bool = False
@@ -45,7 +45,7 @@ class Order:
     leave_radio: bool = False
     radio_epoch: Optional[int] = None
     admitted: bool = False
-    on_write: Optional[Callable[[], Any]] = None
+    on_write: Optional[Callable[[bool], Any]] = None
 
 
 def _forget_history(player: Any, ids: set[str]) -> None:
@@ -102,14 +102,15 @@ class EnqueueOps:
         connect: Optional[Connect] = None,
         request: Optional[Hashable] = None,
         announce: Answer = None,
-        on_write: Optional[Callable[[], Any]] = None,
+        on_write: Optional[Callable[[bool], Any]] = None,
         on_wait: OnWait = None,
     ) -> Result:
         """Põe ``tracks`` na fila. ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
         primeiros viram o fim da fila (``placed: "queue"``) e o ``replace`` é recusado. Sem player na call, traz o bot. ``connect``: o
         comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
-        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado logo
-        antes de a fila mudar: até ali o pedido não deixou nada. Se o bot não consegue entrar na call, as músicas do pedido saem da fila."""
+        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado
+        com ``True`` logo antes de a fila mudar: até ali o pedido não deixou nada. Se o bot não consegue entrar na call, as músicas do pedido saem
+        da fila, e ele é chamado com ``False``."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
@@ -292,10 +293,12 @@ class EnqueueOps:
                 refill(player.queue, [*(track for _, track in taken), *rest])
                 if order.replace:
                     player.queue_undo = None
+                if order.on_write is not None:
+                    order.on_write(False)
 
             if tracks:
                 if order.on_write is not None:
-                    order.on_write()
+                    order.on_write(True)
                 ctx.take_back = take_back
                 _forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
