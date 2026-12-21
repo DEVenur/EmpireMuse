@@ -3471,7 +3471,7 @@ paths:
       description: |
         Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Num pedido só, pela mesma porta de `/player/queue`, com as mesmas recusas; gasta também o limite dela, 20 por minuto. Sem `replace` as músicas entram no fim da fila. `replace` é só do DJ de verdade, exige `expected_queue`, troca a fila, mantém a música atual e traz `undo`; sem player na call, não mande `replace`.
 
-        Cada link guardado passa de novo pelas regras de um link digitado. O que não passa não entra e conta em `skipped`, junto das músicas que não couberam; se nenhum passa, `url_refused`. Uma playlist vazia é `no_results`. A conferência vem depois da call e das regras do pedido e leva até 8 s: o site não conferido nesse tempo também conta em `skipped`.
+        Cada link guardado passa de novo pelas regras de um link digitado. O que não passa não entra e conta em `skipped`, junto das músicas que não couberam; se nenhum passa, `url_refused`. Uma playlist vazia é `no_results`. A conferência vem depois da call e das regras do pedido, um site por vez por pessoa, e leva até 8 s: o site não conferido nesse tempo também conta em `skipped`. Antes dela a espera pela vez pode levar até 10 s; se o prazo acaba sem nenhum link aceito, `409 busy` com `reason: timeout`, e é só tentar de novo.
       security:
         - ServiceKey: []
           SessionToken: []

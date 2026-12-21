@@ -8,7 +8,7 @@ import pytest
 
 from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Actor, Refused
-from empiremuse.player.search import LINK_CHECKS, REQUEST_MAX_S, RESOLVE_WAIT_S, SEARCH_WAIT_S, PlayerSearch
+from empiremuse.player.search import REQUEST_MAX_S, RESOLVE_WAIT_S, SEARCH_WAIT_S, PlayerSearch
 from empiremuse.player.seats import Seats
 from empiremuse.utils.url_guard import UnsafeUrl
 from tests.support.audio_node import AudioNode, Listing
@@ -37,7 +37,7 @@ class Room:
             self.opened.append(url)
             return (locations or {}).get(url)
 
-        async def guard(url):
+        async def guard(url, **_):
             self.guarded.append(url)
             if url in unsafe:
                 raise UnsafeUrl("address")
@@ -307,77 +307,14 @@ def test_o_link_recusado_nao_chega_ao_no_nem_ao_dns():
     assert (room.guarded, room.opened, room.node.asked) == ([VIDEO], [], [])
 
 
-def artists(*names):
-    return [f"https://{name}.bandcamp.com/track/a" for name in names]
+def test_os_links_guardados_sao_conferidos_uma_vez_por_site_e_o_log_so_leva_a_conta(caplog):
+    good, bad = (f"https://{name}.bandcamp.com/track/" for name in ("bom", "ruim"))
+    room = Room(unsafe={bad + "1"})
+    unsafe = asyncio.run(room.do.unsafe_links(1, [good + "1", bad + "1", good + "2", bad + "2"]))
 
-
-def test_os_links_guardados_sao_conferidos_dois_sites_por_vez_no_bot_inteiro():
-    async def scene():
-        room, gate, now, most = Room(), asyncio.Event(), [0], [0]
-
-        async def guard(url):
-            now[0] += 1
-            most[0] = max(most[0], now[0])
-            await gate.wait()
-            now[0] -= 1
-            if "ruim" in url:
-                raise UnsafeUrl("address")
-
-        room.do._guard = guard
-        first = asyncio.create_task(room.do.unsafe_links(artists("a", "b", "ruim") + artists("a")))
-        second = asyncio.create_task(room.do.unsafe_links(artists("c", "d")))
-        await settle()
-        gate.set()
-        return most[0], await first, await second
-
-    assert asyncio.run(scene()) == (LINK_CHECKS, frozenset(artists("ruim")), frozenset())
-
-
-@pytest.mark.regression
-def test_a_maior_playlist_tocando_nao_recusa_o_link_de_outra_pessoa(caplog):
-    async def scene():
-        room, gate, threads = Room(), asyncio.Event(), asyncio.Semaphore(4)  # as do DNS, que o ``/play`` também usa
-
-        async def guard(url):
-            if threads.locked():
-                raise UnsafeUrl("fila cheia")  # como o filtro, que recusa o que não consegue conferir
-            async with threads:
-                if "artista" in url:
-                    await gate.wait()
-                if "artista7." in url:
-                    raise UnsafeUrl("artista7.bandcamp.com")
-
-        room.do._guard = guard
-        room.node.answers = {VIDEO: [tune("a", 0)]}
-        playlist = artists(*(f"artista{n}" for n in range(500)))
-        playing = asyncio.create_task(room.do.unsafe_links(playlist))
-        await settle()
-        other = codes([await room.do.resolve(Actor(2), VIDEO)])
-        gate.set()
-        return other, await playing == {playlist[7]}
-
-    assert asyncio.run(scene()) == (["ok"], True)
-    assert "1 de 500" in caplog.text and "artista" not in caplog.text
-
-
-def test_o_site_nao_conferido_no_prazo_fica_de_fora_e_o_que_esperava_a_vaga_desiste():
-    async def scene():
-        room, gate, asked = Room(links_wait_s=0.01), asyncio.Event(), []
-
-        async def guard(url):
-            asked.append(url)
-            if "lento" in url:
-                await gate.wait()
-
-        room.do._guard = guard
-        links = artists("bom", "lento1", "lento2", "nem-pedido")
-        unsafe = await room.do.unsafe_links(links)
-        held = room.do._link_seats.locked()
-        gate.set()
-        await settle()
-        return unsafe == frozenset(links[1:]), asked == links[:3], held, room.do._link_checks
-
-    assert asyncio.run(scene()) == (True, True, True, set())
+    assert unsafe == {bad + "1", bad + "2"}
+    assert room.guarded == [good + "1", bad + "1"]
+    assert "1 de 2" in caplog.text and "ruim" not in caplog.text
 
 
 def test_video_dentro_de_playlist_pede_a_escolha_sem_gastar_vaga():

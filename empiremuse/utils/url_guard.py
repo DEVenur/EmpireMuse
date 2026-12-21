@@ -29,6 +29,10 @@ RESOLVER_THREADS = 4
 # (``asyncio.to_thread`` e demais). Se a fila enche, só este filtro espera.
 _RESOLVER_POOL = ThreadPoolExecutor(max_workers=RESOLVER_THREADS, thread_name_prefix="url-guard-dns")
 
+# Os links guardados têm as suas: um DNS que não responde segura a thread por mais tempo que o prazo do filtro, e aqui não segura o ``/play``.
+SAVED_LINK_THREADS = 2
+_SAVED_LINK_POOL = ThreadPoolExecutor(max_workers=SAVED_LINK_THREADS, thread_name_prefix="saved-link-dns")
+
 Resolve = Callable[[str, int], Awaitable[Sequence[str]]]
 
 
@@ -42,10 +46,24 @@ class UnsafeUrl(Exception):
 
 async def system_resolve(host: str, port: int) -> list[str]:
     """Todos os endereços (A e AAAA) que o sistema dá para o nome."""
-    infos = await asyncio.get_running_loop().run_in_executor(
-        _RESOLVER_POOL, lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    )
-    return list(dict.fromkeys(str(info[4][0]) for info in infos))
+    return await _look_up(_RESOLVER_POOL, host, port)
+
+
+def saved_link_lookup(host: str, port: int) -> asyncio.Future[list[str]]:
+    """A mesma consulta nas threads dos links guardados. O futuro só termina com a thread, mesmo que ninguém mais espere a resposta."""
+    looking = _look_up(_SAVED_LINK_POOL, host, port)
+    looking.add_done_callback(
+        lambda ended: ended.cancelled() or ended.exception()
+    )  # a falha sem ninguém esperando não vai ao log
+    return looking
+
+
+def _look_up(pool: ThreadPoolExecutor, host: str, port: int) -> asyncio.Future[list[str]]:
+    def ask() -> list[str]:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        return list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+    return asyncio.get_running_loop().run_in_executor(pool, ask)
 
 
 def _is_ip_literal(host: str) -> bool:
