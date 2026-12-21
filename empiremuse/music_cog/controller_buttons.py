@@ -8,6 +8,7 @@ import disnake
 from disnake.ext import commands
 
 import empiremuse.wavelink as wavelink
+from empiremuse.player.call import bot_channel
 from empiremuse.rules.i18n import fit
 from empiremuse.rules.errors import RuleError
 from empiremuse.rules.favorites import save_track
@@ -259,14 +260,13 @@ async def _pc_player_checks(self, req):
     if player.interaction_cooldown:
         raise GenericError(player.tr("player.the_player_is_on_cooldown"))
 
-    try:
-        vc = player.guild.me.voice.channel
-    except AttributeError:
-        await player.destroy(force=True)
-        return True
-
+    # a call vista agora pelo bot: o ``player.guild`` pode ser o servidor de antes de uma reconexão
     req.player = player
-    req.vc = vc
+    req.vc = bot_channel(self.bot, interaction.guild_id)
+    if req.vc is None and control != PlayerControls.stop:
+        raise GenericError(
+            player.tr("legacy.skip.reconnecting")
+        )  # fora da call só o parar age, com a regra do ``/stop``
     return False
 
 

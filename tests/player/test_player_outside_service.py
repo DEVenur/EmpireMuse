@@ -14,7 +14,7 @@ from empiremuse.cogs.music import Music
 from empiremuse.music_cog.player_control import actor_of, refusal
 from empiremuse.player.results import Refused
 from empiremuse.utils.music import checks
-from empiremuse.utils.music.errors import GenericError
+from empiremuse.utils.music.errors import GenericError, NoVoice
 from empiremuse.utils.music.interactions.player_views import QueueInteraction
 from empiremuse.utils.others import CustomContext
 from tests.player.test_player_commands_match_service import STATES, build, same_error, snapshot
@@ -81,15 +81,12 @@ async def test_the_queue_list_does_not_restart_a_song_that_took_the_place_of_the
 # ---------------------------------------------------------------------- os botões do player
 
 
-@pytest.mark.parametrize("control", ["musicplayer_skip", "musicplayer_pause", "musicplayer_back", "musicplayer_stop"])
-async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control):
-    """Entre o clique e o comando o bot lê a configuração do painel: a música que começou nesse meio não é a que a pessoa viu."""
-    world = build("real_dj")
-    world.player.paused = False
+async def press(world, control, meanwhile=lambda: None):
+    """O clique num botão do player; ``meanwhile`` roda enquanto o bot lê a configuração do painel. Devolve o erro mostrado."""
     cog, inter, errors = world.cog(Music), click(world, 1), []
 
     async def panel_config(_):
-        world.player.current = song("outra", 2)
+        meanwhile()
         return NS(message_id=None)
 
     commands = {name: copy(getattr(Music, name)) for name in ("skip", "pause", "back", "stop")}
@@ -98,11 +95,54 @@ async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control
     world.pool.servers = NS(jukebox=NS(get=panel_config))
     world.player.message = inter.message = NS(id=5)
     world.player.interaction_cooldown = False
-    vars(cog.bot).update(bot_ready=True, is_ready=lambda: True, get_slash_command=commands.get)
+    vars(cog.bot).update(
+        bot_ready=True, is_ready=lambda: True, get_slash_command=commands.get, get_guild=world.bot.get_guild
+    )
     cog.bot.dispatch = lambda event, inter, error: errors.append(error)
     cog.player_interaction_concurrency = NS(acquire=AsyncMock(), release=AsyncMock())
     await cog.player_controller(inter, control)
-    assert "A música mudou" in str(errors[0]) and world.player.done == []
+    return errors[0] if errors else None
+
+
+@pytest.mark.parametrize("control", ["musicplayer_skip", "musicplayer_pause", "musicplayer_back", "musicplayer_stop"])
+async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control):
+    """Entre o clique e o comando o bot lê a configuração do painel: a música que começou nesse meio não é a que a pessoa viu."""
+    world = build("real_dj")
+    world.player.paused = False
+    error = await press(world, control, meanwhile=lambda: setattr(world.player, "current", song("outra", 2)))
+    assert "A música mudou" in str(error) and world.player.done == []
+
+
+@pytest.mark.parametrize(
+    ("control", "state", "error", "done"),
+    [
+        ("musicplayer_stop", {}, None, ["destroy"]),
+        ("musicplayer_stop", {"in_call": False}, NoVoice, []),
+        ("musicplayer_stop", {"restrict_mode": True}, GenericError, []),
+        ("musicplayer_pause", {}, GenericError, []),
+        ("musicplayer_queue", {}, GenericError, []),
+    ],
+)
+async def test_a_button_pressed_while_the_bot_is_out_of_the_call(control, state, error, done):
+    """Só o parar age, com a regra do ``/stop``; os outros botões respondem que o bot está voltando e o player continua."""
+    world = World(people=2, requester=2, restrict_mode=state.get("restrict_mode", False))
+    world.player.paused = False
+    if not state.get("in_call", True):
+        world.leave(1)
+    world.guild.me.voice = None
+    answer = await press(world, control)
+    assert (type(answer) if answer else None) is error and world.player.done == done
+    assert ("reconectando" in str(answer)) is (control != "musicplayer_stop")
+    assert world.player.dj == set()
+
+
+async def test_a_button_reads_the_call_of_the_server_the_bot_sees_now():
+    """Depois de uma reconexão o player guarda o servidor antigo, sem a voz do bot: o clique vale para a call de agora."""
+    world = build("real_dj")
+    world.player.paused = False
+    world.player.guild = NS(id=1, me=NS(voice=None))
+    assert await press(world, "musicplayer_pause") is None
+    assert world.player.done == [("pause", True)]
 
 
 # ---------------------------------------------------------------------- a regra de DJ dos outros comandos

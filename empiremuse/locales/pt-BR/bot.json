@@ -902,7 +902,7 @@
   "legacy.queue.reverse_min": "**A fila tem que ter no mínimo 2 músicas para inverter a ordem.**",
   "legacy.queue.shuffle_min": "**A fila tem que ter no mínimo 3 músicas para ser misturada.**",
   "legacy.skip.already_voted": "**Você já votou para pular a música atual.**",
-  "legacy.skip.reconnecting": "**Estou me reconectando ao canal de voz.** Tente votar de novo em instantes.",
+  "legacy.skip.reconnecting": "**Estou me reconectando ao canal de voz.** Tente de novo em instantes.",
   "legacy.skip.voted_log": "votou para pular a música atual (votos: {votes} de {needed}).",
   "legacy.skip.voted": "{user} votou para pular a música atual (votos: {votes} de {needed}).",
   "legacy.skip.vote_passed": "A votação passou: pulando a música.",

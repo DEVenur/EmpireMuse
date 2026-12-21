@@ -187,7 +187,9 @@ class PlayerControllerMixin:
                 await _pc_help_button(self, req)
                 return
 
-            if not req.interaction.author.voice or req.interaction.author.voice.channel != req.vc:
+            if req.vc is not None and (
+                not req.interaction.author.voice or req.interaction.author.voice.channel != req.vc
+            ):
                 raise GenericError(
                     await guild_text(
                         self.bot, req.interaction.guild, "legacy.controller.join_channel", channel=req.vc.id
