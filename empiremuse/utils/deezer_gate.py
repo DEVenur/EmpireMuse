@@ -1,6 +1,7 @@
 """A única porta do bot para a API pública do Deezer (sem chave): buscas por nome, listas de parecidas, paradas, gêneros e estações de artistas.
 
-- **Taxa:** 5 perguntas por segundo, 4 ao mesmo tempo, na ordem de ``Turn``. As listas em segundo plano (``Turn.REFRESH``) usam no máximo 1 por segundo
+- **Taxa:** 5 perguntas por segundo, 4 ao mesmo tempo, na ordem de ``Turn``; uma das 4 vagas é só do autoplay, para um Deezer lento não o
+  pôr na fila atrás das buscas da tela. As listas em segundo plano (``Turn.REFRESH``) usam no máximo 1 por segundo
   e 3 das 4 vagas: por mais rádios que renovem as listas, quem toca agora acha a porta livre.
 - **Descanso:** um erro de rede, 5xx, 429 ou de limite do Deezer para TODAS as perguntas por ``REST_S``, venha de onde vier. O autoplay e a tela não
   esperam (valem as memórias de quem chama); as listas esperam o fim, para uma falha só não esvaziar uma estação. Se a primeira pergunta depois do
@@ -12,9 +13,10 @@ Fora daqui: links e buscas que uma pessoa pede. O log leva só o tipo da falha.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any
 
 import aiohttp
@@ -91,6 +93,7 @@ class DeezerGate:
         self._pace = _RefreshPace(clock)
         self._refreshes = Turns(self._pace, sleep=sleep, monotonic=clock)
         self._slots = asyncio.Semaphore(AT_ONCE)
+        self._not_autoplay = asyncio.Semaphore(AT_ONCE - 1)
         self._rest_until = 0.0
         self._rests = 0  # descansos seguidos, sem nenhuma resposta no meio
 
@@ -112,9 +115,18 @@ class DeezerGate:
             await self._wait_rest(turn, deadline)
             if not await self._turns.take(turn, max(0.0, deadline - self._clock())):
                 raise DeezerBusy
-            async with self._slots:
+            async with self._slot(turn):
                 if not self._resting():  # a falha de outra pode ter aberto o descanso durante a espera
                     return await self._send(path, params, REFRESH_ANSWER_S if turn is Turn.REFRESH else ANSWER_S)
+
+    @contextlib.asynccontextmanager
+    async def _slot(self, turn: Turn) -> AsyncIterator[None]:
+        if turn is Turn.AUTOPLAY:
+            async with self._slots:
+                yield
+            return
+        async with self._not_autoplay, self._slots:
+            yield
 
     def _resting(self) -> bool:
         return self._clock() < self._rest_until

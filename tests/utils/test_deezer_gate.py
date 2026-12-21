@@ -2,6 +2,7 @@
 Relógio e espera são dublês: o tempo só anda quando todos esperam."""
 
 import asyncio
+import heapq
 import logging
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ class World:
 
     def __init__(self, **answers):
         self.now, self.answers, self.asked, self.open, self.most = 1000.0, answers, [], 0, 0
+        self.answer_s = 0.0  # quanto o Deezer demora para responder, no relógio dublê
         self.held = asyncio.Event()
         self.held.set()
         self._sleeping = []
@@ -39,7 +41,7 @@ class World:
         self.open += 1
         self.most = max(self.most, self.open)
         await self.held.wait()
-        await asyncio.sleep(0)
+        await (self._sleep(self.answer_s) if self.answer_s else asyncio.sleep(0))
         self.open -= 1
         answer = self.answers.get(path, {"data": []})
         if isinstance(answer, Exception):
@@ -82,6 +84,41 @@ async def test_slow_lists_leave_a_place_and_four_ask_at_a_time():
     world.held.set()
     await asyncio.gather(*slow, *now)
     assert world.most == AT_ONCE
+
+
+class SlowWorld(World):
+    """Um relógio dublê exato para esperas de tamanhos diferentes: quando todos esperam, ele anda até quem acorda primeiro."""
+
+    def __init__(self, answer_s):
+        super().__init__()
+        self.answer_s, self._wakes = answer_s, []
+
+    async def _sleep(self, seconds):
+        wake = asyncio.get_running_loop().create_future()
+        heapq.heappush(self._wakes, (self.now + max(seconds, 0.001), id(wake), wake))
+        await wake
+
+    async def tick(self, work):
+        while not work.done():
+            await spin()
+            if self._wakes:
+                self.now, _, wake = heapq.heappop(self._wakes)
+                wake.set_result(None)
+
+
+async def test_with_a_slow_deezer_the_autoplay_does_not_wait_behind_the_screen_searches():
+    """A sonda da T-1158: 40 buscas de Parecidas com o Deezer a 3 s por resposta seguravam o autoplay 14 s; a vez dele é de 5 s no máximo."""
+    world = SlowWorld(answer_s=3.0)
+    start = world.now
+
+    async def autoplay():
+        await world.ask("agora")
+        return world.now - start
+
+    work = asyncio.gather(*(world.ask(f"parecida {n}", Turn.SIMILAR, 60) for n in range(40)), autoplay())
+    await world.tick(work)
+
+    assert (await work)[-1] <= 5.0
 
 
 def refused(status):
