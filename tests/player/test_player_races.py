@@ -225,6 +225,8 @@ REPEAT = {
     "seek": lambda w, n: w.do.seek(ME, 10_000 + n),
     "loop": lambda w, n: w.do.loop(ME, ("current", "queue", "off")[n % 3]),
     "autoplay": lambda w, n: w.do.autoplay(ME),
+    "queue": lambda w, n: w.do.queue_shuffle(ME),
+    "enqueue": lambda w, n: w.do.enqueue(ME, [song(f"nova{n}")]),
 }
 
 
@@ -240,6 +242,17 @@ async def test_each_interval_holds_the_next_action_until_it_ends(bucket):
     assert set(REPEAT) == {spec.bucket for spec in SPECS.values() if spec.bucket}
     world.now += per
     assert isinstance(await REPEAT[bucket](world, rate), Done)
+
+
+async def test_the_queue_interval_is_one_for_the_whole_server():
+    world = World(people=2, requester=1, dj_role={1, 2}, queue=[song(f"q{n}", 1) for n in range(4)])
+    assert isinstance(await world.do.queue_shuffle(ME), Done)
+    assert isinstance(await world.do.queue_clear(Actor(2, guild_id=1)), Done)
+    assert (
+        kind(await world.do.queue_clear(ME, track_ids=["q1"])) != "refused:cooldown"
+    )  # recusada antes: a fila está vazia
+    world.player.queue.extend(song(f"n{n}", 1) for n in range(3))
+    assert kind(await world.do.queue_shuffle(ME)) == "refused:cooldown"
 
 
 async def test_ended_intervals_are_not_kept():
@@ -276,6 +289,7 @@ async def test_a_vote_answered_with_the_player_already_closed_is_only_a_vote():
 
     async def announce(_):
         await world.player.destroy()
+        await world.player.closing
 
     assert isinstance(await world.do.vote_skip(ME, announce=announce), Voted)
     assert world.player.done == ["destroy"]

@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse.rules.radio_mode import SWITCH_COOLDOWN_S
+from empiremuse.rules.skip_vote import Action, Ballot, SongVotes
 from empiremuse.i18n.service import get_i18n
 from empiremuse.music_cog import radio_guard
 from empiremuse.rules.radio_station import CustomStation
@@ -23,7 +25,7 @@ from empiremuse.utils.radio.custom_source import FAIL_STREAK_MAX
 from empiremuse.utils.radio.jukebox_radio import Refused
 from empiremuse.utils.radio.jukebox_station import STATION_MARK, StationNext
 from empiremuse.utils.radio.stations import StationStore
-from tests.cogs.test_jukebox_radio_mode import member, settle
+from tests.cogs.test_jukebox_radio_mode import UUID, member, settle
 from tests.cogs.test_jukebox_station import ROCK, chooser, make_world, pick, song, started, station_player
 
 HOSTILE = "@everyone <@&123> [clique](https://discord.gg/x) **negrito** `código`"
@@ -792,13 +794,15 @@ async def test_a_fast_failure_of_the_alternative_during_play_still_drops_the_tra
 async def test_a_request_queued_while_the_station_starts_is_not_discarded(world):
     """Sentinela Minor 1: o descarte vem logo depois do epoch; o que entra durante as esperas seguintes fica na fila."""
     player = station_player(world, creator=10)
-    late = song(11)
+    await world.radio.request_live(world.inter(world.members[10]), UUID)
+    world.clock.t += SWITCH_COOLDOWN_S
+    late, stop = song(11), player.stop
 
-    async def slow_edit(**kwargs):
-        player.queue.append(late)  # /play durante a edição da mensagem do voto que cai
-        return None
+    async def slow_stop():
+        player.queue.append(late)  # /play enquanto o ao vivo de antes para
+        await stop()
 
-    player.radio_vote = NS(task=None, message=NS(edit=AsyncMock(side_effect=slow_edit)))
+    player.stop, player.process_next = slow_stop, AsyncMock()
     await world.radio.request_station(world.inter(world.members[10]), ROCK)
     assert player.station is not None and list(player.queue) == [late]
 
@@ -968,3 +972,33 @@ async def test_the_station_star_confirms_the_click_before_saving():
     )
     await Music.player_controller(MusicaFalsa(bot), inter, PlayerControls.add_favorite)
     assert order == [("defer", True), "toggle", "edit"]
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_choosing_a_station_keeps_the_votes_of_the_song_that_goes_on(world):
+    player = station_player(world, current="música", creator=99)
+    votes = player.votes = SongVotes("música", frozenset({Ballot(Action.SKIP, 11)}))
+    key, _ = await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert key == "jukebox.station.started_next" and player.votes == votes
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_voter_who_leaves_while_the_station_loads_no_longer_counts(world):
+    for uid in (11, 12, 13):
+        world.add(member(uid, world.channel))
+    player = station_player(world, current="música", queue=[song(11)], creator=99)
+    await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    load = world.hub.lastfm.recipe_tracks
+
+    async def leaves(*args, **kwargs):
+        world.channel.members.remove(world.members[11])
+        return await load(*args, **kwargs)
+
+    world.hub.lastfm.recipe_tracks = AsyncMock(side_effect=leaves)
+    await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
+    await settle()
+    assert player.station is None and len(player.queue) == 1

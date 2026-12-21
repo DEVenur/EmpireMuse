@@ -13,10 +13,8 @@ from empiremuse.cogs.player_resume import PlayerSession
 from empiremuse.music_cog.player_control import refusal
 from empiremuse.player.results import Actor
 from empiremuse.serialization.session import MAX_DJ
-from empiremuse.utils.music import checks
-from empiremuse.utils.music.interactions.player_views import QueueInteraction
 from empiremuse.utils.radio.jukebox_radio import JukeboxRadio
-from tests.player.test_player_outside_service import ask, click, press_play, queue_world
+from tests.player.test_player_outside_service import ask, click, move_by_modal, press_play, queue_world
 from tests.player.test_player_service import ME, kind
 from tests.support.player_world import World, song
 
@@ -120,92 +118,12 @@ async def test_who_turned_the_restricted_mode_on_is_a_dj_even_when_the_answer_fa
     assert world.player.restrict_mode is True and world.player.dj == {1}
 
 
-@pytest.mark.parametrize("answer_fails", [False, True])
-async def test_the_move_window_answers_before_the_dj_notice(monkeypatch, answer_fails):
+async def test_the_move_window_answers_before_reading_the_server():
     world, order = queue_world(), []
-    view = QueueInteraction.__new__(QueueInteraction)
-    view.bot, view.user, view.current_track = world.bot, NS(guild=world.guild), world.player.queue[0]
-    view.current_page, view.max_page, view.message, view.embed = 0, 0, object(), None
-    view.update_pages, view.update_embed = lambda reset_page: None, lambda: None
-    world.bot.get_slash_command = {"move": NS(checks=[], _buckets=NS(_cooldown=None))}.get
-    inter = click(world, 1, disnake.ModalInteraction, text_values={"queue_move_position": "2"})
-    inter.data = NS(custom_id="queue_move_modal")
-    inter.response.edit_message = AsyncMock(side_effect=lambda **_: order.append("answer"))
-    if answer_fails:
-        inter.response.edit_message, world.bot.dispatch = AsyncMock(side_effect=ConnectionError), lambda *_: None
-    monkeypatch.setattr(checks, "post_dj_added", AsyncMock(side_effect=lambda *_: order.append("notice")))
-    await ask(world, inter, by_command=True)
-    await view.modal_handler(inter)
-    assert order == ([] if answer_fails else ["answer", "notice"]) and world.player.dj == {1}
-    assert [t.unique_id for t in world.player.queue] == ["b", "a"]
-
-
-@pytest.mark.parametrize("answer_fails", [False, True])
-async def test_the_rotate_button_answers_before_the_dj_notice(monkeypatch, answer_fails):
-    world, order = queue_world(), []
-    view = QueueInteraction.__new__(QueueInteraction)
-    view.bot, view.user, view.current_track = world.bot, NS(guild=world.guild), world.player.queue[1]
-    view.message, view.embed, view.update_pages, view.update_embed = object(), None, lambda: None, lambda: None
-
-    class Rotate:
-        checks, _buckets = [], NS(_cooldown=None)
-
-        async def __call__(self, inter, query):
-            world.player.queue.rotate(-1)
-
-    world.bot.get_slash_command = {"rotate": Rotate()}.get
-    inter = click(world, 1)
-    inter.data = NS(custom_id="queue_rotate")
-    inter.response.edit_message = AsyncMock(side_effect=lambda **_: order.append("answer"))
-    if answer_fails:
-        inter.response.edit_message, world.bot.dispatch = AsyncMock(side_effect=ConnectionError), lambda *_: None
-    monkeypatch.setattr(checks, "post_dj_added", AsyncMock(side_effect=lambda *_: order.append("notice")))
-    await ask(world, inter, by_command=True)
-    await view.invoke_command(inter)
-    assert order == ([] if answer_fails else ["answer", "notice"]) and world.player.dj == {1}
-    assert [t.unique_id for t in world.player.queue] == ["b", "a"]
-
-
-@pytest.mark.parametrize("answer_fails", [False, True])
-@pytest.mark.parametrize("kind_of", ["song", "list", "playlist"])
-async def test_play_promotes_who_put_the_song_in_the_queue_even_when_the_answer_fails(
-    monkeypatch, kind_of, answer_fails
-):
-    world, order, asked = World(people=2, requester=2), [], song("x")
-    cog, inter = world.cog(Music), click(world, 1, disnake.ApplicationCommandInteraction)
-    tracks = {"song": asked, "list": [asked], "playlist": NS(tracks=[asked])}[kind_of]
-
-    async def nothing(req):
-        return False
-
-    async def found(req):
-        req.tracks, req.player = tracks, world.player
-
-    async def answer(req):
-        order.append("answer")
-        if answer_fails:
-            raise ConnectionError
-
-    def enqueue(req):
-        world.player.queue.append(asked)
-
-    for name in dir(Music):
-        if name.startswith("_play_"):
-            setattr(cog, name, nothing)
-    for name in ("_play_enqueue_track", "_play_enqueue_tracks", "_play_enqueue_playlist"):
-        setattr(cog, name, enqueue)
-    cog._play_playlist_embed, cog._play_search_tracks, cog._play_reply = lambda req: None, found, answer
-    world.pool.erasure_tombstones = NS(now=lambda: 1.0)
-    monkeypatch.setattr(checks, "post_dj_added", AsyncMock(side_effect=lambda *_: order.append("notice")))
-    await ask(world, inter, by_command=True)
-    play = Music.play.callback(cog, inter, "x")
-    if answer_fails:
-        with pytest.raises(ConnectionError):
-            await play
-    else:
-        await play
-    assert order == (["answer"] if answer_fails else ["answer", "notice"])
-    assert world.player.dj == {1} and world.player.queue[-1] is asked
+    world.dj_role, world.people[1].roles = {1}, [NS(id=777)]
+    world.bot.get_data = AsyncMock(side_effect=lambda *_, **__: order.append("read") or {"djroles": ["777"]})
+    assert await move_by_modal(world, 2, defer=AsyncMock(side_effect=lambda **_: order.append("answer"))) is None
+    assert order == ["answer", "read"] and [t.unique_id for t in world.player.queue] == ["b", "a"]
 
 
 async def test_playing_again_from_the_queue_list_answers_before_reading_the_server():

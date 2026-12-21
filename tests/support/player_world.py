@@ -5,6 +5,7 @@ para comparar comando e serviço."""
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections import deque
 from types import SimpleNamespace as NS
@@ -15,6 +16,7 @@ from empiremuse.player.control_lock import ControlLock
 from empiremuse.player.service import PlayerControlService, track_id_of
 from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.skip_vote import SongVotes
+from empiremuse.utils.music.models import LavalinkPlayer
 
 BOT_ID = 900
 
@@ -29,26 +31,37 @@ def song(uid: str, requester: int = 1, *, duration: int = 200_000, autoplay: boo
         autoplay=autoplay,
         is_stream=stream,
         title=f"Música {uid}",
+        single_title=f"Música {uid}",
         uri=f"https://example.com/{uid}",
         search_uri="",
+        author="Artista",
+        thumb="",
+        playlist_name="",
+        playlist_url="",
     )
 
 
 class Player:
     def __init__(self, world: "World", current, queue, **state):
         self.world, self.bot, self.guild_id, self.last_channel = world, world.bot, 1, world.channel
-        self.guild, self.current, self.last_track = world.guild, current, current
+        self._last_guild, self.current, self.last_track = world.guild, current, current
         self.queue, self.played, self.queue_autoplay = TrackQueue(queue, epoch=1), deque(), deque()
         self.votes, self.loop, self.locked, self.is_closing, self.paused = SongVotes(), False, False, False, False
         self.dj, self.named_dj, self.player_creator, self.restrict_mode = set(), set(), None, False
         self.control_lock, self.position, self.keep_connected, self.autoplay = ControlLock(), 0, False, False
-        self.radio_mode = self.station = self.radio_id = None
+        self.radio_mode = self.station = self.radio_id = self.queue_undo = None
+        self.radio_epoch, self.failed_tracks, self.update = 0, deque(), False
+        self.channel_id, self.joined_at = world.channel.id, None
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
-        self.controller_link, self.static, self.text_channel = "", False, None
+        self.controller_link, self.static, self.text_channel, self.has_thread = "", False, None, False
+        self._session_resuming = False
         self.update_stage_topic, self.process_rpc, self.update_message = AsyncMock(), AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)
+
+    guild = LavalinkPlayer.guild
+    is_connected = LavalinkPlayer.is_connected
 
     def set_command_log(self, text="", emoji="", controller=False):
         self.logs.append(text)
@@ -62,9 +75,19 @@ class Player:
         self.current = self.last_track = self.queue.popleft() if self.queue else None
 
     async def destroy(self, *, force=False, inter=None):
+        """Só agenda o fechamento, como o de verdade: o player sai do servidor depois."""
         self.done.append("destroy")
+        self.closing = asyncio.get_running_loop().create_task(self.close())
+
+    async def close(self):
         self.is_closing = True
+        for _ in range(5):
+            await asyncio.sleep(0)  # a mensagem, a call e o Lavalink
         self.world.bot.music.players.pop(self.guild.id, None)
+
+    async def connect(self, channel_id, self_deaf=False):
+        self.done.append(("connect", channel_id))
+        self.channel_id, self.guild.me.voice = channel_id, NS(channel=self.world.channel)
 
     async def seek(self, position):
         self.done.append(("seek", position))
@@ -120,10 +143,17 @@ class World:
             gateway_up=lambda guild_id: self.gateway,
             bot_ready=True,
             music=NS(players={}),
-            get_data=AsyncMock(return_value={"djroles": ["777"]}),
+            get_data=AsyncMock(
+                return_value={
+                    "djroles": ["777"],
+                    "player_controller": {"channel": None},
+                    "check_other_bots_in_vc": False,
+                }
+            ),
             is_owner=AsyncMock(return_value=False),
-            config={"YOUTUBE_TRACK_COOLDOWN": 0},
+            config={"YOUTUBE_TRACK_COOLDOWN": 0, "QUEUE_MAX_ENTRIES": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
+            get_channel=lambda cid: self.guild.get_channel(cid),
             get_color=lambda *_: 0,
             dispatch=Mock(),
         )
@@ -144,10 +174,16 @@ class World:
         """O servidor e a call vazios, com o bot nela: o que um READY novo põe no cache no lugar dos antigos."""
         self.people = {}
         channel = self.channel = NS(id=50, members=[], voice_states={})
-        channel.permissions_for = lambda member: NS(move_members=member.id in self.movers, connect=True)
+        channel.user_limit, self.bot_perms = (
+            0,
+            dict.fromkeys(("speak", "view_channel", "send_messages", "embed_links"), True),
+        )
+        channel.permissions_for = lambda member: NS(
+            **({"connect": True} | self.bot_perms), move_members=member.id in self.movers
+        )
         self.guild = NS(
             id=1,
-            me=NS(id=BOT_ID, voice=NS(channel=channel)),
+            me=NS(id=BOT_ID, voice=NS(channel=channel), guild_permissions=NS(move_members=False)),
             get_member=self.people.get,
             get_channel=lambda cid: channel if cid == channel.id else None,
             preferred_locale="pt-BR",
@@ -176,10 +212,32 @@ class World:
         self.channel.voice_states.pop(uid, None)
         member.voice = None
 
+    def without_player(self):
+        """O bot fora da call e sem player; ``created`` conta os que nascem (sem música, ainda sem conectar)."""
+        self.guild.me.voice, self.created = None, []
+        self.bot.music.players.clear()
+        self.guild_data = self.bot.get_data.return_value
+
+        async def read(*_, **__):
+            await asyncio.sleep(0)  # como o banco: outro pedido anda enquanto este lê
+            return self.guild_data
+
+        self.bot.get_data = AsyncMock(side_effect=read)
+
+        async def build_player(member, bot, guild, channel, *, guild_data, node):
+            player = Player(self, None, [], channel_id=None, player_creator=member.id, text_channel=channel)
+            self.created.append(player)
+            self.player = bot.music.players[1] = player
+            return player
+
+        cog = NS(build_player=build_player, get_best_node=AsyncMock(return_value=NS()))
+        self.bot.guilds, self.bot.get_cog = [self.guild], lambda name: cog
+        return cog
+
     def inter(self, uid, **extra):
         """O comando da pessoa ``uid`` neste servidor, visto pelo bot que toca."""
         response = NS(is_done=lambda: False, defer=AsyncMock(), edit_message=AsyncMock())
-        fields = dict(author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
+        fields = dict(id=77, author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
         fields.update(music_guild=self.guild, channel=NS(id=3), channel_id=3, send=AsyncMock(), response=response)
         fields.update(data=NS(custom_id=""))
         return NS(**(fields | extra))

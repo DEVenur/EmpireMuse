@@ -76,6 +76,31 @@ async def test_a_song_that_plays_on_sends_nothing_and_a_seek_sends_the_clock():
     assert patch["clock"]["position_ms"] == 91_000
 
 
+async def test_the_clock_of_a_song_the_node_did_not_report_goes_out_once():
+    """Até o primeiro relato do nó a posição é o começo da música: mandada uma vez, e de novo só se a pausa ou a velocidade muda. A mesma
+    música que recomeça volta a tela para o começo, também uma vez."""
+    world, panel, sub = await watching()
+    player, sent = world.player, []
+
+    async def seconds(count):
+        for _ in range(count):
+            await panel.tick()
+        sent.append([m["clock"]["position_ms"] for m in panel.got(sub) if "clock" in m])
+
+    player.last_position, player.last_update = 90_000, int(panel.wall.now * 1000)
+    await seconds(1)
+    player.last_position = player.last_update = 0
+    await seconds(10)
+    player.paused = True
+    await seconds(5)
+    player.paused, player.filters = False, {"timescale": {"speed": 1.5}}
+    await seconds(5)
+    player.last_position, player.last_update = 30_000, int(panel.wall.now * 1000)
+    await seconds(5)
+
+    assert sent == [[91_000], [0], [0], [0], [31_500]]
+
+
 async def test_can_is_sent_again_when_the_queue_the_roles_or_the_named_djs_change():
     world, panel, sub = await watching()
     seen = []

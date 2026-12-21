@@ -298,7 +298,9 @@ async def _stats(op: str, usuario: int, token_no_banco: str, auth: bool = False)
     """Roda o process_rpc real e devolve o dict que ele entrega ao ``ws_client.send`` (op: update, idle ou close)."""
     enviados: list[dict] = []
     jogador: Any = object.__new__(LavalinkPlayer)  # Any: o jogador é montado sem __init__, com fakes nos atributos
+    servidor = SimpleNamespace(name="Servidor Falso")
     jogador.bot = SimpleNamespace(
+        get_guild=lambda _: servidor,
         user=_UsuarioDoBot(),
         config={"ENABLE_RPC_AUTH": auth, "INVITE_PERMISSIONS": 3145728, "SUPPORT_SERVER": "https://exemplo.invalid/s"},
         appinfo=SimpleNamespace(bot_public=True),
@@ -307,7 +309,7 @@ async def _stats(op: str, usuario: int, token_no_banco: str, auth: bool = False)
         ws_client=SimpleNamespace(send=AsyncMock(side_effect=lambda d: enviados.append(copy.deepcopy(d)))),
     )
     agora = datetime.datetime.now(datetime.timezone.utc)
-    jogador.guild = SimpleNamespace(name="Servidor Falso")
+    jogador.guild_id = 1
     jogador.is_closing = False
     jogador.listen_along_invite = ""
     jogador.queue = deque()

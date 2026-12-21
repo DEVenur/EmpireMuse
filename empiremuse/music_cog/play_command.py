@@ -9,17 +9,17 @@ from disnake.ext import commands
 
 from empiremuse.music_cog.radio_guard import radio_mode_request
 from empiremuse.i18n import localized
+from empiremuse.music_cog.player_control import control_of
+from empiremuse.player.preparing import request_of
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
-    announce_dj,
-    can_connect,
-    can_send_message,
+    check_voice,
     can_send_message_check,
+    can_send_message,
+    can_connect,
+    check_pool_bots,
     check_channel_limit,
     check_player_perm,
-    check_pool_bots,
-    check_voice,
-    promote_dj,
 )
 from empiremuse.utils.music.converters import (
     URL_REG,
@@ -182,39 +182,14 @@ class PlayCommandMixin(PlayMenusMixin, PlayResolveMixin, PlayEnqueueMixin):
 
         await self._play_search_tracks(req)
 
-        # a promoção vem logo depois de a música entrar na fila: a resposta pode falhar
-        if isinstance(req.tracks, list):
-            if await self._play_select_tracks(req):
-                return
+        if isinstance(req.tracks, list) and await self._play_select_tracks(req):
+            return
 
-            if await self._play_ensure_player(req):
-                return
-
-            if not isinstance(req.tracks, list):
-                self._play_enqueue_track(req)
-
-            else:
-                self._play_enqueue_tracks(req)
-
-            granted = promote_dj(req.inter)
-
-        else:
-            if await self._play_ensure_player(req):
-                return
-
-            self._play_enqueue_playlist(req)
-
-            granted = promote_dj(req.inter)
-
-            await self._play_playlist_artwork(req)
-
-            self._play_playlist_embed(req)
-
-        await self._play_reply(req)
-
-        await self._play_connect_and_process(req)
-
-        await announce_dj(granted)
+        try:
+            if not await self._play_ensure_player(req):
+                await self._play_enqueue(req)
+        finally:  # sem efeito se o ``enqueue`` já encerrou o pedido
+            await control_of(self).preparing.finish(request_of(req.inter), refused=True)
 
     @play.autocomplete("query")
     async def fav_add_autocomplete(self, inter: disnake.Interaction, query: str):

@@ -106,6 +106,37 @@ async def test_back_in_radio_mode_by_each_door(who, restricted):
     assert world.player.done == ["radio_off", "next"] and world.player.current.unique_id == "antes"
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize("who", ["real_dj", "nobody"])
+@pytest.mark.parametrize("moment", ["answer", "lock"])
+async def test_back_never_stops_a_radio_that_took_the_place_of_the_chosen_one(who, moment):
+    """Duas rádios ainda sem música carregada têm a mesma música (nenhuma): o que as separa é a época da rádio."""
+    world = radio(who)
+    player, leave = world.player, world.pool.radio.jukebox.leave_for_back
+    player.current = player.last_track = None
+    if who == "nobody":
+        await world.do.back(OTHER)
+
+    def another_radio():
+        player.radio_mode, player.radio_epoch, player.votes = object(), player.radio_epoch + 1, SongVotes()
+
+    async def after_the_lock(player, still_valid):
+        if moment == "lock":
+            another_radio()
+        if still_valid():
+            await leave(player, still_valid)
+
+    async def announce(_):
+        if moment == "answer":
+            another_radio()
+
+    world.pool.radio.jukebox = NS(leave_for_back=after_the_lock)
+    result = await world.do.back(ME, leave_radio=True, announce=announce)
+
+    assert player.done == [] and player.radio_mode is not None
+    assert kind(result).startswith("vote" if (who, moment) == ("nobody", "answer") else "refused:track_changed")
+
+
 async def test_a_passed_back_vote_whose_song_is_gone_leaves_the_radio_playing():
     world = radio("nobody")
     await world.do.back(ME)

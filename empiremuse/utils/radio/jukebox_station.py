@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
+from empiremuse.player.preparing import request_of
 from empiremuse.rules.radio_mode import Decision, PlayerState, Target, gate, switch_wait
 from empiremuse.rules.radio_shuffle import Track, track_key
 from empiremuse.rules.radio_station import is_genre, valid_station_id
@@ -193,6 +194,9 @@ class JukeboxStationMixin:
 
         A porta vem ANTES do pool: um pedido recusado, ou que só abre votação, não gasta Last.fm nem carga de playlist (a lição S2 da J2a). O pool é
         carregado fora do lock e, de volta a ele, tudo é refeito: a estação relida, a porta e as pré-condições."""
+        return await self._as_request(inter, self._request_station(inter, ref))
+
+    async def _request_station(self: JukeboxRadio, inter: Any, ref: object) -> Reply:
         from empiremuse.utils.music.checks import has_radio_player, is_radio_only, pick_request_bot
 
         if not valid_station_id(ref):
@@ -207,8 +211,10 @@ class JukeboxStationMixin:
         await self._station_checks(guild_id, voice.id)
         station = await self._station_of(guild_id, ref)
         player = bot.music.players.get(guild_id)
-        if player is None:
+        if player is None or player.is_closing:  # o que está saindo libera a vaga de criação quando acaba
             player = await self._create_player(inter, bot, voice, local=False)
+        else:
+            self.pool.player_control.preparing.mark(player, request_of(inter))
         guild = bot.get_guild(guild_id)
         member = (guild.get_member(member.id) if guild is not None else None) or member
         async with player.radio_lock:
@@ -298,6 +304,8 @@ class JukeboxStationMixin:
                     raise Refused("jukebox.radio.vote.expired")
                 await self._station_checks(player.guild.id, self._player_channel_id(player))
                 self._same_source(station, await self._station_of(player.guild.id, station.id))
+                if not self._passes(player, vote):
+                    raise Refused("jukebox.radio.vote.expired")  # quem votou saiu da call durante a carga
                 name = self.station_name(tr, station)
                 now = await self._start_station(player, station, loaded, name=name, starter_id=vote.author_id)
             text = jukebox_ui.vote_passed_station(tr, name, now=now)
@@ -335,7 +343,7 @@ class JukeboxStationMixin:
         discarded = len(player.queue)
         player.queue.clear()
         player.queue_autoplay.clear()
-        await self._drop_vote(player)
+        self._drop_vote(player)
         from_radio = player.radio_mode is not None
         if from_radio:
             await self._leave(player)  # R → S: a rádio acaba agora (revoga a ficha)
@@ -491,11 +499,11 @@ class JukeboxStationMixin:
 
     async def _drop_station(self: JukeboxRadio, player: Any, active: ActiveStation) -> bool:
         """Tira a estação, já sob o lock. S → M NÃO incrementa o epoch: nada é descartado, e um pedido de música em curso segue (T-J2B-FIX).
-        O voto aberto cai junto, com a mensagem fechada (sob o lock: nunca fica um botão de voto órfão)."""
+        O voto aberto cai junto, e a mensagem dele fecha (nunca fica um botão de voto órfão)."""
         if player.station is not active:
             return False
         player.station = None
-        await self._drop_vote(player)
+        self._drop_vote(player)
         self._changed(player)
         return True
 
@@ -524,7 +532,7 @@ class JukeboxStationMixin:
 
     # ------------------------------------------------------------------ estrela do player (§4.2)
 
-    async def toggle_station_favorite(self: JukeboxRadio, inter: Any, player: Any) -> tuple[str, dict[str, Any]]:
+    async def toggle_station_favorite(self: JukeboxRadio, user_id: int, player: Any) -> tuple[str, dict[str, Any]]:
         """A estrela do player com a estação tocando: ``custom_favorites`` do membro neste servidor, como no painel da 24 h (com ``g:``)."""
         from empiremuse.utils.radio.custom_favorites import MAX_CUSTOM_FAVORITES
         from empiremuse.utils.radio.premium import RadioUnavailable
@@ -536,7 +544,7 @@ class JukeboxStationMixin:
         if station is None:
             return "jukebox.station.not_found", {}
         try:
-            result = await self.hub.custom_favorites.toggle(player.guild.id, inter.author.id, station.id)
+            result = await self.hub.custom_favorites.toggle(player.guild.id, user_id, station.id)
         except RadioUnavailable:
             return "radio.owner.unavailable", {}
         return f"radio.panel.custom.favorite_{result.value}", {

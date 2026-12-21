@@ -18,15 +18,17 @@ pytestmark = pytest.mark.asyncio
 
 ME = 1
 ROLES = ("staff", "mover", "dj_role", "named", "requester", "creator", "self_promoted", "nobody", "deafened")
-SCENES = ("song", "own_queue", "nothing_before", "radio", "no_song", "idle", "closed")
+SCENES = ("song", "own_queue", "nothing_before", "radio", "radio_opening", "no_song", "idle", "closed")
 
 
 def world_as(who, scene="song", restricted=False):
     """A pessoa 1 é ``who`` numa call de três; ``scene`` é o que o player está fazendo."""
-    queue = {"nothing_before": [], "idle": [], "own_queue": [tune("b", ME)]}.get(scene, [tune("b", 2), tune("c", ME)])
+    queue = {"nothing_before": [], "idle": [], "radio_opening": [], "own_queue": [tune("b", ME)]}.get(
+        scene, [tune("b", 2), tune("c", ME)]
+    )
     world = LiveWorld(
         (1, 2, 3),
-        current=None if scene in ("no_song", "idle") else "atual",
+        current=None if scene in ("no_song", "idle", "radio_opening") else "atual",
         requester=ME if who == "requester" else 2,
         queue=queue,
         staff={ME} if who == "staff" else (),
@@ -39,7 +41,7 @@ def world_as(who, scene="song", restricted=False):
     )
     player = world.player
     player.played = deque([] if scene in ("nothing_before", "idle") else [tune("antes", 2)])
-    if scene == "radio":
+    if scene in ("radio", "radio_opening"):
         player.radio_mode = NS(name="Rádio", title="")
         world.pool.radio.jukebox = NS(view=lambda p: None, station_view=lambda p: None)
     if scene == "closed":
@@ -94,6 +96,28 @@ async def test_the_requesters_stop_follows_the_queue():
     world.player.queue.append(tune("d", 2))
 
     assert (before, me_of(world)["can"]["stop"]) == ("direct", "vote")
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+@pytest.mark.parametrize("who", ROLES)
+async def test_after_a_queue_change_me_can_still_says_what_the_service_answers(who, restricted):
+    """A fila só da pessoa ganha a música de outra: ``can`` e o serviço mudam juntos (fila dos outros, pedir e parar)."""
+
+    async def changed():
+        world = world_as(who, "own_queue", restricted)
+        world.join(4)
+        world.player.named_dj.add(4)
+        added = await world.service.enqueue(Actor(4, guild_id=1), [tune("d", 4)])
+        assert isinstance(added, Done) and [track.unique_id for track in world.player.queue] == ["b", "d"]
+        return world
+
+    can = me_of(await changed())["can"]
+
+    assert can["queue"] is isinstance(await (await changed()).service.queue_remove(Actor(ME), ["d"]), Done)
+    asked = await (await changed()).service.enqueue(Actor(ME, guild_id=1), [tune("e", ME)], now=True)
+    assert can["add"] == ("queue" if isinstance(asked, Done) else "no")
+    assert can["queue"] is (isinstance(asked, Done) and asked.fields["placed"] == "now")
+    assert can["stop"] == word(await (await changed()).do.stop(Actor(ME)))
 
 
 async def test_votes_are_counts_and_each_person_sees_only_their_own():

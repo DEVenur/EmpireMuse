@@ -10,13 +10,17 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
-from empiremuse.music_cog.radio_guard import confirm_leave_radio, enqueue_fence
+from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.music_cog.player_control import control_of, finish, placement_note
+from empiremuse.player.preparing import request_of
+from empiremuse.player.results import Actor
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.jukebox_panel import fetch_panel_message
 from empiremuse.utils.music.checks import (
     can_connect,
     check_player_perm,
+    drop_dj,
 )
 from empiremuse.utils.music.converters import (
     time_format,
@@ -89,6 +93,8 @@ async def _pr_checks(self, req):
     try:
         player = self.bot.music.players[message.guild.id]
         await check_player_perm(message, self.bot, message.channel, guild_data=data)
+        drop_dj(message)  # quem promove é o ``enqueue``, quando a música entra
+        control_of(self).preparing.mark(player, request_of(message))
         destroy_message = bool(req.destroy_message)
     except KeyError:
         destroy_message = False
@@ -124,7 +130,7 @@ async def _pr_checks(self, req):
     req.tracks = tracks
 
     # a porta do modo rádio (Sentinela Minor 1) vem DEPOIS da busca e do painel, logo antes de enfileirar, como no /play (Alicerce N-m1):
-    # a rádio só para quando a faixa já foi achada, e o epoch lido aqui é conferido no enfileirar (``enqueue_fence``)
+    # a rádio só para quando a faixa já foi achada, e o epoch lido aqui é conferido no ``enqueue``
     await _pr_gate(self, req, player)
 
 
@@ -137,8 +143,43 @@ async def _pr_gate(self, req, player):
     req.radio_epoch = getattr(player, "radio_epoch", None)
 
 
-async def _pr_playlist(self, req):
-    """Adiciona a playlist pedida na fila e responde."""
+async def _pr_enqueue(self, req):
+    """O pedido digitado pela porta única: a playlist inteira ou o primeiro resultado da busca."""
+    message, player, single = req.message, req.player, isinstance(req.tracks, list)
+    if single:
+        _pr_name_file(req)
+
+    async def connect(player) -> None:
+        guild = self.bot.get_guild(message.guild.id) or message.guild
+        await self.do_connect(
+            message,
+            channel=guild.get_channel(message.author.voice.channel.id) or message.author.voice.channel,
+            check_other_bots_in_vc=req.data["check_other_bots_in_vc"],
+            bot=self.bot,
+            me=guild.me,
+        )
+
+    async def announce(player, done) -> None:
+        req.player = player
+        if single:
+            await _pr_single(self, req)
+        else:
+            req.tracks.tracks = done.fields["tracks"]
+            await _pr_playlist(self, req, placement_note(player.tr, done, player))
+
+    result = await control_of(self).enqueue(
+        Actor(message.author.id, "command", message.guild.id, self.bot.user.id),
+        req.tracks[:1] if single else req.tracks.tracks,
+        radio_epoch=req.radio_epoch,
+        connect=connect,
+        request=request_of(message),
+        announce=announce,
+    )
+    await finish(message, player, result)
+
+
+async def _pr_playlist(self, req, note=""):
+    """Responde à playlist que entrou na fila."""
     components = req.components
     destroy_message = req.destroy_message
     embed = req.embed
@@ -146,9 +187,6 @@ async def _pr_playlist(self, req):
     player = req.player
     response = req.response
     tracks = req.tracks
-
-    enqueue_fence(player, req.radio_epoch)  # sem ``await`` até o extend
-    player.queue.extend(tracks.tracks)
 
     if isinstance(message.channel, disnake.Thread) and not isinstance(message.channel.parent, disnake.ForumChannel):
         tcount = len(tracks.tracks)
@@ -166,6 +204,7 @@ async def _pr_playlist(self, req):
             )
         except AttributeError:
             pass
+        embed.description += note
 
         try:
             self.bot.pool.enqueue_playlist_embed_cooldown.get_bucket(message).update_rate_limit()
@@ -193,26 +232,16 @@ async def _pr_playlist(self, req):
     else:
         player.set_command_log(
             text=f"{message.author.mention} adicionou a playlist {md_link(tracks.data['playlistInfo']['name'], tracks.tracks[0].playlist_url, limit=20)}"
-            f" `({len(tracks.tracks)})`.",
+            f" `({len(tracks.tracks)})`.{note}",
             emoji="🎶",
         )
     if destroy_message:
         await self.delete_message(message)
 
 
-async def _pr_single(self, req):
-    """Adiciona a faixa pedida na fila e responde."""
-    attachment = req.attachment
-    components = req.components
-    destroy_message = req.destroy_message
-    embed = req.embed
-    message = req.message
-    player = req.player
-    response = req.response
-    tracks = req.tracks
-
-    track = tracks[0]
-
+def _pr_name_file(req):
+    """O nome de um arquivo sem título, e nenhum link para ele."""
+    track, attachment = req.tracks[0], req.attachment
     if track.info.get("sourceName") == "http":
         if track.title == "Unknown title":
             if attachment:
@@ -223,8 +252,18 @@ async def _pr_single(self, req):
 
         track.info["uri"] = ""
 
-    enqueue_fence(player, req.radio_epoch)  # sem ``await`` até o append
-    player.queue.append(track)
+
+async def _pr_single(self, req):
+    """Responde à faixa que entrou na fila."""
+    components = req.components
+    destroy_message = req.destroy_message
+    embed = req.embed
+    message = req.message
+    player = req.player
+    response = req.response
+    tracks = req.tracks
+
+    track = tracks[0]
 
     if isinstance(message.channel, disnake.Thread) and not isinstance(message.channel.parent, disnake.ForumChannel):
         embed.description = (

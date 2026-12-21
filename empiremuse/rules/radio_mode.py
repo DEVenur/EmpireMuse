@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from enum import StrEnum
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 VOTE_TTL_S = 60
 VOTE_COOLDOWN_S = 120  # mesmo autor, mesmo player, depois de uma votação que expirou [m5]
@@ -31,7 +31,7 @@ class Target(StrEnum):
 
 
 class Actor(NamedTuple):
-    """Quem pediu. ``is_dj`` = permissão REAL (``can_act_as_dj``), nunca a autopromoção de ``player.dj`` [m2/Q2]."""
+    """Quem pediu. ``is_dj`` = permissão REAL (``can_act_as_dj``; ``real_dj`` se ``over_songs``), nunca a autopromoção de ``player.dj`` [m2/Q2]."""
 
     is_dj: bool
     restricted: bool  # o player está em modo restrito (``restrict_mode``)
@@ -71,13 +71,20 @@ def gate(actor: Actor, state: PlayerState, target: Target) -> Gate:
     return Gate(Decision.VOTE)
 
 
-def quorum(humans: int, cap: int) -> int:
-    """Votos para passar: metade dos humanos elegíveis, para cima, entre 1 e ``cap`` (Q1). Sozinho (ou ninguém elegível) = 1."""
-    ceiling = max(1, int(cap))
-    return max(1, min(math.ceil(max(0, humans) / 2), ceiling))
+def over_songs(state: PlayerState, target: Target) -> bool:
+    """A rádio ao vivo entraria no lugar de músicas (núcleo 4b): só o DJ de verdade decide direto, e a votação não tem limite de votos. De
+    rádio para rádio fica a regra de antes."""
+    return target is Target.LIVE and not state.radio and (state.playing or state.queued)
 
 
-def vote_passes(votes: int, humans: int, cap: int) -> bool:
+def quorum(humans: int, cap: Optional[int]) -> int:
+    """Votos para passar: metade dos humanos elegíveis, para cima, entre 1 e ``cap`` (Q1; ``None`` = sem limite). Sozinho (ou ninguém
+    elegível) = 1."""
+    half = max(1, math.ceil(max(0, humans) / 2))
+    return half if cap is None else min(half, max(1, int(cap)))
+
+
+def vote_passes(votes: int, humans: int, cap: Optional[int]) -> bool:
     return votes >= quorum(humans, cap)
 
 

@@ -36,14 +36,19 @@ UNCHANGED = {
     "already_paused": "playback.pause.already",
     "not_paused": "playback.resume.not_paused",
     "loop_active": "playback.loop.already_active",
+    "queue_empty": "legacy.queue.empty",
+    "queue_shuffle_min": "legacy.queue.shuffle_min",
+    "queue_reverse_min": "legacy.queue.reverse_min",
     "dj_limit": "player.control.dj_limit",
 }
 SIMPLE = {
+    "no_free_bot": "player.there_are_no_bots_available",
     "not_seekable": "playback.seek.livestream",
     "radio_active": "jukebox.radio.loop_refused",
     "out_of_range": "playback.volume.out_of_range",
     "track_changed": "player.control.track_changed",
-    "queue_changed": "player.control.track_changed",
+    "queue_changed": "player.control.queue_changed",
+    "undo_expired": "player.control.undo_expired",
     "bot_unavailable": "player.control.bot_unavailable",
 }
 
@@ -112,6 +117,18 @@ def vote_lines(tr: Translate, voted: Voted, mention: str) -> list[str]:
     return [tr(log_key, **count), tr(key, user=mention, **count)]
 
 
+def placement_note(tr: Translate, done: Done, player: Any, *, asked: bool = False) -> str:
+    """O que a pessoa precisa saber de onde a música entrou: ``asked`` = ela pediu para tocar já ou numa posição, que é só do DJ."""
+    notes = []
+    if not done.fields["added"]:
+        notes.append(tr("player.control.already_queued"))
+    elif asked and done.fields["placed"] == "queue" and player.current is not None:
+        notes.append(tr("player.control.placed_at_end"))
+    if done.fields["skipped"]:
+        notes.append(tr("player.control.queue_skipped", count=done.fields["skipped"]))
+    return "".join(f"\n-# {note}" for note in notes)
+
+
 def _busy(tr: Translate, reason: Optional[str]) -> Exception:
     if reason == "loading":
         return GenericError(tr("legacy.checks.queue_loading"))
@@ -132,7 +149,7 @@ def _cooldown(tr: Translate, fields: dict, mention: str) -> Exception:
 
 def _restricted(tr: Translate, inter: Any) -> Exception:
     """A mesma recusa do modo restrito de hoje, com os outros bots livres para chamar."""
-    if inter is None:
+    if not hasattr(inter, "bot"):  # sem comando, ou um pedido digitado no canal da Jukebox
         return GenericError(tr("legacy.checks.restrict_mode"))
     txt, components = get_available_bots_info(inter.bot.pool, inter.guild_id, inter.author)
     return GenericError(tr("legacy.checks.restrict_mode") + txt, components=components)
@@ -143,6 +160,8 @@ def refusal(tr: Translate, refused: Refused, *, action: str = "skip", op: str = 
     code, fields = refused.code, refused.fields
     reason = fields.get("reason")
     mention = inter.author.mention if inter is not None else ""
+    if code == "no_player" and reason == "reconnecting":
+        return GenericError(tr("legacy.skip.reconnecting"))
     if op == "vote_skip" and code in ("no_player", "bot_unavailable"):
         return GenericError(tr("legacy.skip.reconnecting"))  # o /voteskip já dizia isso com o bot fora da call
     if code == "not_in_voice":
@@ -170,6 +189,10 @@ def refusal(tr: Translate, refused: Refused, *, action: str = "skip", op: str = 
         return GenericError(tr(VOTE_PASSED[action] if reason == "closed" else ALREADY_VOTED[action]))
     if code == "unchanged" and reason in UNCHANGED:
         return GenericError(tr(UNCHANGED[reason], limit=fields.get("limit", 0)))
+    if code == "queue_full":
+        return GenericError(tr("legacy.play.queue_full", count=fields.get("limit", 0)))
+    if code == "radio_active" and reason == "discarded":
+        return GenericError(tr("jukebox.radio.discarded"))
     if code == "queue_changed" and reason == "vote_needed":
         return GenericError(tr("player.control.stop_needs_vote"))
     if code in SIMPLE:

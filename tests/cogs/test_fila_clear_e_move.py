@@ -1,22 +1,19 @@
 """``/queue clear`` e ``/queue move``: os filtros decidem quais faixas saem da fila ou mudam de posição.
 
 Roda os comandos de verdade (``Music.clear.callback`` e ``Music.do_move``, com as etapas de ``queue_clear_steps`` e
-``queue_move_steps``) sobre uma fila de faixas falsas; Discord e player são dublês simples.
+``queue_move_steps``) e o serviço do player sobre uma fila de faixas falsas numa call falsa.
 """
 
 import asyncio
-from collections import deque
 from typing import Any
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from empiremuse.cogs.music import Music
-from empiremuse.i18n.service import get_i18n
 from empiremuse.utils.music.errors import GenericError
+from tests.support.player_world import World
 
-GUILD = 700
 run = asyncio.run
 
 FILTROS = dict(
@@ -42,6 +39,7 @@ class Faixa:
         self.thumb = None
         self.playlist_name = ""
         self.playlist_url = ""
+        self.unique_id, self.autoplay = str(id(self)), False
 
 
 def titulos(player: Any) -> list[str]:
@@ -49,19 +47,11 @@ def titulos(player: Any) -> list[str]:
 
 
 def cenario(*faixas: Faixa) -> tuple[Any, Any, Any]:
-    voz = SimpleNamespace(voice_states={1: None, 2: None})  # só os pedidos 1 e 2 ainda estão no canal
-    guild = SimpleNamespace(me=SimpleNamespace(voice=SimpleNamespace(channel=voz)))
-    player = SimpleNamespace(queue=deque(faixas), queue_autoplay=deque(), guild=guild)
-    bot = SimpleNamespace(music=SimpleNamespace(players={GUILD: player}), pool=SimpleNamespace(i18n=get_i18n()))
-    inter = SimpleNamespace(
-        music_bot=bot,
-        bot=SimpleNamespace(pool=SimpleNamespace(i18n=get_i18n())),
-        guild=None,
-        guild_id=GUILD,
-        author=SimpleNamespace(id=9, mention="<@9>"),
-        send=AsyncMock(),
-    )
-    return player, inter, SimpleNamespace(interaction_message=AsyncMock())
+    """A pessoa 1 é DJ de verdade; só os pedidos 1 e 2 ainda estão no canal."""
+    world = World(people=2, requester=1, queue=faixas, dj_role={1})
+    cog = world.cog(Music)
+    cog.interaction_message = AsyncMock()
+    return world.player, world.inter(1), cog
 
 
 def limpar(self_: Any, inter: Any, **filtros: Any) -> list[str] | None:
@@ -146,6 +136,20 @@ class TestMove:
         txt = mover(self_, inter, position=3, song_name="rock")
         assert titulos(player) == ["Samba Lento", "Jazz Suave", "Rock do Bom", "Rock Pesado"]
         assert txt[0] == "moveu 2 músicas para a posição **[3]** da fila." and "Filtro usado" in txt[1]
+
+    @pytest.mark.regression
+    def test_o_relato_so_conta_as_faixas_que_ainda_estavam_na_fila(self) -> None:
+        player, inter, self_ = cenario(*quatro_faixas())
+        ler = inter.bot.get_data
+
+        async def ler_devagar(*args: Any, **kwargs: Any) -> Any:
+            player.queue.popleft()  # "Rock do Bom" começou a tocar enquanto o servidor era lido
+            return await ler(*args, **kwargs)
+
+        inter.bot.get_data = ler_devagar
+        txt = mover(self_, inter, position=3, song_name="rock")
+        assert titulos(player) == ["Samba Lento", "Jazz Suave", "Rock Pesado"]
+        assert "moveu 1 " in txt[0] and "Rock Pesado" in txt[1] and "Rock do Bom" not in txt[1]
 
     def test_sem_nenhuma_opcao_e_recusado(self) -> None:
         _, inter, self_ = cenario(*quatro_faixas())

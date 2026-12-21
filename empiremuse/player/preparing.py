@@ -1,0 +1,65 @@
+"""Quem conta com um player parado. Um pedido recusado só desfaz o player que ele mesmo criou, se ninguém mais conta com ele."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Hashable
+from typing import Any
+from weakref import WeakKeyDictionary
+
+PREPARING_S = 15 * 60  # a vida de uma interação: a marca de um comando que nunca disse que terminou deixa de contar
+CLOSING_WAIT_S = 10  # quanto a vaga de criação espera o player desfeito sair do servidor
+
+
+def request_of(inter: Any) -> Hashable:
+    """O que identifica o pedido de um comando ou botão até o fim dele (o contexto de prefixo só tem a mensagem)."""
+    return getattr(inter, "id", None) or getattr(getattr(inter, "message", None), "id", None) or id(inter)
+
+
+def _idle(player: Any) -> bool:
+    """Um player que ninguém ouve nem espera: sem música, fila, rádio ou estação, e que não fica na call à espera de música."""
+    return (
+        player.current is None
+        and not player.queue
+        and not (player.is_closing or player.locked or player.keep_connected)
+        and player.radio_mode is None
+        and player.station is None
+        and player.radio_id is None
+    )
+
+
+class Preparing:
+    """``creating``: a vaga de criar o player de um servidor."""
+
+    def __init__(self, now: Callable[[], float], creating: Callable[[int], asyncio.Lock]) -> None:
+        self.now, self.creating = now, creating
+        self._requests: WeakKeyDictionary[Any, dict[Hashable, float]] = WeakKeyDictionary()
+        self._made: WeakKeyDictionary[Any, Hashable] = WeakKeyDictionary()
+
+    def _others(self, player: Any, request: Hashable) -> dict[Hashable, float]:
+        now = self.now()
+        marks = self._requests.get(player, {})
+        return {who: at for who, at in marks.items() if who != request and now - at < PREPARING_S}
+
+    def mark(self, player: Any, request: Hashable, *, made: bool = False) -> None:
+        """``request`` conta com este player até o ``finish``. ``made``: ele acabou de criá-lo; se a retomada da sessão o criou
+        durante as leituras, o player é dela."""
+        self._requests[player] = self._others(player, request) | {request: self.now()}
+        if made and not player._session_resuming:
+            self._made[player] = request
+
+    async def finish(self, request: Hashable, *, refused: bool) -> None:
+        """O pedido terminou. Recusado: desfaz, na vaga de criação, o player que ele criou, se está parado e ninguém mais conta com ele;
+        se alguém conta, a criação passa para ele. A vaga só passa depois que o player saiu do servidor: quem a esperava não o recebe."""
+        for player in [player for player, marks in self._requests.items() if request in marks]:
+            self._requests[player] = self._others(player, request)
+        for player in [player for player, maker in self._made.items() if maker == request]:
+            del self._made[player]
+            if not refused:
+                continue
+            async with self.creating(player.guild_id):
+                if others := self._others(player, request):
+                    self._made[player] = next(iter(others))  # o último recusado é quem o desfaz
+                elif _idle(player):
+                    await player.destroy()
+                    await asyncio.wait({player.closing}, timeout=CLOSING_WAIT_S)

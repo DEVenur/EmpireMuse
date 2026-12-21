@@ -10,7 +10,7 @@ import disnake
 import pytest
 from disnake.ext import commands
 
-from empiremuse.player.call import look, read_standing, resolve_call
+from empiremuse.player.call import away_player, look, read_standing, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Voted
 from empiremuse.player.service import PlayerControlService
 from empiremuse.player.votes import call_listeners
@@ -214,7 +214,7 @@ async def test_votes_of_a_server_that_arrives_after_its_shard_are_counted_when_i
 
 
 async def test_after_a_new_ready_roles_voice_and_voters_are_the_new_ones():
-    """O READY troca o objeto ``Guild``; o ``player.guild`` guardado continua no antigo."""
+    """O READY troca o objeto ``Guild``, e o ``player.guild`` é sempre o do cache."""
     pool = Pool()
     bot = pool.add()
     old = pool.ready(bot, shard_guild(0), [1, 2, 3], dj=[1])
@@ -225,7 +225,7 @@ async def test_after_a_new_ready_roles_voice_and_voters_are_the_new_ones():
     assert read_standing(before.member, player, before.channel, {}).move_members
 
     new = pool.ready(bot, old.id, [1, 4], dj=[4])
-    assert player.guild is old and bot.get_guild(old.id) is new
+    assert player.guild is new and new is not old
     after = look(call, 1)
     assert after.member.guild is new and not read_standing(after.member, player, after.channel, {}).move_members
     assert look(call, 2) == "other_call" and resolve_call(pool, 2, old.id) == "not_in_voice"
@@ -242,3 +242,31 @@ async def test_with_two_bots_in_one_call_the_action_reaches_the_bot_of_the_messa
         await event(bot, "shard_ready", 0)
     await pool.service.pause(Actor(1, "button", guild.id, bot_id=901), expected_track="a")
     assert [player.paused for player in players] == [False, True]
+
+
+async def test_the_player_sees_the_server_of_the_last_ready():
+    pool = Pool()
+    bot = pool.add()
+    player = pool.play(bot, pool.ready(bot, 1, [1]))
+    fresh = pool.ready(bot, 1, [1, 2])
+    assert player.guild is fresh and len(player.guild.me.voice.channel.members) == 3
+    bot._connection._remove_guild(fresh)
+    assert player.guild is fresh  # fora do cache só serve para encerrar o player
+
+
+@pytest.mark.parametrize(
+    ("last_calls", "chosen"),
+    [((CALL, None), 900), ((None, CALL), 901), ((None, None), None)],
+    ids=["first_bots_last_call", "second_bots_last_call", "no_way_to_tell"],
+)
+async def test_the_panel_click_with_two_bots_out_of_the_call_picks_the_last_call_of_the_person(last_calls, chosen):
+    pool = Pool()
+    for bot_id, last_call in zip((900, 901), last_calls):
+        bot = pool.add(bot_id)
+        guild = pool.ready(bot, shard_guild(0), [1])
+        pool.play(bot, guild, last_channel=NS(id=last_call))
+        await event(bot, "shard_ready", 0)
+        guild._voice_states.pop(bot_id)
+    found = away_player(pool, shard_guild(0), 1)
+    assert (found.bot.user.id if found else None) == chosen
+    assert away_player(pool, shard_guild(0), 2) is None  # fora de qualquer call do servidor

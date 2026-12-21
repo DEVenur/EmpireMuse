@@ -4,8 +4,11 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.i18n import localized
+from empiremuse.player.preparing import request_of
+from empiremuse.player.results import Done, Refused
 from empiremuse.utils.music.checks import (
     check_voice,
     has_player,
@@ -36,14 +39,12 @@ from empiremuse.utils.music.app_emojis import emoji as app_emoji
 
 
 class QueueEditMixin:
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
         name="remove",
         aliases=["r", "remover"],
         only_voiced=True,
-        max_concurrency=remove_mc,
         extras={"flags": case_sensitive_args},
     )
     async def remove_legacy(self, ctx: CustomContext, *, flags: str = ""):
@@ -54,13 +55,11 @@ class QueueEditMixin:
 
         await self.remove.callback(self=self, inter=ctx, query=" ".join(unknown), case_sensitive=args.casesensitive)
 
-    @is_dj()
     @has_player()
     @check_voice()
     @commands.slash_command(
         description=localized("cmd.remove.description"),
         extras={"only_voiced": True},
-        max_concurrency=remove_mc,
     )
     @commands.contexts(guild=True)
     async def remove(
@@ -81,15 +80,15 @@ class QueueEditMixin:
             bot = inter.bot
 
         try:
-            index = queue_track_index(inter, bot, query, case_sensitive=case_sensitive)[0][0]
+            track = queue_track_index(inter, bot, query, case_sensitive=case_sensitive)[0][1]
         except IndexError:
             raise GenericError(await guild_text(bot, inter.guild, "legacy.queue.no_match_name", query=query))
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
-        track = player.queue[index]
-
-        player.queue.remove(track)
+        reply = Reply(self, inter)
+        result = await control_of(self).queue_remove(actor_of(inter), [track.unique_id], on_wait=reply.wait)
+        await finish(inter, player, result)
 
         txt = [
             await guild_text(
@@ -107,30 +106,26 @@ class QueueEditMixin:
             ),
         ]
 
-        await self.interaction_message(inter, txt, emoji="♻️")
+        await reply.message(txt, emoji="♻️")
 
         await player.update_message()
 
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
         name="readd",
         aliases=["rdd", "readicionar"],
         only_voiced=True,
-        cooldown=queue_manipulation_cd,
         max_concurrency=remove_mc,
     )
     async def readd_legacy(self, ctx: CustomContext):
         await self.readd_songs.callback(self=self, inter=ctx)
 
-    @is_dj()
     @has_player()
     @check_voice()
     @commands.slash_command(
         description=localized("cmd.readd_songs.description"),
         extras={"only_voiced": True},
-        cooldown=queue_manipulation_cd,
         max_concurrency=remove_mc,
     )
     @commands.contexts(guild=True)
@@ -155,30 +150,32 @@ class QueueEditMixin:
         if not player.played and not player.failed_tracks:
             raise GenericError(await guild_text(bot, inter.guild, "legacy.queue.no_played"))
 
-        qsize = len(player.played) + len(player.failed_tracks)
+        reply = Reply(self, inter)
 
-        player.played.reverse()
-        player.failed_tracks.reverse()
-        player.queue.extend(player.failed_tracks)
-        player.queue.extend(player.played)
-        player.played.clear()
-        player.failed_tracks.clear()
+        async def announce(player: LavalinkPlayer, done: Done) -> None:
+            await self.announce_readd(reply, player, done)
 
-        txt = [
-            await guild_text(bot, inter.guild, "legacy.queue.readded_log", count=qsize),
-            await guild_text(bot, inter.guild, "legacy.queue.readded_text", count=qsize, user=inter.author.mention),
-        ]
-
-        await self.interaction_message(inter, txt, emoji="🎶")
-
+        result = await control_of(self).enqueue(
+            actor_of(inter),
+            [*reversed(player.failed_tracks), *reversed(player.played)],
+            radio_epoch=player.radio_epoch,
+            request=request_of(inter),
+            announce=announce,
+            on_wait=reply.wait,
+        )
+        await finish(inter, player, result)
         await player.update_message()
 
-        if not player.current:
-            await player.process_next()
-        else:
-            await player.update_message()
+    async def announce_readd(self, reply: Reply, player: LavalinkPlayer, done: Done) -> None:
+        inter, qsize, note = reply.inter, done.fields["added"], placement_note(player.tr, done, player)
+        await reply.message(
+            [
+                player.tr("legacy.queue.readded_log", count=qsize),
+                player.tr("legacy.queue.readded_text", count=qsize, user=inter.author.mention) + note,
+            ],
+            emoji="🎶",
+        )
 
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
@@ -197,7 +194,6 @@ class QueueEditMixin:
 
         await self.rotate.callback(self=self, inter=ctx, query=" ".join(unknown), case_sensitive=args.casesensitive)
 
-    @is_dj()
     @check_queue_loading()
     @has_player()
     @check_voice()
@@ -225,18 +221,18 @@ class QueueEditMixin:
         except AttributeError:
             bot = inter.bot
 
-        index = queue_track_index(inter, bot, query, case_sensitive=case_sensitive)
+        found = queue_track_index(inter, bot, query, case_sensitive=case_sensitive)
 
-        if not index:
+        if not found:
             raise GenericError(await guild_text(bot, inter.guild, "legacy.queue.no_match_name", query=query))
 
-        index = index[0][0]
+        track = found[0][1]
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
-        track = (player.queue + player.queue_autoplay)[index]
-
-        if index <= 0:
+        reply = Reply(self, inter)
+        result = await control_of(self).queue_rotate(actor_of(inter), track.unique_id, on_wait=reply.wait)
+        if isinstance(result, Refused) and result.fields.get("reason") == "already_next":
             raise GenericError(
                 await guild_text(
                     bot,
@@ -245,11 +241,7 @@ class QueueEditMixin:
                     link=md_link(track.title, track.uri or track.search_uri),
                 )
             )
-
-        if track.autoplay:
-            player.queue_autoplay.rotate(0 - (index - len(player.queue)))
-        else:
-            player.queue.rotate(0 - (index))
+        await finish(inter, player, result)
 
         txt = [
             await guild_text(
@@ -270,8 +262,7 @@ class QueueEditMixin:
         if isinstance(inter, disnake.MessageInteraction):
             player.set_command_log(text=f"{inter.author.mention} " + txt[0], emoji="🔃")
         else:
-            await self.interaction_message(
-                inter,
+            await reply.message(
                 txt,
                 emoji="🔃",
                 components=[

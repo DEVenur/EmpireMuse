@@ -8,7 +8,7 @@ import disnake
 from disnake.ext import commands
 
 import empiremuse.wavelink as wavelink
-from empiremuse.player.call import bot_channel
+from empiremuse.player.call import away_player, bot_channel
 from empiremuse.rules.i18n import fit
 from empiremuse.rules.errors import RuleError
 from empiremuse.rules.favorites import save_track
@@ -218,6 +218,11 @@ async def _pc_route_panel_click(self, req) -> bool:
         return True
 
     resolved = resolve_player(pool, interaction.guild_id, interaction.author)
+    if resolved is None and (away := away_player(pool, interaction.guild_id, interaction.author.id)) is not None:
+        resolved = (
+            away.bot,
+            away.player,
+        )  # o bot perdeu a call: só o parar age, os outros botões dizem que ele está voltando
     if resolved is None:
         await interaction.send(
             (await self.bot.pool.i18n.for_guild(interaction.guild))("player.panel.join_a_call"), ephemeral=True
@@ -260,7 +265,6 @@ async def _pc_player_checks(self, req):
     if player.interaction_cooldown:
         raise GenericError(player.tr("player.the_player_is_on_cooldown"))
 
-    # a call vista agora pelo bot: o ``player.guild`` pode ser o servidor de antes de uma reconexão
     req.player = player
     req.vc = bot_channel(self.bot, interaction.guild_id)
     if req.vc is None and control != PlayerControls.stop:

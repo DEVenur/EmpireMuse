@@ -28,6 +28,7 @@ logger = logging.getLogger("empiremuse.player")
 class PlayerStateMixin:
     async def cleanup(self, inter: disnake.MessageInteraction = None):
         self.played.clear()
+        self.queue_undo = None
 
         _cu_cancel_tasks(self)
 

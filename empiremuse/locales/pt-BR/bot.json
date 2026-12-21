@@ -1525,7 +1525,12 @@
   "player.control.busy": "**Outra ação no player está em andamento.** Tente de novo em instantes.",
   "player.control.dj_limit": "**A lista de DJs deste player está cheia** (`{limit}` pessoas). Tire alguém com `/remove_dj` antes.",
   "player.control.stop_needs_vote": "**O player não parou:** outra pessoa acabou de adicionar uma música, então agora parar é por votação. Use `/stop` de novo para votar.",
+  "player.control.already_queued": "Esta música já está na fila e ficou no mesmo lugar.",
+  "player.control.placed_at_end": "Só o DJ toca na hora ou escolhe a posição: o pedido foi para o fim da fila.",
+  "player.control.queue_skipped": "A fila chegou ao limite: {count} ficaram de fora.",
   "player.control.track_changed": "**A música mudou antes do seu pedido.** Confira o player e tente de novo.",
+  "player.control.queue_changed": "**A fila mudou antes do seu pedido.** Confira a fila e tente de novo.",
+  "player.control.undo_expired": "**Não dá mais para desfazer.**",
   "player.control.bot_unavailable": "**Estou me reconectando ao Discord.** Tente de novo em instantes.",
   "player.control.refused": "**Não foi possível fazer isso agora.**"
 }

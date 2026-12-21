@@ -9,13 +9,15 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import disnake
 import pytest
+from disnake.errors import InteractionResponded
+from disnake.webhook.async_ import async_context
 
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import radio_guard
-from empiremuse.music_cog.player_control import actor_of, refusal
+from empiremuse.music_cog.player_control import Reply, actor_of, refusal
 from empiremuse.player.results import Refused
 from empiremuse.utils.music import checks
-from empiremuse.utils.music.errors import GenericError, NoVoice
+from empiremuse.utils.music.errors import GenericError, NotDJorStaff, NoVoice
 from empiremuse.utils.music.interactions.player_views import QueueInteraction
 from empiremuse.utils.others import CustomContext
 from tests.player.test_player_commands_match_service import STATES, build, same_error, snapshot
@@ -82,23 +84,24 @@ async def test_the_queue_list_does_not_restart_a_song_that_took_the_place_of_the
 # ---------------------------------------------------------------------- os botões do player
 
 
-async def press(world, control, meanwhile=lambda: None):
-    """O clique num botão do player; ``meanwhile`` roda enquanto o bot lê a configuração do painel. Devolve o erro mostrado."""
+async def press(world, control, meanwhile=lambda: None, *, panel=False):
+    """O clique num botão do player; ``meanwhile`` roda enquanto o bot lê a configuração do painel. ``panel``: o botão é o da mensagem do
+    painel da Jukebox, que não é a do player. Devolve o erro mostrado."""
     cog, inter, errors = world.cog(Music), click(world, 1), []
 
     async def panel_config(_):
         meanwhile()
-        return NS(message_id=None)
+        return NS(message_id=6 if panel else None)
 
     commands = {name: copy(getattr(Music, name)) for name in ("skip", "pause", "back", "stop")}
     for command in commands.values():
         command.cog = cog
-    world.pool.servers = NS(jukebox=NS(get=panel_config))
-    world.player.message = inter.message = NS(id=5)
+    world.pool.servers = NS(jukebox=NS(get=panel_config, is_panel_bot=AsyncMock(return_value=True)))
+    world.player.message = NS(id=5)
+    inter.message = NS(id=6) if panel else world.player.message
     world.player.interaction_cooldown = False
-    vars(cog.bot).update(
-        bot_ready=True, is_ready=lambda: True, get_slash_command=commands.get, get_guild=world.bot.get_guild
-    )
+    cog.bot = world.bot
+    vars(cog.bot).update(is_ready=lambda: True, get_slash_command=commands.get)
     cog.bot.dispatch = lambda event, inter, error: errors.append(error)
     cog.player_interaction_concurrency = NS(acquire=AsyncMock(), release=AsyncMock())
     await cog.player_controller(inter, control)
@@ -114,6 +117,7 @@ async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control
     assert "A música mudou" in str(error) and world.player.done == []
 
 
+@pytest.mark.parametrize("panel", [False, True], ids=["player_message", "jukebox_panel"])
 @pytest.mark.parametrize(
     ("control", "state", "error", "done"),
     [
@@ -124,25 +128,32 @@ async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control
         ("musicplayer_queue", {}, GenericError, []),
     ],
 )
-async def test_a_button_pressed_while_the_bot_is_out_of_the_call(control, state, error, done):
+async def test_a_button_pressed_while_the_bot_is_out_of_the_call(control, state, error, done, panel):
     """Só o parar age, com a regra do ``/stop``; os outros botões respondem que o bot está voltando e o player continua."""
     world = World(people=2, requester=2, restrict_mode=state.get("restrict_mode", False))
     world.player.paused = False
     if not state.get("in_call", True):
         world.leave(1)
     world.guild.me.voice = None
-    answer = await press(world, control)
+    answer = await press(world, control, panel=panel)
+    if panel and error is NoVoice:
+        error = None  # o painel avisa antes: sem call não há player a escolher
     assert (type(answer) if answer else None) is error and world.player.done == done
     assert ("reconectando" in str(answer)) is (control != "musicplayer_stop")
     assert world.player.dj == set()
 
 
-async def test_a_button_reads_the_call_of_the_server_the_bot_sees_now():
-    """Depois de uma reconexão o player guarda o servidor antigo, sem a voz do bot: o clique vale para a call de agora."""
+@pytest.mark.parametrize("panel", [False, True], ids=["player_message", "jukebox_panel"])
+async def test_a_button_reads_the_call_of_the_server_the_bot_sees_now(panel):
+    """Um READY novo troca o objeto do servidor: o clique vale para a call de agora, e o servidor antigo não conta."""
     world = build("real_dj")
     world.player.paused = False
-    world.player.guild = NS(id=1, me=NS(voice=None))
-    assert await press(world, "musicplayer_pause") is None
+    old = world.guild
+    world.new_guild()
+    for uid in (1, 2):
+        world.join(uid)
+    old.me.voice = None
+    assert await press(world, "musicplayer_pause", panel=panel) is None
     assert world.player.done == [("pause", True)]
 
 
@@ -158,15 +169,8 @@ def rule_world(who, restricted):
     return world
 
 
-CLEAR = dict.fromkeys(("song_author", "user", "playlist", "min_duration", "max_duration", "amount"))
-CLEAR |= {"duplicates": False, "range_start": 0, "range_end": 0, "absent_members": False}
-
-
 def queue_world():
-    tracks = [song("a", 2), song("b", 2)]
-    for track in tracks:
-        vars(track).update(author="Artista", thumb="", playlist_name="", playlist_url="")
-    return World(people=2, queue=tracks)
+    return World(people=2, queue=[song("a", 2), song("b", 2)])
 
 
 async def ask(world, inter=None, **kwargs):
@@ -255,7 +259,7 @@ async def test_a_request_dropped_at_the_radio_confirmation_promotes_nobody(confi
     inter = click(world, 1)
     await ask(world, inter)
     with (
-        patch.object(radio_guard, "_ask", AsyncMock(return_value=NS() if confirmed else None)),
+        patch.object(radio_guard, "_ask", AsyncMock(return_value=NS(author=inter.author) if confirmed else None)),
         patch.object(radio_guard, "_close", AsyncMock()),
     ):
         assert await radio_guard.confirm_leave_radio(world.pool, world.bot, inter, world.player) is confirmed
@@ -263,24 +267,84 @@ async def test_a_request_dropped_at_the_radio_confirmation_promotes_nobody(confi
     assert world.player.dj == ({1} if confirmed else set())
 
 
-@pytest.mark.parametrize(("song_name", "position", "changes"), [("b", 1, True), ("a", 1, False)])
-async def test_moving_a_song_to_the_place_it_already_has_promotes_nobody(song_name, position, changes):
-    world = queue_world()
-    inter = click(world, 1, disnake.ApplicationCommandInteraction)
-    await ask(world, inter, by_command=True)
-    await Music.do_move(world.cog(Music), inter, position=position, song_name=f"Música {song_name}")
-    await checks.accept_dj(inter, by_command=True)
-    assert world.player.dj == ({1} if changes else set())
+async def move_by_modal(world, position, *, defer=None):
+    """O número escrito na janela "mover" da lista de fila, com a música ``a`` escolhida; devolve o erro que o tratador recebe."""
+    view = QueueInteraction.__new__(QueueInteraction)
+    view.bot, view.user, view.current_track = world.bot, NS(guild=world.guild), world.player.queue[0]
+    view.current_page, view.max_page, view.message = 0, 0, object()
+    view.update_pages, view.update_embed, view.embed = lambda reset_page: None, lambda: None, None
+    errors = []
+    world.bot.get_slash_command = {"move": NS(checks=[], _buckets=NS(_cooldown=None))}.get
+    world.bot.dispatch = lambda event, inter, error: errors.append(error)
+    inter = click(world, 1, disnake.ModalInteraction, text_values={"queue_move_position": str(position)})
+    inter.data = NS(custom_id="queue_move_modal")
+    inter.response.defer, inter.edit_original_message = defer or AsyncMock(), AsyncMock()
+    await view.modal_handler(inter)
+    return errors[0] if errors else None
 
 
-@pytest.mark.parametrize(("song_name", "removes"), [("Música a", True), ("inexistente", False)])
-async def test_clearing_the_queue_without_removing_a_song_promotes_nobody(song_name, removes):
+@pytest.mark.parametrize(
+    ("dj", "position", "error", "order"),
+    [(True, 2, None, "ba"), (True, 1, None, "ab"), (True, 0, None, "ab"), (False, 2, NotDJorStaff, "ab")],
+    ids=["moves", "already_there", "zero_is_the_first", "not_a_dj"],
+)
+async def test_the_move_window_of_the_queue_list_follows_the_move_rule(dj, position, error, order):
     world = queue_world()
+    world.dj_role, world.people[1].roles = {1}, [NS(id=777)] if dj else []
+    answer = await move_by_modal(world, position)
+    assert (type(answer) if answer else None) is error
+    assert "".join(t.unique_id for t in world.player.queue) == order and world.player.dj == set()
+
+
+@pytest.mark.regression
+async def test_the_move_window_updates_the_list_the_person_sees():
+    """A resposta padrão de uma janela é uma mensagem nova e pública; a edição depois dela ia para essa mensagem."""
+    adapter, parent = NS(create_interaction_response=AsyncMock()), NS(id=1, token="", _session=None)
+    parent.type = disnake.InteractionType.modal_submit
+    async_context.set(adapter)
+    world = queue_world()
+    world.dj_role, world.people[1].roles = {1}, [NS(id=777)]
+    assert await move_by_modal(world, 2, defer=disnake.InteractionResponse(parent).defer) is None
+    sent = adapter.create_interaction_response.await_args.kwargs["type"]
+    assert sent == disnake.InteractionResponseType.deferred_message_update.value
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("busy", [True, False])
+async def test_the_queue_list_shows_the_new_order_also_after_waiting_for_another_action(busy):
+    """Quem espera o lock adia a resposta; a lista então é a mensagem original, e não uma segunda resposta."""
+    world = queue_world()
+    world.dj_role, world.people[1].roles = {1}, [NS(id=777)]
+    view = QueueInteraction.__new__(QueueInteraction)
+    view.bot, view.user, view.current_track, view.message = world.bot, NS(guild=world.guild), song("b"), object()
+    view.update_pages, view.update_embed, view.embed = Mock(), Mock(), None
+    cog, errors, inter = world.cog(Music), [], click(world, 1)
+
+    async def rotate(inter, **_):
+        await Reply(cog, inter).wait() if busy else None
+
+    world.bot.get_slash_command = {"rotate": Mock(side_effect=rotate, checks=[], _buckets=NS(_cooldown=None))}.get
+    world.bot.dispatch = lambda event, inter, error: errors.append(error)
+    inter.data, inter.edit_original_message, answered = NS(custom_id="queue_rotate"), AsyncMock(), []
+    inter.response = NS(is_done=lambda: bool(answered), defer=AsyncMock(side_effect=lambda **_: answered.append(1)))
+    inter.response.edit_message = AsyncMock(side_effect=InteractionResponded(inter) if busy else None)
+    await view.invoke_command(inter)
+    assert errors == []
+    assert (inter.edit_original_message.await_count, inter.response.edit_message.await_count) == (
+        (1, 0) if busy else (0, 1)
+    )
+
+
+@pytest.mark.parametrize(("value", "promoted"), [(3, True), (2, False)])
+async def test_setting_the_repeats_the_song_already_has_promotes_nobody(value, promoted):
+    world = World(people=2, requester=2)
+    world.player.current.track_loops = world.player.current.info["extra"]["track_loops"] = 2
+    vars(world.player.current).update(thumb="")
     inter = click(world, 1, disnake.ApplicationCommandInteraction)
     await ask(world, inter, by_command=True)
-    await Music.clear.callback(world.cog(Music), inter, **CLEAR | {"song_name": song_name})
+    await Music.loop_amount.callback(world.cog(Music), inter, value=value)
     await checks.accept_dj(inter, by_command=True)
-    assert world.player.dj == ({1} if removes else set())
+    assert world.player.dj == ({1} if promoted else set())
 
 
 # ---------------------------------------------------------------------- a resposta adiada

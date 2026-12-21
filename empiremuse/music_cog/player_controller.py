@@ -60,7 +60,8 @@ from empiremuse.music_cog.controller_buttons import (
     _pc_command_args,
 )
 from empiremuse.music_cog.controller_state import ControllerState
-from empiremuse.music_cog.player_control import remember_seen
+from empiremuse.music_cog.player_control import control_of, remember_seen
+from empiremuse.player.preparing import request_of
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +102,12 @@ class PlayerControllerMixin:
 
                     await _pc_embed_track(self, req)
 
-                await accept_dj(req.interaction)
-
             except Exception as e:
                 self.bot.dispatch("interaction_player_error", req.interaction, e)
                 if not isinstance(e, GenericError):
                     await asyncio.sleep(5)
+            finally:  # sem efeito se o ``enqueue`` já encerrou o pedido
+                await control_of(self).preparing.finish(request_of(req.interaction), refused=True)
             try:
                 await self.player_interaction_concurrency.release(req.interaction)
             except Exception:
@@ -228,7 +229,7 @@ class PlayerControllerMixin:
                     # confirma antes da gravação: a leitura e a escrita podem passar dos 3 s da interação
                     await req.interaction.response.defer(ephemeral=True, with_message=True)
                     try:
-                        key, fields = await toggle(req.interaction, req.player)
+                        key, fields = await toggle(req.interaction.author.id, req.player)
                     except Exception as error:  # noqa: BLE001 - banco fora, por exemplo: a resposta efêmera não fica "pensando"
                         logger.warning("Favorita da estação não gravada (%s)", type(error).__name__)
                         key, fields = "radio.owner.unavailable", {}

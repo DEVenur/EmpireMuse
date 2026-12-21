@@ -5,7 +5,7 @@ import logging
 import asyncio
 from io import BytesIO
 from random import shuffle
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Any, Union
 
 import aiohttp
 import disnake
@@ -15,11 +15,15 @@ from yt_dlp import YoutubeDL
 from empiremuse import paths
 from empiremuse.utils.branding import asset_url
 from empiremuse.utils.db import DBModel
+from empiremuse.music_cog.player_control import control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.player.preparing import request_of
+from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.checks import (
     can_send_message,
     check_pool_bots,
     check_player_perm,
+    drop_dj,
 )
 from empiremuse.utils.music.converters import time_format, fix_characters, URL_REG, music_source_image, md_link, md_code
 from empiremuse.utils.music.errors import (
@@ -52,7 +56,6 @@ class PlayEnqueueMixin:
         mix = req.mix
         node = req.node
         player = req.player
-        position = req.position
         query = req.query
         queue_loaded = req.queue_loaded
         source = req.source
@@ -97,8 +100,6 @@ class PlayEnqueueMixin:
 
         embed.colour = self.bot.get_color(guild.me)
 
-        position -= 1
-
         embed_description = ""
 
         track_url = ""
@@ -112,7 +113,6 @@ class PlayEnqueueMixin:
         req.node = node
         req.player = player
         req.pos_txt = pos_txt
-        req.position = position
         req.track_url = track_url
         req.tracks = tracks
         req.warn_message = warn_message
@@ -284,9 +284,11 @@ class PlayEnqueueMixin:
                 node = None
 
         await check_player_perm(inter=inter, bot=bot, channel=channel, guild_data=guild_data)
+        drop_dj(inter)  # quem promove é o ``enqueue``, quando a música entra
 
         try:
             player = bot.music.players[guild.id]
+            control_of(self).preparing.mark(player, request_of(inter))
         except KeyError:
             player = await self.create_player(
                 inter=inter,
@@ -300,10 +302,12 @@ class PlayEnqueueMixin:
             )
 
         # o ponto único do pedido em R (T-434 §2.2): o passo de confirmação e a porta; cancelado, expirado ou votação aberta param aqui
-        if not await confirm_leave_radio(self.bot.pool, getattr(inter, "bot", None) or bot, inter, player):
+        if not await confirm_leave_radio(
+            self.bot.pool, getattr(inter, "bot", None) or bot, inter, player, now=req.force_play == "yes"
+        ):
             return True
-        # [m3] lido DEPOIS da porta e sem ``await`` daqui até enfileirar (``_play_enqueue_*`` são síncronos): uma transição no meio muda o
-        # epoch e o ``_warn_discarded`` avisa quem pediu (Alicerce s5)
+        # [m3] lido DEPOIS da porta: uma transição até o ``enqueue`` muda o epoch e ele recusa; depois dele, o ``_warn_discarded`` avisa
+        # quem pediu (Alicerce s5)
         req.radio_epoch = getattr(player, "radio_epoch", None)
 
         req.bot = bot
@@ -335,25 +339,80 @@ class PlayEnqueueMixin:
         except Exception as error:  # noqa: BLE001 - o aviso é cortesia; só o tipo vai ao log
             logger.warning("Aviso de música descartada não enviado (%s)", type(error).__name__)
 
-    def _play_enqueue_track(self, req: "PlayState") -> None:
-        """Adiciona a faixa única à fila e monta o embed."""
+    async def _play_enqueue(self, req: "PlayState") -> None:
+        """Põe o pedido na fila pela porta única, responde e toca; depois guarda o pedido nas recentes da pessoa."""
+        # antes de qualquer espera: um apagamento dos dados da pessoa depois disto descarta a gravação das recentes
+        read_at = req.user_read_at if req.user_data else self.bot.pool.erasure_tombstones.now()
+        tracks, now = self._enqueued(req.tracks), req.force_play == "yes"
+        if len(tracks) > 1:
+            if req.options == "shuffle":
+                shuffle(tracks)
+            elif req.options == "reversed":
+                tracks.reverse()
+
+        if not isinstance(req.tracks, list) and hasattr(req.tracks, "tracks"):
+            await self._play_playlist_artwork(req)
+
+        async def connect(player: Any) -> None:
+            req.player = player
+            await self._play_connect(req)
+
+        async def announce(player: Any, done: Done) -> None:
+            req.player = player  # outro, se o de quando o comando começou saiu durante uma espera
+            req.pos_txt = self._pos_text(done, many=len(tracks) > 1)
+            self._play_embed(req, done)
+            req.embed_description += placement_note(req.player.tr, done, req.player, asked=now or req.position > 0)
+            await self._play_reply(req)
+            self.log_request(
+                req.player,
+                req.inter,
+                done.fields["placed"],
+                text=req.log_text,
+                emoji=req.emoji,
+                ephemeral=req.ephemeral,
+                warning=req.warn_message,
+            )
+
+        result = await control_of(self).enqueue(
+            Actor(req.inter.author.id, "command", req.guild.id, req.bot.user.id),
+            tracks,
+            now=now,
+            position=req.position,
+            radio_epoch=req.radio_epoch,
+            connect=connect,
+            request=request_of(req.inter),
+            announce=announce,
+        )
+        await finish(req.inter, req.player, result)
+        await self.remember_request(req.inter.author.id, req.reg_query, read_at)
+        await self._warn_discarded(req)
+
+    @staticmethod
+    def _pos_text(done: Done, *, many: bool) -> str:
+        if done.fields["placed"] != "position":
+            return ""
+        return f" (Pos. {done.fields['position']})" if many else f" na posição {done.fields['position']} da fila"
+
+    def _play_embed(self, req: "PlayState", done: Done) -> None:
+        """A resposta do que entrou na fila, conforme o pedido era uma música, uma lista ou uma playlist."""
+        added = done.fields["tracks"]
+        if isinstance(req.tracks, list):
+            req.tracks = added
+            self._play_tracks_embed(req)
+        elif hasattr(req.tracks, "tracks"):
+            req.tracks.tracks = added
+            self._play_playlist_embed(req)
+        else:
+            self._play_track_embed(req)
+
+    def _play_track_embed(self, req: "PlayState") -> None:
+        """Monta o embed e o texto de log da faixa única."""
         embed = req.embed
-        force_play = req.force_play
         inter = req.inter
-        player = req.player
         pos_txt = req.pos_txt
-        position = req.position
         reg_query = req.reg_query
         track_url = req.track_url
         tracks = req.tracks
-
-        if force_play == "yes":
-            player.queue.insert(0, tracks)
-        elif position < 0:
-            player.queue.append(tracks)
-        else:
-            player.queue.insert(position, tracks)
-            pos_txt = f" na posição {position + 1} da fila"
 
         duration = time_format(tracks.duration) if not tracks.is_stream else "🔴 Livestream"
 
@@ -380,39 +439,19 @@ class PlayEnqueueMixin:
         req.emoji = emoji
         req.loadtype = loadtype
         req.log_text = log_text
-        req.pos_txt = pos_txt
         req.reg_query = reg_query
         req.track_url = track_url
 
-    def _play_enqueue_tracks(self, req: "PlayState") -> None:
-        """Adiciona a lista de faixas (busca ou fila salva) e monta o embed."""
+    def _play_tracks_embed(self, req: "PlayState") -> None:
+        """Monta o embed e o texto de log da lista de faixas (busca ou fila salva)."""
         embed = req.embed
         embed_description = req.embed_description
         inter = req.inter
-        options = req.options
-        player = req.player
         pos_txt = req.pos_txt
-        position = req.position
         query = req.query
         queue_loaded = req.queue_loaded
         source = req.source
         tracks = req.tracks
-
-        if options == "shuffle":
-            shuffle(tracks)
-
-        if position < 0 or len(tracks) < 2:
-            if options == "reversed":
-                tracks.reverse()
-            for track in tracks:
-                player.queue.append(track)
-        else:
-            if options != "reversed":
-                tracks.reverse()
-            for track in tracks:
-                player.queue.insert(position, track)
-
-            pos_txt = f" (Pos. {position + 1})"
 
         total_duration = 0
 
@@ -465,34 +504,7 @@ class PlayEnqueueMixin:
         req.embed_description = embed_description
         req.emoji = emoji
         req.log_text = log_text
-        req.pos_txt = pos_txt
         req.query = query
-
-    def _play_enqueue_playlist(self, req: "PlayState") -> None:
-        """Insere as faixas da playlist na fila."""
-        options = req.options
-        player = req.player
-        pos_txt = req.pos_txt
-        position = req.position
-        tracks = req.tracks
-
-        if options == "shuffle":
-            shuffle(tracks.tracks)
-
-        if position < 0 or len(tracks.tracks) < 2:
-            if options == "reversed":
-                tracks.tracks.reverse()
-            for track in tracks.tracks:
-                player.queue.append(track)
-        else:
-            if options != "reversed":
-                tracks.tracks.reverse()
-            for track in tracks.tracks:
-                player.queue.insert(position, track)
-
-            pos_txt = f" (Pos. {position + 1})"
-
-        req.pos_txt = pos_txt
 
     async def _play_playlist_artwork(self, req: "PlayState") -> None:
         """Obtém a arte da playlist do YouTube."""
@@ -702,21 +714,14 @@ class PlayEnqueueMixin:
                 kw_embed["file"] = image_file
             await func(embed=embed, **kw_embed)
 
-    async def _play_connect_and_process(self, req: "PlayState") -> None:
-        """Conecta ao canal de voz, se preciso, e inicia o processamento da fila."""
+    async def _play_connect(self, req: "PlayState") -> None:
+        """Conecta ao canal de voz, se preciso."""
         bot = req.bot
-        emoji = req.emoji
-        ephemeral = req.ephemeral
-        force_play = req.force_play
         guild = req.guild
         guild_data = req.guild_data
         inter = req.inter
-        log_text = req.log_text
         player = req.player
-        reg_query = req.reg_query
-        user_data = req.user_data
         voice_channel = req.voice_channel
-        warn_message = req.warn_message
 
         if not player.is_connected:
             try:
@@ -735,18 +740,4 @@ class PlayEnqueueMixin:
                 me=player.guild.me,
             )
 
-        await self.process_music(
-            inter=inter,
-            force_play=force_play,
-            ephemeral=ephemeral,
-            user_data=user_data,
-            user_read_at=req.user_read_at,
-            player=player,
-            log_text=log_text,
-            emoji=emoji,
-            warn_message=warn_message,
-            reg_query=reg_query,
-        )
-
         req.guild_data = guild_data
-        await self._warn_discarded(req)

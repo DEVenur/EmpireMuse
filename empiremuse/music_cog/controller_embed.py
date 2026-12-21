@@ -16,13 +16,18 @@ from empiremuse.utils.music.checks import (
     is_dj,
     can_connect,
     check_player_perm,
+    drop_dj,
 )
 from empiremuse.utils.music.converters import URL_REG, md_link
 from empiremuse.utils.music.errors import (
     GenericError,
 )
 from empiremuse.utils.music.guild_text import guild_text
+from empiremuse.music_cog.player_control import control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.player.bring import join_voice
+from empiremuse.player.preparing import request_of
+from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.user_limits import quota_for, track_fav_error_text
 from empiremuse.utils.music.interactions import (
     SelectInteraction,
@@ -99,6 +104,9 @@ async def _pc_embed_resolve(self, req):
         pass
 
     await check_player_perm(inter=interaction, bot=bot, channel=interaction.channel)
+    drop_dj(interaction)  # quem promove é o ``enqueue``, quando a música entra
+    if player:
+        control_of(self).preparing.mark(player, request_of(interaction))
 
     vc_id: int = author.voice.channel.id
 
@@ -116,6 +124,29 @@ async def _pc_embed_resolve(self, req):
     return False
 
 
+def embed_actor(req) -> Actor:
+    """Quem apertou o botão do embed, com o bot que ``_pc_embed_resolve`` achou: o clique pode chegar a outro bot do pool."""
+    return Actor(req.interaction.author.id, "button", req.interaction.guild_id, req.bot.user.id)
+
+
+async def _pc_embed_enqueue(self, req, player, tracks, announce, *, now: bool = False) -> None:
+    """O pedido do embed pela porta única. O ``radio_epoch`` é lido logo depois da porta do modo rádio."""
+
+    async def connect(player) -> None:
+        await join_voice(player, req.bot.get_channel(req.vc_id))
+
+    result = await control_of(self).enqueue(
+        embed_actor(req),
+        tracks,
+        now=now,
+        radio_epoch=player.radio_epoch,
+        connect=connect,
+        request=request_of(req.interaction),
+        announce=announce,
+    )
+    await finish(req.interaction, player, result)
+
+
 async def _pc_embed_playlist(self, req):
     """Adiciona a playlist do embed na fila do player."""
     author = req.author
@@ -125,7 +156,6 @@ async def _pc_embed_playlist(self, req):
     node = req.node
     player = req.player
     url = req.url
-    vc_id = req.vc_id
 
     if retry_after := self.bot.pool.enqueue_playlist_embed_cooldown.get_bucket(interaction).update_rate_limit():
         tr = player.tr if player else await self.bot.pool.i18n.ack_for_guild(interaction)
@@ -137,54 +167,28 @@ async def _pc_embed_playlist(self, req):
     await self.check_player_queue(interaction.author, bot, interaction.guild_id)
     result, node = await self.get_tracks(url, interaction, author, source=False, node=player.node, bot=bot)
     result = await self.check_player_queue(interaction.author, bot, interaction.guild_id, tracks=result)
-    # a porta do modo rádio logo antes de enfileirar, depois da busca (Alicerce N-m1); sem ``await`` daqui ao extend
+    # a porta do modo rádio logo antes de enfileirar, depois da busca (Alicerce N-m1)
     if not await confirm_leave_radio(
         self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain"
     ):
         return
-    player.queue.extend(result.tracks)
-    await interaction.send(
-        player.tr(
-            "player.the_playlist_was_added_successfully",
-            mention=str(interaction.author.mention),
-            md_link=str(md_link(result.name, url)),
-            controller_link=str(player.controller_link),
-        ),
-        ephemeral=True,
-    )
 
-    if not player.is_connected:
-        await player.connect(vc_id)
+    async def announce(player, done: Done) -> None:
+        await interaction.send(
+            player.tr(
+                "player.the_playlist_was_added_successfully",
+                mention=str(interaction.author.mention),
+                md_link=str(md_link(result.name, url)),
+                controller_link=str(player.controller_link),
+            )
+            + placement_note(player.tr, done, player),
+            ephemeral=True,
+        )
 
-    try:
-        vc = interaction.author.voice.channel
-    except AttributeError:
-        vc = player.bot.get_channel(vc_id)
-
-    if isinstance(vc, disnake.StageChannel):
-        retries = 5
-
-        while retries > 0:
-            await asyncio.sleep(1)
-
-            if not player.guild.me.voice:
-                retries -= 1
-                continue
-
-            break
-
-        if player.guild.me not in vc.speakers:
-            stage_perms = vc.permissions_for(player.guild.me)
-            if stage_perms.manage_permissions:
-                await asyncio.sleep(1.5)
-                await player.guild.me.edit(suppress=False)
-
-    if not player.current:
-        await player.process_next()
+    await _pc_embed_enqueue(self, req, player, result.tracks, announce)
 
     req.node = node
     req.player = player
-    req.vc = vc
 
 
 async def _pc_embed_find_track(self, req):
@@ -196,7 +200,6 @@ async def _pc_embed_find_track(self, req):
     url = req.url
 
     track = []
-    origin = None
     seek_status = False
 
     if player:
@@ -205,8 +208,11 @@ async def _pc_embed_find_track(self, req):
             and player.current
             and (player.current.uri.startswith(url) or url.startswith(player.current.uri))
         ):
-            await self.check_stage_title(inter=interaction, bot=bot, player=player)
-            await player.seek(0)
+            # o bot que toca, não o que recebeu o clique
+            result = await control_of(self).seek(
+                embed_actor(req), 0, expected_track=player.current.unique_id
+            )  # recomeçar segue a regra de avançar, com a trava de palco dela
+            await finish(interaction, player, result)
             player.set_command_log(player.tr("player.went_back_to_the_start"), emoji="⏪")
             await asyncio.sleep(3)
             await player.update_stage_topic()
@@ -214,24 +220,16 @@ async def _pc_embed_find_track(self, req):
             seek_status = True
 
         else:
-            # só procura: a faixa sai da lista em ``_take_found``, depois da porta do modo rádio. Um pedido que para na porta (cancelado,
+            # só procura: a faixa sai da lista de onde veio no ``enqueue``, depois da porta do modo rádio. Um pedido que para na porta (cancelado,
             # expirado, votação aberta, recusa) não muda a fila nem o histórico (Crivo MI-D1)
             for found in (player.queue, player.played, player.failed_tracks):
                 t = next((t for t in found if t.uri.startswith(url) or url.startswith(t.uri)), None)
                 if t is not None:
-                    track, origin = [t], found
+                    track = [t]
                     break
 
     req.seek_status = seek_status
     req.track = track
-    req.track_origin = origin
-
-
-def _take_found(req) -> None:
-    """Tira a faixa achada da lista de onde veio, logo antes de enfileirar (sem ``await`` daqui ao ``append``/``insert``)."""
-    origin, track = req.track_origin, req.track
-    if origin is not None and isinstance(track, list) and track and track[0] in origin:
-        origin.remove(track[0])
 
 
 async def _pc_embed_track(self, req):
@@ -246,7 +244,6 @@ async def _pc_embed_track(self, req):
     seek_status = req.seek_status
     track = req.track
     url = req.url
-    vc_id = req.vc_id
 
     if not seek_status:
         if not track:
@@ -256,74 +253,42 @@ async def _pc_embed_track(self, req):
 
             if control == PlayerControls.embed_enqueue_track:
                 await self.check_player_queue(interaction.author, bot, interaction.guild_id)
-
             result, node = await self.get_tracks(url, interaction, author, source=False, node=node, bot=bot)
 
             track = result
 
+        now = control == PlayerControls.embed_forceplay
+        if not player:
+            player = await self.create_player(
+                inter=interaction, bot=bot, guild=channel.guild, channel=channel, node=node
+            )
         if control == PlayerControls.embed_enqueue_track:
-            if not player:
-                player = await self.create_player(
-                    inter=interaction, bot=bot, guild=channel.guild, channel=channel, node=node
-                )
             await self.check_player_queue(interaction.author, bot, interaction.guild_id)
-            if not await confirm_leave_radio(
-                self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain"
-            ):
-                return  # a porta do modo rádio logo antes de enfileirar (Alicerce N-m1); sem ``await`` daqui ao append
-            _take_found(req)
-            player.update = True
-            if isinstance(track, list):
-                t = track[0]
-                player.queue.append(t)
-                await interaction.send(
-                    player.tr(
-                        "player.the_song_was_added_to",
-                        mention=str(author.mention),
-                        md_link=str(md_link(t.title, t.uri)),
-                        controller_link=str(player.controller_link),
-                    ),
-                    ephemeral=True,
-                )
-            else:
-                player.queue.extend(track.tracks)
-                await interaction.send(
-                    player.tr(
-                        "player.the_playlist_was_added_to",
-                        mention=str(author.mention),
-                        md_link=str(md_link(track.name, track.url)),
-                        controller_link=str(player.controller_link),
-                    ),
-                    ephemeral=True,
-                )
-            if not player.is_connected:
-                await player.connect(vc_id)
-            if not player.current:
-                await player.process_next()
+        if not await confirm_leave_radio(
+            self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain", now=now
+        ):
+            return  # a porta do modo rádio logo antes de enfileirar (Alicerce N-m1)
 
-        else:
-            if not player:
-                player = await self.create_player(
-                    inter=interaction, bot=bot, guild=channel.guild, channel=channel, node=node
-                )
-            else:
-                await self.check_stage_title(inter=interaction, bot=bot, player=player)
+        async def announce(player, done: Done) -> None:
+            self.log_request(player, interaction, done.fields["placed"], text="", emoji="", ephemeral=False, warning="")
+            if done.fields["placed"] == "now":
+                return
+            single = isinstance(track, list)
+            key = "player.the_song_was_added_to" if single else "player.the_playlist_was_added_to"
+            link = md_link(track[0].title, track[0].uri) if single else md_link(track.name, track.url)
+            note = placement_note(player.tr, done, player, asked=now)
+            added = player.tr(
+                key,
+                mention=str(author.mention),
+                md_link=str(link),
+                controller_link=str(player.controller_link),
+            )
+            await interaction.send(added + note if done.fields["added"] else note.lstrip(), ephemeral=True)
 
-            if not await confirm_leave_radio(
-                self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain"
-            ):
-                return  # tocar agora em R: a porta logo antes de enfileirar (Alicerce N-m1)
-            _take_found(req)
-            if isinstance(track, list):
-                player.queue.insert(0, track[0])
-            else:
-                index = len(player.queue)
-                player.queue.extend(track.tracks)
-                if index:
-                    player.queue.rotate(index * -1)
-            if not player.is_connected:
-                await player.connect(vc_id)
-            await self.process_music(inter=interaction, player=player, force_play="yes")
+        # da busca vem uma lista de resultados: vale o primeiro
+        await _pc_embed_enqueue(
+            self, req, player, track[:1] if isinstance(track, list) else track.tracks, announce, now=now
+        )
 
     req.node = node
     req.player = player

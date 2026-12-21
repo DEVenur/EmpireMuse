@@ -140,7 +140,8 @@ class Feed:
         player, version = scene.player, scene.player.queue.version
         fresh = {name: dumps(value) for name, value in common_sections(pool, scene).items()}
         clock = clock_section(player, now_ms)
-        if fresh["track"] != self.sections.get("track") or not same_clock(self.clock, clock):
+        same = same_clock(self.clock, clock, reported=bool(player.last_update))
+        if fresh["track"] != self.sections.get("track") or not same:
             fresh["clock"] = dumps(clock)
         people = queue_people(scene)
         if version != self.queue_version or people != self.people:

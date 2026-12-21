@@ -34,7 +34,8 @@ def jogador(monkeypatch, **extra):
         get_cog=lambda nome: None,
         pool=SimpleNamespace(partial_track_cache={}),
     )
-    p.guild = SimpleNamespace(id=9, name="Servidor", me=SimpleNamespace(voice=object()), icon=None)
+    servidor = SimpleNamespace(id=9, name="Servidor", me=SimpleNamespace(voice=object()), icon=None)
+    p.guild_id, p.bot.get_guild = 9, lambda guild_id: servidor
     p.text_channel = canal
     p.tr = get_i18n().for_locale("pt-BR")
     p.node = SimpleNamespace(identifier="no-1", info={"sourceManagers": []}, search_providers=[], partial_providers=[])
