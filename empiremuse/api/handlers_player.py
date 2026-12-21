@@ -207,7 +207,7 @@ class PlayerRequestHandler(PlayerWriteHandler):
             decided = await self.ctx.pool.player_control.request_decide(self.actor(), request_id, approve)
             return action_reply("request_decide", decided)
 
-        await self.run_write(body, work)
+        await self.run_write(body, work, scope=self.scope)
 
 
 class PlayerEnginesHandler(PlayerWriteHandler):

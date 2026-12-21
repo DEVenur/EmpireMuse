@@ -2870,7 +2870,7 @@ paths:
 
         Num servidor com `queue_approval`, o pedido de quem não é DJ de verdade não entra na fila nem para a rádio: espera o DJ (`placed: request`). Até 3 por pessoa e 20 por player; além disso, `queue_full` com `reason: own_requests` ou `requests`. Os pedidos do player guardam juntos no máximo as músicas que a fila aceita: o que passa disso conta em `skipped` e, sem vaga nenhuma, é `queue_full` só com `limit`. Com a lista cheia, sai primeiro o pedido mais antigo de quem não está na call. Uma música que a própria pessoa já pediu e ainda espera é `unchanged` com `reason: already_requested`; o pedido igual de outra pessoa não muda a resposta.
 
-        `pending: true`: a música entrou e o player ainda a carrega. Não peça de novo; o estado chega pelo `/player/stream`. Se o bot não consegue entrar na call, a resposta é `503 bot_unavailable` com `reason: join_failed`: nada ficou na fila e a pessoa pode pedir de novo. Limite: 20 por minuto por pessoa.
+        `pending: true`: a música entrou e o player ainda a carrega. Não peça de novo; o estado chega pelo `/player/stream`. Um pedido que espera o DJ (`placed: request`) nunca vem com `pending: true`: falta a decisão dele, e o pedido pode vencer. Se o bot não consegue entrar na call, a resposta é `503 bot_unavailable` com `reason: join_failed`: nada ficou na fila e a pessoa pode pedir de novo. Limite: 20 por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -6918,7 +6918,7 @@ components:
         can:
           $ref: "#/components/schemas/PlayerCan"
         requests:
-          description: "Os pedidos que esperam o DJ: todos para o DJ de verdade, só os próprios para os outros. Só vem com a aprovação ligada ou com algum pedido esperando."
+          description: "Os pedidos que esperam o DJ: todos para o DJ de verdade, só os próprios para os outros. Só vem com a aprovação ligada ou com algum pedido esperando. Na conexão ao vivo, enquanto a configuração do servidor não pode ser lida, quem só é DJ pelo cargo vê apenas os próprios."
           type: array
           maxItems: 20
           items:
@@ -7150,8 +7150,8 @@ components:
           properties:
             id: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$", description: "O que `/player/requests/{id}` recebe para retirar."}
             expires_ms: {type: integer, minimum: 0}
-        pending: {type: boolean}
-        queue_version: {type: [string, "null"], description: "Só sem `pending`."}
+        pending: {type: boolean, description: "A música entrou e ainda carrega. Sempre `false` com `placed: request`."}
+        queue_version: {type: [string, "null"], description: "Só sem `pending`. `null` num pedido que espera o DJ enquanto o player carrega outra música."}
         undo: {$ref: "#/components/schemas/PlayerUndo"}
     PlayerEngine:
       enum: [youtube, soundcloud, spotify, tidal, bandcamp, applemusic, deezer, jiosaavn]
@@ -7620,6 +7620,12 @@ components:
           items: {enum: [back, skip, stop]}
         can:
           $ref: "#/components/schemas/PlayerCan"
+        requests:
+          description: "Os pedidos que esperam o DJ: todos para o DJ de verdade, só os próprios para os outros. Só vem com a aprovação ligada ou com algum pedido esperando. Na conexão ao vivo, enquanto a configuração do servidor não pode ser lida, quem só é DJ pelo cargo vê apenas os próprios."
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/PlayerRequest"
     PlayerFrameDetached:
       type: object
       additionalProperties: false
