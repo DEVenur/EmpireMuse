@@ -38,6 +38,7 @@ from empiremuse.rules.erasure import (
     read_is_stale,
     reset_to_default,
     resurrected_paths,
+    written_before,
 )
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.utils.db import stored_rev
@@ -52,6 +53,7 @@ SOURCES = frozenset({"slash", "panel", "owner"})
 CAS_ATTEMPTS = 3
 USERS = next(store for store in STORES if store.key == "users")
 SCROBBLES = next(store for store in STORES if store.key == "scrobbles")
+OWNED = tuple(store for store in STORES if store.action is StoreAction.DELETE_OWNED)
 
 
 class ErasureSessionRevoked(Exception):
@@ -129,11 +131,13 @@ class ErasureService:
         pool: BotPool,
         *,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         rpc_closer: Callable[[int], bool] = _close_rpc,
     ) -> None:
         self.pool = pool
         self._clock = clock
+        self._wall_clock = wall_clock
         self._sleep = sleep
         self._rpc_closer = rpc_closer
         self._running = 0
@@ -318,9 +322,16 @@ class ErasureService:
             doc = await database.find_doc(user_id, db_name=store.collection, collection=store.database)
             return [str(user_id)] if doc else []
         found: list[str] = []
-        by_updater = {"updated_by": str(user_id)} if store.action is StoreAction.ANONYMIZE else None
-        async for doc in database.iter_data(db_name=store.collection, collection=store.database, filter=by_updater):
+        wanted = {
+            StoreAction.ANONYMIZE: {"updated_by": str(user_id)},
+            StoreAction.DELETE_OWNED: {"owner": str(user_id)},
+        }
+        async for doc in database.iter_data(
+            db_name=store.collection, collection=store.database, filter=wanted.get(store.action)
+        ):
             key = str(doc.get("_id", ""))
+            if store.action is StoreAction.DELETE_OWNED and doc.get("owner") == str(user_id):
+                found.append(key)
             if store.action is StoreAction.DELETE_MATCHING and custom_favorite_key_matches(key, user_id):
                 found.append(key)
             elif store.action is StoreAction.ANONYMIZE and doc.get("updated_by") == str(user_id):
@@ -331,7 +342,7 @@ class ErasureService:
         database = self._database(store)
         if store.action is StoreAction.DELETE:
             await database.delete_data(user_id, db_name=store.collection, collection=store.database)
-        elif store.action is StoreAction.DELETE_MATCHING:
+        elif store.action in (StoreAction.DELETE_MATCHING, StoreAction.DELETE_OWNED):
             await database.delete_many(ids, db_name=store.collection, collection=store.database)
         else:
             failures = 0
@@ -447,7 +458,8 @@ class ErasureService:
     # ------------------------------------------------------------------ passada 2
 
     def _schedule_recheck(self, user_id: int, snapshot: _Snapshot) -> None:
-        task = asyncio.get_running_loop().create_task(self._recheck(user_id, snapshot))
+        erased_ms = int(self._wall_clock() * 1000)  # ainda com o lock: nada novo do membro foi gravado antes disto
+        task = asyncio.get_running_loop().create_task(self._recheck(user_id, snapshot, erased_ms))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -456,12 +468,14 @@ class ErasureService:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _recheck(self, user_id: int, snapshot: _Snapshot) -> None:
+    async def _recheck(self, user_id: int, snapshot: _Snapshot, erased_ms: int) -> None:
         try:
             await self._sleep(ERASE_RECHECK_S)
             async with self.pool.user_locks.lock(user_id):
                 await self._guarded("scrobbles", self._recheck_scrobbles(user_id))
                 await self._guarded("users", self._recheck_users(user_id, snapshot))
+                for store in OWNED:
+                    await self._guarded(store.key, self._recheck_owned(store, user_id, erased_ms))
                 self._clear_caches(user_id)
                 await self._guarded("rpc", self._close_again(user_id))
         except asyncio.CancelledError:
@@ -486,6 +500,18 @@ class ErasureService:
         doc = await local.find_doc(user_id, db_name=SCROBBLES.collection, collection=SCROBBLES.database)
         if doc and doc.get("tracks"):
             await local.delete_data(user_id, db_name=SCROBBLES.collection, collection=SCROBBLES.database)
+
+    async def _recheck_owned(self, store: StoreRef, user_id: int, erased_ms: int) -> None:
+        """Só sai o que uma gravação atrasada trouxe de volta; o que o membro criou depois do apagamento é uso novo e fica."""
+        database = self._database(store)
+        late = [
+            str(doc["_id"])
+            async for doc in database.iter_data(
+                db_name=store.collection, collection=store.database, filter={"owner": str(user_id)}
+            )
+            if doc.get("owner") == str(user_id) and written_before(doc, erased_ms)
+        ]
+        await database.delete_many(late, db_name=store.collection, collection=store.database)
 
     async def _recheck_users(self, user_id: int, snapshot: _Snapshot) -> None:
         """Campo com valor idêntico ao apagado volta ao padrão; valor diferente é uso novo e fica; sobrou só o padrão → apaga o documento."""

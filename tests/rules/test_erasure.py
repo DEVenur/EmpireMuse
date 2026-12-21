@@ -206,6 +206,7 @@ def test_stores_sao_os_da_secao_2_e_so_o_da_fila_de_scrobbles_e_do_banco_local()
         "scrobbles",
         "radio_user",
         "radio_custom_favorites",
+        "user_playlists",
         "radios",
         "radio_stations",
     ]

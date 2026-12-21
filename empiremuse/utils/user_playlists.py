@@ -1,0 +1,190 @@
+"""As playlists de cada pessoa em ``global.user_playlists`` (contrato do player, I6): um documento por playlist, só do dono.
+
+Toda leitura filtra por ``owner``: a playlist de outra pessoa é igual a uma que não existe. Toda gravação roda sob ``pool.user_locks``
+(o mesmo do apagamento de dados), relê o documento e grava com compare-and-set em ``rev``; a que começou antes de um apagamento, ou cuja
+sessão acabou na espera, é descartada. Quem chama busca na rede ANTES e nunca segura o lock. O log leva só o tipo da falha.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from dataclasses import replace
+from typing import Any, NamedTuple, Optional
+
+from empiremuse.rules.erasure import GLOBAL_DB
+from empiremuse.rules.user_playlists import Item, Limits, Playlist, copy_name, from_doc, is_id, to_doc
+
+logger = logging.getLogger(__name__)
+
+PLAYLISTS_DB = "user_playlists"
+ID_TRIES = 3
+# o que a lista de playlists mostra, sem trazer os títulos e os links do banco
+_SUMMARY = ("owner", "name", "rev", "created_at", "updated_at")
+_SUMMARY_ITEMS = ("item_id", "duration_ms", "cover_url")
+SUMMARY_FIELDS = {**dict.fromkeys(_SUMMARY, 1), **{f"items.{name}": 1 for name in _SUMMARY_ITEMS}}
+COVER_FIELDS = {"owner": 1, "rev": 1, "items.item_id": 1, "items.cover_url": 1}
+
+
+class PlaylistNotFound(Exception):
+    """Não existe ou é de outra pessoa: quem chama não sabe qual dos dois."""
+
+
+class PlaylistConflict(Exception):
+    """A playlist mudou desde que a pessoa a leu."""
+
+    def __init__(self, current: int) -> None:
+        super().__init__("playlist conflict")
+        self.current = current
+
+
+class TooManyPlaylists(Exception):
+    """A pessoa já tem o máximo de playlists."""
+
+
+class PlaylistsUnavailable(Exception):
+    """O banco falhou."""
+
+
+class PlaylistWriteDropped(Exception):
+    """Os dados da pessoa foram apagados, ou a sessão acabou, depois do começo do pedido: nada foi gravado."""
+
+
+class Writer(NamedTuple):
+    """Quem grava. ``read_at``: ``erasure_tombstones.now()`` do começo do pedido; ``alive``: a sessão ainda vale?"""
+
+    user_id: int
+    read_at: float
+    alive: Callable[[], bool]
+
+
+Change = Callable[[Playlist], Playlist]
+
+
+class UserPlaylists:
+    def __init__(self, pool: Any, limits: Limits, *, wall_clock: Callable[[], float] = time.time) -> None:
+        self._pool, self.limits, self._wall_clock = pool, limits, wall_clock
+        self._indexed = False
+
+    def writer(self, user_id: int, alive: Callable[[], bool]) -> Writer:
+        """Chamado no começo do pedido, antes de qualquer leitura ou espera."""
+        return Writer(user_id, self._pool.erasure_tombstones.now(), alive)
+
+    # ------------------------------------------------------------------ leitura
+
+    async def summaries(self, user_id: int) -> list[Playlist]:
+        """Todas, da mais antiga à mais nova, com as músicas só pela metade (``SUMMARY_FIELDS``)."""
+        return await self._owned(user_id, projection=SUMMARY_FIELDS)
+
+    async def all(self, user_id: int) -> list[Playlist]:
+        return await self._owned(user_id)
+
+    async def get(self, user_id: int, playlist_id: str, *, projection: Optional[dict[str, int]] = None) -> Playlist:
+        found = await self._owned(user_id, playlist_id, projection=projection) if is_id(playlist_id) else []
+        if not found:
+            raise PlaylistNotFound
+        return found[0]
+
+    async def _owned(
+        self, user_id: int, playlist_id: Optional[str] = None, *, projection: Optional[dict[str, int]] = None
+    ) -> list[Playlist]:
+        owner = str(user_id)
+        wanted = {"owner": owner} if playlist_id is None else {"_id": playlist_id, "owner": owner}
+        docs = await self._ask("query_data", filter=wanted, projection=projection)
+        # o banco local devolve os próprios documentos dele
+        mine = [from_doc(deepcopy(doc)) for doc in docs if doc.get("owner") == owner]
+        return sorted((found for found in mine if found is not None), key=lambda found: (found.created_at, found.id))
+
+    # ------------------------------------------------------------------ gravação
+
+    async def check_room(self, user_id: int) -> None:
+        """Antes de buscar na rede o que não caberia; quem decide é a conta feita com o lock."""
+        await self._room(user_id)
+
+    async def create(self, writer: Writer, name: str, items: Sequence[Item] = ()) -> Playlist:
+        async with self._writing(writer):
+            await self._room(writer.user_id)
+            return await self._insert(writer.user_id, name, tuple(items))
+
+    async def copy(self, writer: Writer, playlist_id: str) -> Playlist:
+        async with self._writing(writer):
+            source = await self.get(writer.user_id, playlist_id)
+            others = await self._room(writer.user_id)
+            return await self._insert(writer.user_id, copy_name(source.name, others), source.items)
+
+    async def change(self, writer: Writer, playlist_id: str, rev: int, change: Change) -> Playlist:
+        """``change`` é síncrona e devolve a playlist nova; uma exceção dela sobe e nada é gravado."""
+        async with self._writing(writer):
+            current = await self._at(writer.user_id, playlist_id, rev)
+            new = replace(change(current), rev=rev + 1, updated_at=self._now_ms())
+            doc = to_doc(new, str(writer.user_id))
+            if not await self._ask("save_doc_cas", playlist_id, doc, expected_rev=rev):
+                await self._lost(writer.user_id, playlist_id)
+            return new
+
+    async def delete(self, writer: Writer, playlist_id: str, rev: int) -> None:
+        async with self._writing(writer):
+            await self._at(writer.user_id, playlist_id, rev)
+            if not await self._ask("delete_doc_cas", playlist_id, expected_rev=rev):
+                await self._lost(writer.user_id, playlist_id)
+
+    @asynccontextmanager
+    async def _writing(self, writer: Writer) -> AsyncIterator[None]:
+        """O lock do usuário, com o apagamento e a sessão conferidos já dentro dele."""
+        async with self._pool.user_locks.lock(writer.user_id):
+            if self._pool.erasure_tombstones.stale(writer.user_id, writer.read_at) or not writer.alive():
+                raise PlaylistWriteDropped
+            yield
+
+    async def _at(self, user_id: int, playlist_id: str, rev: int) -> Playlist:
+        current = await self.get(user_id, playlist_id)
+        if current.rev != rev:
+            raise PlaylistConflict(current.rev)
+        return current
+
+    async def _lost(self, user_id: int, playlist_id: str) -> None:
+        """Outro processo gravou entre a leitura e a gravação: a versão de agora, ou "não existe" se ele a apagou."""
+        raise PlaylistConflict((await self.get(user_id, playlist_id)).rev)
+
+    async def _room(self, user_id: int) -> list[str]:
+        """Os nomes das que existem, se cabe mais uma. Na gravação é contado com o lock: duas abas não passam do limite juntas."""
+        docs = await self._ask("query_data", filter={"owner": str(user_id)}, projection={"name": 1})
+        names = [str(doc.get("name")) for doc in docs]
+        if len(names) >= self.limits.playlists:
+            raise TooManyPlaylists
+        return names
+
+    async def _insert(self, user_id: int, name: str, items: tuple[Item, ...]) -> Playlist:
+        await self._index()
+        now = self._now_ms()
+        for _ in range(ID_TRIES):
+            new = Playlist(secrets.token_hex(8), name, items, 1, now, now)
+            if await self._ask("save_doc_cas", new.id, to_doc(new, str(user_id)), expected_rev=None):
+                return new
+        raise PlaylistsUnavailable
+
+    async def _index(self) -> None:
+        """O índice de ``owner``, uma vez por processo; sem ele tudo funciona, só mais devagar."""
+        if self._indexed:
+            return
+        try:
+            await self._ask("ensure_index", "owner")
+            self._indexed = True
+        except PlaylistsUnavailable:
+            pass  # já registrado; a próxima criação tenta de novo
+
+    async def _ask(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await getattr(self._pool.database, method)(
+                *args, db_name=PLAYLISTS_DB, collection=GLOBAL_DB, **kwargs
+            )
+        except Exception as error:  # noqa: BLE001 - só o tipo vai ao log
+            logger.warning("Playlists: o banco falhou em %s (%s)", method, type(error).__name__)
+            raise PlaylistsUnavailable from error
+
+    def _now_ms(self) -> int:
+        return int(self._wall_clock() * 1000)

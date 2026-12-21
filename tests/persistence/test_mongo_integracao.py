@@ -264,3 +264,47 @@ async def _ciclo_indice_de_estacoes():
 
 def test_mongo_station_name_index_and_resolved_ttl_against_a_real_mongod():
     asyncio.run(_ciclo_indice_de_estacoes())
+
+
+async def _ciclo_playlists_de_cada_pessoa(monkeypatch):
+    """S8: o índice do dono, os campos pedidos dentro de ``items``, o compare-and-set e o filtro pelo dono num MongoDB de verdade."""
+    from types import SimpleNamespace
+
+    from empiremuse.rules.user_playlists import Item, Limits
+    from empiremuse.utils import user_playlists as store
+    from empiremuse.utils.erasure import ErasureTombstones
+    from empiremuse.utils.user_locks import UserLocks
+
+    banco = MongoDatabase(URI, timeout=5)
+    nome = f"litmus_{uuid.uuid4().hex}"
+    monkeypatch.setattr(store, "GLOBAL_DB", nome)
+    pool = SimpleNamespace(database=banco, user_locks=UserLocks(), erasure_tombstones=ErasureTombstones())
+    playlists = store.UserPlaylists(pool, Limits(), wall_clock=lambda: 1_700_000_000.0)
+    musica = Item(
+        "a" * 16, "spotify", "Música", "Artista", 1000, "https://open.spotify.com/track/a", "https://i.scdn.co/a"
+    )
+    try:
+        minha = await playlists.create(playlists.writer(1, lambda: True), "Minha", [musica])
+        await playlists.create(playlists.writer(2, lambda: True), "De outra pessoa")
+        assert "owner_1" in await banco._connect[nome][store.PLAYLISTS_DB].index_information()
+
+        [resumo] = await playlists.summaries(1)
+        assert (resumo.items[0].title, resumo.items[0].duration_ms, resumo.items[0].cover_url) == (
+            "",
+            1000,
+            musica.cover_url,
+        )
+        assert await playlists.all(1) == [minha]
+        with pytest.raises(store.PlaylistNotFound):
+            await playlists.get(2, minha.id)
+        with pytest.raises(store.PlaylistConflict):
+            await playlists.delete(playlists.writer(1, lambda: True), minha.id, 7)
+        await playlists.delete(playlists.writer(1, lambda: True), minha.id, 1)
+        assert (await playlists.all(1), len(await playlists.all(2))) == ([], 1)
+    finally:
+        await banco._connect.drop_database(nome)
+        await banco._connect.close()
+
+
+def test_mongo_user_playlists_round_trip_against_a_real_mongod(monkeypatch):
+    asyncio.run(_ciclo_playlists_de_cada_pessoa(monkeypatch))

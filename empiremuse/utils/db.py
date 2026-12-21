@@ -358,6 +358,10 @@ class LocalDatabase(BaseDB):
     async def count_duplicate_groups(self, keys: list[str], *, match: dict, db_name: str, collection: str) -> int:
         return 0
 
+    async def ensure_index(self, field: str, *, db_name: str, collection: str) -> None:
+        """Sem índice no TinyDB: a coleção já está na memória."""
+        return None
+
     async def ensure_ttl_index(self, field: str, *, db_name: str, collection: str) -> None:
         """Sem TTL no TinyDB: a validade fica com a conferência no código de quem lê."""
         return None
@@ -601,6 +605,10 @@ class MongoDatabase(BaseDB):
         cursor = await self._connect[collection][db_name].aggregate(pipeline)
         rows = [row async for row in cursor]
         return int(rows[0]["groups"]) if rows else 0
+
+    async def ensure_index(self, field: str, *, db_name: str, collection: str) -> None:
+        """Cria (idempotente) o índice simples de ``field``."""
+        await self._connect[collection][db_name].create_index(field)
 
     async def ensure_ttl_index(self, field: str, *, db_name: str, collection: str) -> None:
         """O MongoDB apaga o documento quando a data em ``field`` passa (``expireAfterSeconds=0``); documento sem o campo não expira por aqui."""
