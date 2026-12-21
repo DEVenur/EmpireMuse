@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from typing import NamedTuple, Optional
-from urllib.parse import SplitResult, parse_qsl
+from urllib.parse import SplitResult, parse_qsl, urlsplit
 
 from empiremuse.rules.node_links import (
     DEEZER,
@@ -128,6 +128,25 @@ def read_player_link(raw: object, limit: int = URL_MAX) -> Optional[PlayerLink]:
         if parts := split_link(text, _HTTPS, hosts, suffixes):
             return read(parts)
     return None
+
+
+def _is_track(link: PlayerLink) -> bool:
+    kind, *rest = urlsplit(link.url).path.strip("/").split("/")
+    if link.source == YOUTUBE:
+        return kind == "watch"
+    if link.source == SOUNDCLOUD:
+        return len(rest) == 1  # ``/pessoa/faixa``; a lista é ``/pessoa/sets/nome``
+    if link.source == APPLE:
+        return "?i=" in link.url or "song" in (kind, *rest[:1])
+    return kind == TRACK
+
+
+def read_track_link(raw: object, limit: int = URL_MAX) -> Optional[PlayerLink]:
+    """O link de uma faixa só, sem a playlist por onde ela foi aberta; ``None`` para o de álbum, o de playlist e todo o resto."""
+    link = read_player_link(raw, limit)
+    if link is None or not _is_track(link) or len(link.url) > URL_MAX:
+        return None
+    return PlayerLink(link.source, link.url)
 
 
 def short_player_link(raw: object) -> Optional[str]:
