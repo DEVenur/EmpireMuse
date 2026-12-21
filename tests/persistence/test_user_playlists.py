@@ -164,8 +164,18 @@ async def test_a_write_begun_before_the_erasure_leaves_nothing(world):
     ):
         with pytest.raises(PlaylistWriteDropped):
             await attempt
-    with pytest.raises(PlaylistWriteDropped):  # a sessão acabou na espera pelo lock
-        await world.store.create(writer(world, alive=lambda: False), "Sem sessão")
+    assert await saved(world) == set()
+
+
+async def test_a_session_that_ends_while_waiting_for_the_lock_writes_nothing(world):
+    alive = [True]
+    async with world.pool.user_locks.lock(ALVO):
+        waiting = asyncio.ensure_future(world.store.create(writer(world, alive=lambda: alive[0]), "Sem sessão"))
+        await asyncio.sleep(0)
+        alive[0] = False
+
+    with pytest.raises(PlaylistWriteDropped):
+        await waiting
     assert await saved(world) == set()
 
 

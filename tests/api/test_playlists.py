@@ -1,6 +1,7 @@
 """``/playlists...`` (contrato do player, I6): só o dono, ``rev`` só inteiro, o link guardado conferido de novo ao tocar, o apagamento durante
 uma importação e a exportação inteira (PT-29, PT-31, PT-33)."""
 
+import asyncio
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -345,22 +346,25 @@ class PlaylistImportTest(PlaylistCase):
         self.pool.lastfm_sessions, self.pool.user_prefix_cache = {}, {}
         self.pool.panel_sessions = self.store
         service = ErasureService(self.pool, clock=self.clock, wall_clock=self.wall, rpc_closer=lambda user_id: False)
-        load, reports = self.node.get_tracks, []
+        load, erasures = self.node.get_tracks, []
 
         async def erased_meanwhile(query, **kw):
-            found = await load(query, **kw)
-            reports.append(await service.erase_user(ME, source="slash"))
-            return found
+            """O apagamento é outro pedido: ele cancela esta busca, e não pode ir junto."""
+            erasures.append(asyncio.ensure_future(service.erase_user(ME, source="slash")))
+            await asyncio.wait(erasures)
+            return await load(query, **kw)
+
+        async def finished():
+            return await erasures[0]
 
         self.node.get_tracks = erased_meanwhile
-        try:
-            response = self.ask("POST", "/import", {"url": LIST})
-        finally:
-            for task in service._tasks:
-                task.cancel()
+        response = self.ask("POST", "/import", {"url": LIST})
+        report = self.io_loop.run_sync(finished)
+        for task in service._tasks:
+            task.cancel()
 
         assert (response.code, error_code(response)) == (401, "session_expired")
-        assert reports[0].counts["user_playlists"] == 1
+        assert report.counts["user_playlists"] == 1
         table = self.pool.database._connect["global"]["user_playlists"]
         assert [doc["_id"] for doc in table.find()] == [kept]
 
@@ -437,6 +441,18 @@ class PlaylistRoutesTest(PlaylistCase):
 
         assert reads == [200] * 60 + [429]
         assert writes == [400] * 30 + [429]
+
+    def test_importar_e_tocar_gastam_tambem_o_limite_do_player(self):
+        playlist = self.new()
+        for name, path, body in (
+            ("player_resolve", "/import", {"url": "https://example.com/lista"}),
+            ("player_queue", f"/{playlist}/play", {}),
+        ):
+            limiter = getattr(self.ctx.limits, name)
+            while limiter.allow(str(ME)):
+                pass
+            response = self.ask("POST", path, body, key="chave-do-limite")
+            assert (response.code, error_code(response)) == (429, "rate_limited"), path
 
 
 class PlaylistsOffTest(PlaylistCase):
