@@ -6,7 +6,7 @@ from collections import Counter
 import pytest
 
 from empiremuse.rules.radio_hits import Hit, artist_key, build_hits, of_genre, popularity_weights
-from empiremuse.rules.radio_shuffle import Track, next_pick, remember
+from empiremuse.rules.radio_shuffle import Track, next_pick, remember, track_key
 
 pytestmark = pytest.mark.critical
 
@@ -71,6 +71,15 @@ class TestPool:
 
         assert titles(hits) == ["Every Breath You Take", "Outra"]
 
+    @pytest.mark.parametrize("live", ["Ao Vivo", "En Vivo"])
+    def test_the_original_wins_over_the_local_live_recording(self, live):
+        assert titles(songs((f"Música ({live})", 900), ("Música", 300))) == ["Música"]
+
+    def test_part_one_and_part_two_are_two_songs(self):
+        hits = songs(("The Wall (Part 2)", 9), ("The Wall (Part 2) (Live)", 5), ("The Wall (Part 1)", 1))
+
+        assert titles(hits) == ["The Wall (Part 2)", "The Wall (Part 1)"]
+
     @pytest.mark.parametrize(
         ("title", "shown"),
         [
@@ -78,6 +87,7 @@ class TestPool:
             ("Time - 2011 Remaster", "Time"),
             ("Headlines (Explicit Version)", "Headlines"),
             ("Titanium (feat. Sia)", "Titanium"),
+            ("Evidências (part. Chitãozinho)", "Evidências"),  # "part." é a participação
             ("Cadeira Cativa (Ao Vivo)", "Cadeira Cativa (Ao Vivo)"),  # a gravação que é o sucesso
             ("(I Can't Get No) Satisfaction", "(I Can't Get No) Satisfaction"),
         ],
@@ -118,6 +128,11 @@ class TestDraw:
 
         first, last = (sum(played[t] for t in part) for part in (pool[:30], pool[-30:]))
         assert first > 2 * last and len(played) == 150  # pesa, e nenhuma some
+
+    def test_only_weightless_tracks_left_still_give_one(self):
+        a, b = Track("A", "1"), Track("B", "2")
+
+        assert next_pick([a, b], [a], random.Random(1), {track_key(a): 1.0, track_key(b): 0.0}) == b
 
     def test_the_weight_falls_from_four_to_one(self):
         assert list(popularity_weights([Track("A", "1"), Track("A", "2"), Track("A", "3")]).values()) == [4.0, 2.5, 1.0]
