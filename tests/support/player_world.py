@@ -109,6 +109,7 @@ class World:
             user=NS(id=BOT_ID),
             identifier="a",
             gateway_up=True,
+            bot_ready=True,
             gateway_seen_at=self.now,
             music=NS(players={1: self.player}),
             get_data=AsyncMock(return_value={"djroles": ["777"]}),
@@ -153,6 +154,7 @@ class World:
         response = NS(is_done=lambda: False, defer=AsyncMock(), edit_message=AsyncMock())
         fields = dict(author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
         fields.update(music_guild=self.guild, channel=NS(id=3), channel_id=3, send=AsyncMock(), response=response)
+        fields.update(data=NS(custom_id=""))
         return NS(**(fields | extra))
 
     def cog(self, mixin):

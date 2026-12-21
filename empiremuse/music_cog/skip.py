@@ -278,9 +278,7 @@ class SkipMixin:
 
         # o voto vale para a música que a pessoa viu: se ela já mudou, nada é votado na próxima
         result = await control_of(self).vote_skip(actor_of(inter), expected_track=track.unique_id, announce=announce)
-        if isinstance(result, Refused) and result.code in ("no_player", "bot_unavailable"):
-            raise GenericError(tr("legacy.skip.reconnecting"))
-        await finish(inter, player, result)
+        await finish(inter, player, result, op="vote_skip")
 
     @commands.Cog.listener("on_voice_state_update")
     async def skip_vote_recount(self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState):

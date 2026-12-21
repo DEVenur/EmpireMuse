@@ -89,11 +89,13 @@ def _restricted(tr: Translate, inter: Any) -> Exception:
     return GenericError(tr("legacy.checks.restrict_mode") + txt, components=components)
 
 
-def refusal(tr: Translate, refused: Refused, *, action: str = "skip", inter: Any = None) -> Exception:
+def refusal(tr: Translate, refused: Refused, *, action: str = "skip", op: str = "", inter: Any = None) -> Exception:
     """O erro que o comando mostrava para cada recusa do serviço (o tratador de erros escreve o texto)."""
     code, fields = refused.code, refused.fields
     reason = fields.get("reason")
     mention = inter.author.mention if inter is not None else ""
+    if op == "vote_skip" and code in ("no_player", "bot_unavailable"):
+        return GenericError(tr("legacy.skip.reconnecting"))  # o /voteskip já dizia isso com o bot fora da call
     if code == "not_in_voice":
         return NoVoice()
     if code == "no_player":
@@ -124,10 +126,10 @@ def refusal(tr: Translate, refused: Refused, *, action: str = "skip", inter: Any
     return GenericError(tr("player.control.refused"))
 
 
-async def finish(inter: Any, player: Any, result: Result, *, action: str = "skip") -> None:
+async def finish(inter: Any, player: Any, result: Result, *, action: str = "skip", op: str = "") -> None:
     """Depois do serviço: a recusa vira o erro de hoje; quem entrou na lista de DJ (call sem DJ) ganha o aviso de hoje."""
     if isinstance(result, Refused):
-        raise refusal(player.tr, result, action=action, inter=inter)
+        raise refusal(player.tr, result, action=action, op=op, inter=inter)
     if isinstance(result, Done) and result.dj_granted:
         await post_dj_granted(inter, player)
 
