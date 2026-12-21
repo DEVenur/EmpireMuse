@@ -526,6 +526,30 @@ async def test_a_new_notice_warns_the_dj_again_but_not_before_the_gap_ends():
     assert send.await_count == 2
 
 
+@pytest.mark.regression
+async def test_a_request_during_the_end_of_the_bot_leaves_no_task_behind():
+    world = call()
+    message, _ = with_chat(world)
+    await ask(world)
+    await settle()
+    await world.service.aclose()
+    await ask(world, "y")
+    assert not world.service._tasks
+    world.service.close_requests(world.player)
+    await settle()
+    message.delete.assert_awaited_once()
+
+
+@pytest.mark.regression
+async def test_a_request_interrupted_while_the_bot_joins_was_never_made(monkeypatch):
+    world, wrote = call(), []
+    world.guild.me.voice = world.player.channel_id = None
+    monkeypatch.setattr("empiremuse.player.enqueue.join", Mock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await world.service.enqueue(ME, [song("x", 1)], on_write=wrote.append)
+    assert wrote == [True, False] and pending(world) == []
+
+
 async def test_the_notice_goes_away_with_the_player(monkeypatch):
     world = call()
     message, _ = with_chat(world)

@@ -124,6 +124,7 @@ class RequestOps:
     wall: Callable[[], float]
     sleep: Callable[[float], Awaitable[Any]]
     _tasks: set[asyncio.Task]
+    _closed: bool
     _asking: set[Asking]
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
@@ -169,9 +170,15 @@ class RequestOps:
                 request={"id": request.id, "expires_ms": REQUEST_TTL_S * 1000},
                 requested=request,
             )
+
+            def take_back() -> None:
+                self._without(player, request.id)
+                if order.on_write is not None:
+                    order.on_write(False)
+
             if order.on_write is not None:
-                order.on_write()
-            ctx.take_back = lambda: self._without(player, request.id)
+                order.on_write(True)
+            ctx.take_back = take_back
             self._set_requests(player, (*kept, request))
             return None
 
@@ -317,7 +324,8 @@ class RequestOps:
     def _wake(self, player: Any) -> None:
         book: RequestBook = player.requests
         book.changed.set()
-        if book.task is None or book.task.done():
+        # no encerramento só o player que fecha ainda tem o que fazer: tirar as mensagens dele do chat
+        if (book.task is None or book.task.done()) and (book.closed or not self._closed):
             book.task = asyncio.get_running_loop().create_task(self._tend(player))
             self._tasks.add(book.task)
             book.task.add_done_callback(self._tasks.discard)

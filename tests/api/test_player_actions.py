@@ -2,6 +2,7 @@
 estado (PT-08), e nada do que decide vindo do corpo."""
 
 import asyncio
+import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -17,7 +18,7 @@ from empiremuse.player.service import track_id_of
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkPlaylist
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
-from tests.api.support import ApiTestCase, body_of, error_code
+from tests.api.support import SERVICE_KEY, ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
 from tests.support.live_world import LiveWorld, tune
 from tests.support.player_world import song
@@ -501,6 +502,53 @@ class QueueTest(PlayerWriteCase):
         assert (again["added"], world.player.current.single_title) == (1, "Música x")
 
     @pytest.mark.regression
+    def test_o_pedido_interrompido_enquanto_o_bot_entra_pode_ser_repetido(self):
+        world = self.enter(current=None, queue=[])
+        world.without_player()
+        cog, enqueue = world.bot.get_cog("Music"), world.service.enqueue
+        build, refs, running, connecting = cog.build_player, self.refs("x"), [], asyncio.Event()
+
+        async def recorded(*args, **kw):
+            running.append(asyncio.current_task())
+            return await enqueue(*args, **kw)
+
+        async def never_connects(*args, **kw):
+            async def connect(*_, **__):
+                connecting.set()
+                await asyncio.Event().wait()
+
+            player = await build(*args, **kw)
+            player.connect = connect
+            return player
+
+        async def interrupted():
+            """O pedido, parado enquanto o bot entra; devolve o que estava na fila nessa hora."""
+            headers = {
+                "Authorization": f"Bearer {SERVICE_KEY}",
+                "X-EM-Session": token,
+                "Content-Type": "application/json",
+                "Idempotency-Key": "chave-de-teste-1",
+            }
+            body = json.dumps({"items": [{"ref": ref} for ref in refs]})
+            asked = asyncio.ensure_future(
+                self.http_client.fetch(self.get_url(QUEUE), method="POST", headers=headers, body=body)
+            )
+            await asyncio.wait({asked, asyncio.ensure_future(connecting.wait())}, return_when=asyncio.FIRST_COMPLETED)
+            queued = len(world.player.queue)
+            running[0].cancel()
+            await asyncio.wait({running[0]})
+            return queued
+
+        token, cog.build_player = self.token(), never_connects
+        with patch.object(world.service, "enqueue", recorded):
+            queued = self.io_loop.run_sync(interrupted)
+        cog.build_player = build
+        again = self.ask(*refs)
+
+        assert (queued, running[0].cancelled(), again.code) == (1, True, 200)
+        assert body_of(again)["added"] == 1
+
+    @pytest.mark.regression
     def test_o_pedido_que_parou_depois_de_mudar_a_fila_nao_e_feito_de_novo(self):
         world = self.enter(dj_role={ME})
         refs, body = self.refs("x"), {"replace": True, **fila(world)}
@@ -655,11 +703,14 @@ def test_uma_escrita_cancelada_so_prende_a_chave_se_pode_ter_gravado():
             ctx=SimpleNamespace(idempotency=store),
         )
 
+        writing = asyncio.Event()
+
         async def work():
+            writing.set()
             await asyncio.Event().wait()
 
         task = asyncio.create_task(DataHandler.run_write(handler, {}, work, wrote=lambda: wrote))
-        await asyncio.sleep(0)
+        await writing.wait()
         task.cancel()
         await asyncio.wait({task})
         assert task.cancelled()

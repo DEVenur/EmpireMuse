@@ -39,7 +39,7 @@ Answer = Optional[Callable[[Any, Done], Awaitable[Any]]]
 class Order:
     """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``leave_radio``: ela confirmou que a rádio pare.
     ``radio_epoch``: o do player quando ela pediu ou confirmou; uma rádio que começou depois descarta o pedido e continua. ``on_write``: chamado
-    logo antes de a fila ou os pedidos mudarem."""
+    com ``True`` logo antes de a fila ou os pedidos mudarem e com ``False`` se o que entrou saiu."""
 
     tracks: tuple[Any, ...]
     now: bool = False
@@ -47,7 +47,7 @@ class Order:
     replace: bool = False
     leave_radio: bool = False
     radio_epoch: Optional[int] = None
-    on_write: Optional[Callable[[], Any]] = None
+    on_write: Optional[Callable[[bool], Any]] = None
     asking: Optional[Asking] = None
 
 
@@ -84,16 +84,16 @@ class EnqueueOps:
         connect: Optional[Connect] = None,
         request: Optional[Hashable] = None,
         announce: Answer = None,
-        on_write: Optional[Callable[[], Any]] = None,
+        on_write: Optional[Callable[[bool], Any]] = None,
         on_wait: OnWait = None,
     ) -> Result:
         """Põe ``tracks`` na fila. ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
         primeiros viram o fim da fila (``placed: "queue"``) e o ``replace`` é recusado. Sem player na call, traz o bot. ``connect``: o
         comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
-        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado logo
-        antes de a fila mudar: até ali o pedido não deixou nada. Se o bot não consegue entrar na call, o que o pedido pôs sai.
-        Com ``queue_approval`` no servidor, o pedido de quem não é DJ de verdade espera o DJ (``placed: "request"``): nada entra na fila
-        nem para a rádio."""
+        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado com
+        ``True`` logo antes de a fila mudar: até ali o pedido não deixou nada. Se o bot não consegue entrar na call, o que o pedido pôs sai,
+        e ele é chamado com ``False``. Com ``queue_approval`` no servidor, o pedido de quem não é DJ de verdade espera o DJ
+        (``placed: "request"``): nada entra na fila nem para a rádio."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
@@ -301,10 +301,12 @@ class EnqueueOps:
                 refill(player.queue, [*(track for _, track in taken), *rest])
                 if order.replace:
                     player.queue_undo = None
+                if order.on_write is not None:
+                    order.on_write(False)
 
             if tracks:
                 if order.on_write is not None:
-                    order.on_write()
+                    order.on_write(True)
                 ctx.take_back = take_back
                 forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
