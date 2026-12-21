@@ -486,8 +486,12 @@ class Player:
         if self.node.version == 3:
             await self.node._send(op="stop", guildId=str(self.guild_id))
         else:
+            # Na economia de recursos a faixa nova não vai ao nó (sem ``current_encoded``): lá ainda toca a que deve parar.
             await self.node.update_player(
-                self.guild_id, {"encodedTrack": None}, replace=True, retry_if=lambda: self.current is stopped
+                self.guild_id,
+                {"encodedTrack": None},
+                replace=True,
+                retry_if=lambda: self.current is stopped or self.current_encoded is None,
             )
         __log__.debug(f"PLAYER | Current track stopped:: {str(self.current)} ({self.channel_id})")
         if self.current is not stopped:
