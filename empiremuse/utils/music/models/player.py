@@ -425,4 +425,4 @@ class LavalinkPlayer(
             usage.playback_ended(
                 self.bot, self.guild.id, "STOPPED"
             )  # sem TrackEnd ao destruir: fecha o evento de reprodução
-        self.bot.loop.create_task(self.process_destroy(force=force, inter=inter))
+        self.closing = self.bot.loop.create_task(self.process_destroy(force=force, inter=inter))

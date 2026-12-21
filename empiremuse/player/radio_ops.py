@@ -75,7 +75,7 @@ class RadioOps:
             guild_id,
             checked=checked,
             now=self.now(),
-            mark=lambda player: self.preparing.mark(player, request),
+            mark=lambda player, made=False: self.preparing.mark(player, request, made=made),
             ready=ready,
         )
 
@@ -83,18 +83,18 @@ class RadioOps:
         """Toca a estação ao vivo (só o uuid; o resto é relido) na call de quem pediu, e traz o bot se ele não está lá."""
         from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 
-        request, joined, refused = object(), [], True
+        request, refused = object(), True
         try:
-            result = await self._bring_and_play(actor, station, request, joined)
+            result = await self._bring_and_play(actor, station, request)
             refused = isinstance(result, Refused)
         except RadioRefused as error:
             return radio_refusal(error)
         finally:
-            await self.preparing.finish(request, refused=refused, joined=joined[0] if joined else None)
+            await self.preparing.finish(request, refused=refused)
         return result
 
-    async def _bring_and_play(self, actor: Actor, station: str, request: Hashable, joined: list[Any]) -> Result:
-        """``joined`` recebe o player que este pedido pôs na call. Um player só nasce ou entra depois de a estação ser achada."""
+    async def _bring_and_play(self, actor: Actor, station: str, request: Hashable) -> Result:
+        """Um player só nasce ou entra depois de a estação ser achada."""
         from empiremuse.utils.radio.live_play import local_node
 
         jukebox = self.pool.radio.jukebox
@@ -124,8 +124,9 @@ class RadioOps:
                 if not call.player.is_connected:
                     await check(call.bot, call.channel_id)
                     voice = call.bot.get_guild(guild_id).get_channel(call.channel_id)
-                    joined.append(call.player)
                     await join(call.player, join_voice(call.player, voice), self.now())
+        else:
+            self.preparing.mark(call.player, request)
         place = look(call, actor.user_id)
         if isinstance(place, str):
             return Refused(place)

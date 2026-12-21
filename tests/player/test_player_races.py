@@ -289,6 +289,7 @@ async def test_a_vote_answered_with_the_player_already_closed_is_only_a_vote():
 
     async def announce(_):
         await world.player.destroy()
+        await world.player.closing
 
     assert isinstance(await world.do.vote_skip(ME, announce=announce), Voted)
     assert world.player.done == ["destroy"]

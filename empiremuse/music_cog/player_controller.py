@@ -60,7 +60,8 @@ from empiremuse.music_cog.controller_buttons import (
     _pc_command_args,
 )
 from empiremuse.music_cog.controller_state import ControllerState
-from empiremuse.music_cog.player_control import remember_seen
+from empiremuse.music_cog.player_control import control_of, remember_seen
+from empiremuse.player.preparing import request_of
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,8 @@ class PlayerControllerMixin:
                 self.bot.dispatch("interaction_player_error", req.interaction, e)
                 if not isinstance(e, GenericError):
                     await asyncio.sleep(5)
+            finally:  # sem efeito se o ``enqueue`` já encerrou o pedido
+                await control_of(self).preparing.finish(request_of(req.interaction), refused=True)
             try:
                 await self.player_interaction_concurrency.release(req.interaction)
             except Exception:

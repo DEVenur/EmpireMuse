@@ -1,18 +1,18 @@
-"""Quem ainda prepara um player parado: um pedido recusado só o desfaz se nenhum outro conta com ele."""
+"""Quem conta com um player parado. Um pedido recusado só desfaz o player que ele mesmo criou, se ninguém mais conta com ele."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Hashable
 from typing import Any
 from weakref import WeakKeyDictionary
 
-PREPARING_S = (
-    15 * 60
-)  # a vida de uma interação: um comando que terminou sem pedir nada (busca vazia, cancelado) deixa de contar
+PREPARING_S = 15 * 60  # a vida de uma interação: a marca de um comando que nunca disse que terminou deixa de contar
+CLOSING_WAIT_S = 10  # quanto a vaga de criação espera o player desfeito sair do servidor
 
 
 def request_of(inter: Any) -> Hashable:
-    """O que identifica o pedido de um comando, do player criado até o ``enqueue`` (o contexto de prefixo só tem a mensagem)."""
+    """O que identifica o pedido de um comando ou botão até o fim dele (o contexto de prefixo só tem a mensagem)."""
     return getattr(inter, "id", None) or getattr(getattr(inter, "message", None), "id", None) or id(inter)
 
 
@@ -29,27 +29,35 @@ def _idle(player: Any) -> bool:
 
 
 class Preparing:
-    def __init__(self, now: Callable[[], float]) -> None:
-        self.now = now
+    """``creating``: a vaga de criar o player de um servidor."""
+
+    def __init__(self, now: Callable[[], float], creating: Callable[[int], asyncio.Lock]) -> None:
+        self.now, self.creating = now, creating
         self._requests: WeakKeyDictionary[Any, dict[Hashable, float]] = WeakKeyDictionary()
+        self._made: WeakKeyDictionary[Any, Hashable] = WeakKeyDictionary()
 
     def _others(self, player: Any, request: Hashable) -> dict[Hashable, float]:
         now = self.now()
         marks = self._requests.get(player, {})
         return {who: at for who, at in marks.items() if who != request and now - at < PREPARING_S}
 
-    def mark(self, player: Any, request: Hashable) -> None:
-        """``request`` conta com este player. Com uma música tocando não precisa: ele não é desfeito."""
-        if player.current is None:
-            self._requests[player] = self._others(player, request) | {request: self.now()}
+    def mark(self, player: Any, request: Hashable, *, made: bool = False) -> None:
+        """``request`` conta com este player até o ``finish``. ``made``: ele acabou de criá-lo; se a retomada da sessão o criou
+        durante as leituras, o player é dela."""
+        self._requests[player] = self._others(player, request) | {request: self.now()}
+        if made and not player._session_resuming:
+            self._made[player] = request
 
-    async def finish(self, request: Hashable, *, refused: bool, joined: Any = None) -> None:
-        """O pedido terminou. Recusado: desfaz o player parado em que só ele contava, se está fora da call ou foi ele que o pôs lá
-        (``joined``)."""
+    async def finish(self, request: Hashable, *, refused: bool) -> None:
+        """O pedido terminou. Recusado: desfaz, na vaga de criação, o player que ele criou, se está parado e ninguém mais conta com ele.
+        A vaga só passa depois que o player saiu do servidor: quem a esperava não o recebe."""
         for player in [player for player, marks in self._requests.items() if request in marks]:
-            if others := self._others(player, request):
-                self._requests[player] = others
+            self._requests[player] = self._others(player, request)
+        for player in [player for player, maker in self._made.items() if maker == request]:
+            del self._made[player]
+            if not refused:
                 continue
-            del self._requests[player]
-            if refused and (player is joined or not player.is_connected) and _idle(player):
-                await player.destroy()
+            async with self.creating(player.guild_id):
+                if not self._others(player, request) and _idle(player):
+                    await player.destroy()
+                    await asyncio.wait({player.closing}, timeout=CLOSING_WAIT_S)

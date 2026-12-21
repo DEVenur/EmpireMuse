@@ -20,6 +20,7 @@ import disnake
 
 from empiremuse.player.authority import real_dj
 from empiremuse.player.call import bot_channel, read_standing
+from empiremuse.player.preparing import request_of
 from empiremuse.rules.icy import TITLE_LIMIT as ICY_TITLE_LIMIT
 from empiremuse.rules.radio_mode import (
     LIVE_RETRY_S,
@@ -245,6 +246,19 @@ class JukeboxRadio(JukeboxStationMixin):
 
     async def request_live(self, inter: Any, uuid: str, *, place_node: Optional[str] = None) -> Reply:
         """ "Tocar na minha call" (picker, busca, ``/fav_manager``): o texto de volta. ``Refused`` traz a recusa."""
+        return await self._as_request(inter, self._request_live(inter, uuid, place_node))
+
+    async def _as_request(self, inter: Any, work: Awaitable[Reply]) -> Reply:
+        """O pedido de um botão, do começo ao fim: recusado, desfaz o player que ele mesmo criou."""
+        refused = True
+        try:
+            reply = await work
+            refused = False
+            return reply
+        finally:
+            await self.pool.player_control.preparing.finish(request_of(inter), refused=refused)
+
+    async def _request_live(self, inter: Any, uuid: str, place_node: Optional[str]) -> Reply:
         from empiremuse.utils.music.checks import has_radio_player, is_radio_only, pick_request_bot
 
         if not valid_uuid(uuid):
@@ -258,8 +272,10 @@ class JukeboxRadio(JukeboxStationMixin):
             raise Refused("player.all_music_bots_are_in")  # nunca o só-rádio nem o da 24 h (A4)
         await self.check_live(guild_id, voice.id, bot, uuid)
         player = bot.music.players.get(guild_id)
-        if player is None:
+        if player is None or player.is_closing:  # o que está saindo libera a vaga de criação quando acaba
             player = await self._create_player(inter, bot, voice)
+        else:
+            self.pool.player_control.preparing.mark(player, request_of(inter))
         return await self.play_live(member, player, uuid, place_node=place_node)
 
     async def play_live(self, member: Any, player: Any, uuid: str, *, place_node: Optional[str] = None) -> Reply:
@@ -365,6 +381,8 @@ class JukeboxRadio(JukeboxStationMixin):
             channel=channel,
             node=local_node(bot) if local else None,
         )
+        if player.is_closing:
+            raise Refused("jukebox.radio.player_closed")
         if not player.is_connected:
             await cog.do_connect(
                 inter,

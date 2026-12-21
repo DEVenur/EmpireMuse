@@ -55,6 +55,7 @@ class Player:
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
         self.controller_link, self.static, self.text_channel, self.has_thread = "", False, None, False
+        self._session_resuming = False
         self.update_stage_topic, self.process_rpc, self.update_message = AsyncMock(), AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)
@@ -74,8 +75,14 @@ class Player:
         self.current = self.last_track = self.queue.popleft() if self.queue else None
 
     async def destroy(self, *, force=False, inter=None):
+        """Só agenda o fechamento, como o de verdade: o player sai do servidor depois."""
         self.done.append("destroy")
+        self.closing = asyncio.get_running_loop().create_task(self.close())
+
+    async def close(self):
         self.is_closing = True
+        for _ in range(5):
+            await asyncio.sleep(0)  # a mensagem, a call e o Lavalink
         self.world.bot.music.players.pop(self.guild.id, None)
 
     async def connect(self, channel_id, self_deaf=False):

@@ -113,6 +113,7 @@ async def newer(world):
 
 async def ended(world):
     await world.player.destroy()
+    await world.player.closing
 
 
 async def radio_started(world):

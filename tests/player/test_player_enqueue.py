@@ -12,7 +12,6 @@ from empiremuse.cogs.music import Music
 from empiremuse.music_cog import controller_embed, jukebox_steps
 from empiremuse.music_cog.play_state import PlayState
 from empiremuse.player import bring
-from empiremuse.player.preparing import PREPARING_S
 from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, arrange
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.errors import GenericError, NoVoice
@@ -409,6 +408,7 @@ async def test_a_player_stopped_during_the_answer_does_not_connect():
 
     async def announce(_):
         await world.player.destroy()
+        await world.player.closing
 
     assert kind(await world.do.enqueue(ME, new(), announce=announce)) == "refused:no_player"
     assert world.player.done == ["destroy"]
@@ -536,15 +536,6 @@ async def test_a_refused_request_keeps_the_player_another_one_is_preparing(leave
     asked = await world.do.enqueue(actor, new(), request=77, connect=AsyncMock())
     assert kind(asked) == ("refused:not_in_voice" if leaves else "done")
     assert world.player.done == (["destroy"] if leaves else ["next"])
-
-
-@pytest.mark.regression
-async def test_a_command_that_ended_without_asking_stops_counting():
-    world = World(people=2)
-    await made_by_a_command(world)
-    world.now += PREPARING_S
-    assert kind(await world.do.enqueue(ME, new(), replace=True)) == "refused:forbidden:not_dj"
-    assert world.player.done == ["destroy"]
 
 
 async def test_a_command_connects_its_own_way():

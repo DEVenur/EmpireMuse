@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from empiremuse.player.service import PlayerControlService
 from empiremuse.rules.radio_mode import LIVE_RETRY_S, RETRY_RESET_S, SWITCH_COOLDOWN_S, VOTE_COOLDOWN_S, VOTE_TTL_S
 from empiremuse.rules.radio_stations import Station
 from empiremuse.utils.music import jukebox_ui
@@ -198,6 +199,7 @@ class World:
             ),
             relay=self.relay,
         )
+        self.pool.player_control = PlayerControlService(self.pool, now=self.clock)
         self.radio = JukeboxRadio(self.pool, self.hub, clock=self.clock, wall=self.wall, sleep=self.sleeper)
         self.idle = []
 
