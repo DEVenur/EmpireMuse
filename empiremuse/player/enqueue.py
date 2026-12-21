@@ -22,9 +22,10 @@ from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 
 if TYPE_CHECKING:
     from empiremuse.player.control_lock import OnWait
-    from empiremuse.player.service import Announce, Ctx
+    from empiremuse.player.service import Ctx
 
 Connect = Callable[[Any], Awaitable[Any]]
+Answer = Optional[Callable[[Any, Done], Awaitable[Any]]]
 
 
 @dataclass(frozen=True)
@@ -94,12 +95,13 @@ class EnqueueOps:
         expected_queue: Optional[str] = None,
         connect: Optional[Connect] = None,
         request: Optional[Hashable] = None,
-        announce: Announce = None,
+        announce: Answer = None,
         on_wait: OnWait = None,
     ) -> Result:
         """Põe ``tracks`` na fila. ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
         primeiros viram o fim da fila (``placed: "queue"``) e o ``replace`` é recusado. Sem player na call, traz o bot. ``connect``: o
-        comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o ``Done`` com a música já na fila, antes de tocar."""
+        comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
+        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
@@ -133,7 +135,7 @@ class EnqueueOps:
         order: Order,
         expected_queue: Optional[str],
         connect: Optional[Connect],
-        announce: Announce,
+        announce: Answer,
         on_wait: OnWait,
     ) -> Result:
         async def start(ctx: Ctx, now: bool) -> Optional[Refused]:
@@ -141,7 +143,7 @@ class EnqueueOps:
             refused, playing = None, getattr(ctx.player.current, "unique_id", None)
             try:
                 if announce is not None:
-                    await announce(done(ctx))
+                    await announce(ctx.player, done(ctx))
             finally:
                 refused = await self._begin(ctx, playing, now, connect)
             return refused
@@ -162,7 +164,7 @@ class EnqueueOps:
             if refused := await start(accepted[0], False):
                 return refused
         elif not result.fields["added"] and announce is not None:
-            await announce(result)
+            await announce(accepted[0].player, result)
         after = done(accepted[0])
         return replace(result, track_id=after.track_id, queue_version=after.queue_version)
 
