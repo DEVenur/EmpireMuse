@@ -243,8 +243,10 @@ class EnqueueOps:
 
         async def effect() -> Optional[Refused]:
             leaving = player.radio_mode is not None and order.leave_radio
-            if leaving and (refused := await self._leave_live(ctx)):
-                return refused
+            if leaving:
+                if refused := await self._leave_live(ctx):
+                    return refused
+                ctx.acted = True  # a rádio parou, mesmo se a música não puder mais entrar
             if refused := too_late():
                 if leaving:
                     await effects.rest(player)
@@ -256,6 +258,7 @@ class EnqueueOps:
             if tracks:
                 _forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
+                ctx.acted = True  # também se o começo da música, logo abaixo, falhar
             placed = "queue" if index is None else "now" if now else "position"
             asked = len(order.tracks) if dj else sum(t.unique_id not in waiting for t in order.tracks)
             ctx.fields.update(placed=placed, added=len(tracks), skipped=asked - len(tracks), tracks=tracks)
@@ -272,5 +275,6 @@ class EnqueueOps:
         """A rádio ao vivo para pela porta dela: DJ na hora, os outros por votação (a música não entra enquanto ela não passa)."""
         left = await self._leave_radio_by(self.pool.radio.jukebox.leave_for_music, ctx.player, ctx.place.member)
         if isinstance(left, Voted):
+            ctx.acted = True  # a votação abriu: quem ouve as mudanças a mostra já
             return Refused("radio_active", {"reason": "vote_opened", "votes": left.votes, "needed": left.needed})
         return left

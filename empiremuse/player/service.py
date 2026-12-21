@@ -128,7 +128,8 @@ class Ctx:
     track_id: Optional[str]
     on_song: bool  # a ação perde o sentido se a música mudar durante a resposta
     radio_epoch: int  # a rádio de quando a ação foi aceita: duas rádios ainda sem música têm o mesmo ``track_id``
-    acted: bool = False  # o efeito foi feito (ou o voto contou): só então quem ouve as mudanças é avisado
+    # algo no player mudou (a fila, a rádio, um voto): quem ouve as mudanças é avisado, também se o resto falhou ou foi recusado
+    acted: bool = False
     fields: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -214,7 +215,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
                 if isinstance(ctx, Refused):
                     return ctx
                 result = await body(ctx)  # se levantar, ``ctx.acted`` diz se o efeito chegou a ser feito
-                ctx.acted = isinstance(result, (Done, Voted))
+                ctx.acted = ctx.acted or isinstance(result, (Done, Voted))
                 return result
         except LockBusy:
             return Refused("busy", {"reason": "lock"})
@@ -346,7 +347,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
             if refused is None:
                 outcome = await effect()
                 refused = outcome if isinstance(outcome, Refused) else None
-                ctx.acted = refused is None
+                ctx.acted = ctx.acted or refused is None
             if refused is None and promote:
                 ctx.player.dj.add(ctx.actor.user_id)
         return refused

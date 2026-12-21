@@ -168,7 +168,30 @@ async def test_a_radio_action_tells_when_it_acts_or_opens_a_vote(operation, rais
     assert isinstance(result, answer) and len(seen) == told
 
 
+@pytest.mark.regression
+async def test_a_request_that_opens_the_radio_vote_tells_even_without_the_song():
+    world, seen = listening(radio_mode=object())
+    leave = AsyncMock(side_effect=RadioRefused("jukebox.radio.vote.opened"))
+    world.pool.radio.jukebox = NS(leave_for_music=leave, vote_view=lambda _: NS(votes=1, needed=2))
+
+    result = await world.service.enqueue(ME, [song("nova")], leave_radio=True)
+
+    assert isinstance(result, Refused) and result.fields["reason"] == "vote_opened"
+    assert seen == [([], 0, False)]
+
+
 # ---------------------------------------------------------------------- recusa no meio da ação e efeito que falha
+
+
+@pytest.mark.regression
+async def test_a_song_that_entered_the_queue_tells_even_if_playing_it_fails():
+    world, seen = listening(staff={1})
+    world.player.track_end = AsyncMock(side_effect=RuntimeError("nó fora"))
+
+    with pytest.raises(RuntimeError, match="nó fora"):
+        await world.service.enqueue(ME, [song("nova")], now=True)
+
+    assert len(world.player.queue) == 1 and seen == [([], 0, False)]
 
 
 @pytest.mark.parametrize("moment", ["decision", "answer"])
