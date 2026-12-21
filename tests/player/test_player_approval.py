@@ -7,15 +7,17 @@ from unittest.mock import AsyncMock, Mock
 import disnake
 import pytest
 
+from empiremuse import wavelink
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_steps, radio_guard
 from empiremuse.player import bring
+from empiremuse.player import call as player_call
 from empiremuse.player.requests import MAX_PER_PERSON, MAX_PER_PLAYER, REQUEST_TTL_S
 from empiremuse.player.results import Actor, Done
 from empiremuse.player.snapshot import me_section, read_scene
 from empiremuse.player.call import resolve_call
 from empiremuse.utils.music import request_ui
-from empiremuse.utils.music.models import LavalinkPlayer, player_state
+from empiremuse.utils.music.models import LavalinkPlayer, playback_steps, player_state
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.radio.jukebox_errors import DJ_ONLY
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
@@ -413,6 +415,52 @@ async def test_a_refused_request_does_not_take_the_player_where_another_waits(id
     assert world.bot.music.players == {1: world.player} and pending(world) == [(1, "x")]
 
 
+def real_idle(world):
+    """O ``go_idle`` e o ``stop`` de verdade, com um nó que só responde quando o teste manda; começar uma música cancela o tempo ocioso."""
+    player, answered = world.player, asyncio.Event()
+
+    async def update_player(*_, **__):
+        await answered.wait()
+
+    async def process_next(inter=None, force_np=False):
+        if player.idle_task is not None:
+            player.idle_task.cancel()
+        player.idle_task, player.track_load_task = None, NS(done=lambda: True)
+        player.current = player.queue.popleft() if player.queue else None
+
+    player.node, player.stop = NS(version=4, update_player=update_player), lambda: wavelink.Player.stop(player)
+    player.process_next, player.idling_mode, player.idle_task = process_next, asyncio.Event().wait, None
+    world.bot.config["IDLE_TIMEOUT"], world.bot.loop = 180, asyncio.get_running_loop()
+    return answered
+
+
+@pytest.mark.regression
+async def test_a_song_accepted_while_the_bot_goes_idle_is_not_ended_by_the_idle_time():
+    world = call(current=None, queue=[])
+    answered = real_idle(world)
+    asked = asyncio.ensure_future(world.do.enqueue(ME, new()))
+    await settle()
+    await world.do.request_decide(DJ, world.player.requests.items[0].id, True)
+    answered.set()
+    await asked
+    assert world.player.current.unique_id == "x" and world.player.idle_task is None
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("starts", [True, False], ids=["starts", "waits_in_the_queue"])
+async def test_a_song_that_enters_while_the_last_one_stops_plays(starts):
+    world = call(queue=[])
+    answered, player = real_idle(world), world.player
+    idle = asyncio.ensure_future(playback_steps.go_idle(player))
+    await settle()
+    player.queue.append(song("x"))
+    if starts:
+        await player.process_next()
+    answered.set()
+    await idle
+    assert player.current is not None and player.current.unique_id == "x" and player.idle_task is None
+
+
 @pytest.mark.regression
 async def test_an_accepted_song_does_not_wait_for_a_bot_that_cannot_come_back(monkeypatch, idle):
     world = call(current=None, queue=[])
@@ -551,6 +599,67 @@ async def test_a_notice_that_was_not_sent_is_tried_again_after_the_gap():
 
 
 @pytest.mark.regression
+async def test_a_notice_that_was_not_deleted_is_tried_again_and_never_gets_another_beside_it():
+    world = call()
+    message, send = with_chat(world)
+    message.delete.side_effect = [RuntimeError("x"), RuntimeError("x"), None]
+    book = world.player.requests
+
+    async def ask_and_take_back(uid):
+        request = await ask(world, uid)
+        await settle()
+        await world.do.request_decide(ME, request, False)
+        await settle()
+
+    await ask_and_take_back("x")
+    world.now += request_ui.NOTICE_GAP_S  # um aviso novo já poderia sair
+    await ask_and_take_back("y")
+    assert book.notice is message and not book.task.done()
+    send.assert_awaited_once()
+    world.now += request_ui.DELETE_RETRY_S
+    world.expire.set()
+    await settle()
+    assert message.delete.await_count == 3 and book.notice is None and book.task.done()
+
+
+@pytest.mark.regression
+async def test_a_message_that_can_never_be_deleted_is_given_up():
+    world = call()
+    message, _ = with_chat(world)
+    message.delete.side_effect = RuntimeError("x")
+
+    async def sleep(seconds):
+        world.now += seconds
+
+    request = await ask(world)
+    await settle()
+    world.service.sleep = sleep
+    await world.do.request_decide(ME, request, False)
+    await settle()
+    await settle()
+    assert message.delete.await_count == request_ui.DELETE_TRIES and world.player.requests.task.done()
+
+
+@pytest.mark.regression
+async def test_the_time_discord_takes_counts_for_the_end_of_a_request():
+    world, waited = call(), []
+    _, send = with_chat(world)
+
+    async def slow(**_):
+        world.now += 30
+        return NS(delete=AsyncMock())
+
+    async def sleep(seconds):
+        waited.append(seconds)
+        await world.expire.wait()
+
+    send.side_effect, world.service.sleep = slow, sleep
+    await ask(world)
+    await settle()
+    assert waited == [REQUEST_TTL_S - 30]
+
+
+@pytest.mark.regression
 @pytest.mark.parametrize("place", ["channel", "thread", "forum_post"])
 async def test_the_cleanup_of_the_channel_keeps_the_notice(place):
     world = call()
@@ -558,8 +667,10 @@ async def test_the_cleanup_of_the_channel_keeps_the_notice(place):
     await ask(world)
     await settle()
     notice.id, player, left = 7, world.player, []
+    other = NS(requests=NS(notice=NS(id=9)))  # outro bot do pool toca no mesmo servidor, com o aviso dele
+    world.pool.get_all_bots = lambda: [world.bot, NS(music=NS(players={1: other}))]
     chat = [
-        NS(id=uid, pinned=place == "thread", is_system=lambda: False, type=None, channel=NS(id=60)) for uid in (7, 8)
+        NS(id=uid, pinned=place == "thread", is_system=lambda: False, type=None, channel=NS(id=60)) for uid in (7, 8, 9)
     ]
 
     async def purge(*, check):
@@ -570,7 +681,7 @@ async def test_the_cleanup_of_the_channel_keeps_the_notice(place):
         player.text_channel.parent = Mock(spec=disnake.ForumChannel) if place == "forum_post" else None
     player.text_channel.purge, player.last_message_id, player.message = purge, None, None
     await LavalinkPlayer.channel_cleanup(player)
-    assert left == [7]
+    assert left == [7, 9]
 
 
 async def test_the_wait_for_the_end_of_a_request_ends_with_the_request():
@@ -852,6 +963,40 @@ async def test_a_vote_open_when_the_option_goes_on_starts_nothing(monkeypatch, t
     radio_approval(world)
     await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
     await settle()
+    assert player.radio_mode is None and player.station is None and player.current == "música"
+    assert player.radio_vote is None
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("step", ["create", "ask", "vote"])
+@pytest.mark.parametrize("target", ["live", "station"])
+async def test_a_settings_read_that_hangs_refuses_the_radio_and_frees_the_player(monkeypatch, target, step):
+    world = make_world(monkeypatch)
+    for uid in (11, 12):
+        world.add(member(uid, world.channel))
+    player = station_player(world, current="música", queue=[song("a", 11)], creator=99)
+    choose, ref = (world.radio.request_live, UUID) if target == "live" else (world.radio.request_station, ROCK)
+    if step == "create":
+        world.bot.music.players.clear()
+        world.guild.me.voice, world.radio._create_player = None, AsyncMock()
+    if step == "vote":
+        await choose(world.inter(world.members[10]), ref)
+
+    async def hangs(*_, **__):
+        await asyncio.Event().wait()
+
+    world.bot.get_data = hangs
+    monkeypatch.setattr(player_call, "GUILD_DATA_DEADLINE_S", 0)
+    if step == "vote":
+        going = asyncio.ensure_future(world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce))
+    else:
+        going = asyncio.ensure_future(choose(world.inter(world.members[10]), ref))
+    await settle()
+    assert going.done() and not player.radio_lock.locked()
+    if step == "vote":
+        going.result()
+    else:
+        assert going.exception().key == "player.control.bot_unavailable"
     assert player.radio_mode is None and player.station is None and player.current == "música"
     assert player.radio_vote is None
 

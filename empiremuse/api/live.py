@@ -44,6 +44,8 @@ RESYNC_EVERY_S = 2.0
 PING_EVERY_S = 25.0
 SILENCE_S = 60.0
 GUILD_DATA_S = 5.0  # a configuração do servidor (cargos DJ) é relida no máximo a cada tanto
+# com pedidos ao DJ ela é relida a cada rodada, e uma leitura mais velha que isto não mostra os dos outros
+ROLES_KNOWN_S = 3.0
 MAX_LINKS = 4  # o painel usa uma; sobra para a troca de processo
 MAX_SUBSCRIPTIONS = 500
 MAX_PER_USER = 5
@@ -122,6 +124,7 @@ class Feed:
     others: dict[int, bool] = field(default_factory=dict)  # ``others_in_queue`` por pessoa, nesta versão da fila
     guild_data: Any = None
     guild_data_at: float = float("-inf")
+    guild_data_read_at: float = float("-inf")  # quando começou a última leitura que deu certo
     guild_data_tried: bool = False  # a primeira leitura acabou, bem ou mal: antes disso nada sai deste player
     guild_data_failed: bool = False  # a última leitura falhou, e isso já foi ao log
     failed: bool = False  # a falha deste player já foi ao log
@@ -149,10 +152,11 @@ class Feed:
             self.seq += 1
         return changed
 
-    def person(self, scene: Scene, member: Any) -> str:
+    def person(self, scene: Scene, member: Any, *, roles_known: bool) -> str:
         if member.id not in self.others:
             self.others[member.id] = others_in_queue(scene.player, member.id)
-        return dumps(me_section(scene, member, others_in_queue=self.others[member.id]))
+        others = self.others[member.id]
+        return dumps(me_section(scene, member, others_in_queue=others, roles_known=roles_known))
 
 
 class LiveLinks:
@@ -395,17 +399,25 @@ class LiveLink:
 
     def _refresh_guild_data(self, feed: Feed, call: Call) -> None:
         """Pede a configuração do servidor sem esperar por ela; enquanto não chega vale a última lida."""
-        if feed in self.reads or self.ctx.clock() - feed.guild_data_at < GUILD_DATA_S:
+        every = 0.0 if call.player.requests.items else GUILD_DATA_S
+        if feed in self.reads or self.ctx.clock() - feed.guild_data_at < every:
             return
         feed.guild_data_at = self.ctx.clock()
         read = asyncio.get_running_loop().create_task(self._read_guild_data(feed, call))
         self.reads[feed] = read
         read.add_done_callback(lambda _: self.reads.pop(feed, None))
 
+    def _roles_known(self, feed: Feed) -> bool:
+        return self.ctx.clock() - feed.guild_data_read_at <= ROLES_KNOWN_S
+
     async def _read_guild_data(self, feed: Feed, call: Call) -> None:
+        started = self.ctx.clock()
         try:
             feed.guild_data = await read_guild_data(call.bot, call.guild_id)
             feed.guild_data_failed = False
+            if call.player.requests.items and not self._roles_known(feed):
+                self.wake.set()  # os pedidos dos outros esperavam por esta leitura
+            feed.guild_data_read_at = started
         except Exception as exc:  # noqa: BLE001 - vale a última lida; o serviço confere os cargos de novo em cada ação
             if not feed.guild_data_failed:
                 logger.warning("Estado ao vivo: configuração do servidor não lida (%s)", type(exc).__name__)
@@ -447,7 +459,7 @@ class LiveLink:
             sub.needs_snapshot = True
             self.wake.set()  # saiu ou perdeu a sessão no meio da rodada: a próxima avisa, já
             return
-        me = feed.person(scene, member)
+        me = feed.person(scene, member, roles_known=self._roles_known(feed))
         if sub.needs_snapshot and self._may_resync(sub):
             sub.needs_snapshot, sub.snapshot_at, sub.me = False, self.ctx.clock(), me
             await self._deliver(frame(self._head(feed, "snapshot", sub), {**feed.sections, "me": me}))

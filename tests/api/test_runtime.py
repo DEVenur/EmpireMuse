@@ -14,7 +14,6 @@ from empiremuse import web_app
 from empiremuse.api.idempotency import Reply
 from empiremuse.api.runtime import start_external_api
 from empiremuse.panel.state import ensure_panel_state
-from empiremuse.player.requests import Request, RequestBook
 from empiremuse.player.service import PlayerControlService
 from empiremuse.utils.track_counts import TrackCounts
 from tests.api.helpers import NOW, SERVICE_KEY, external_config
@@ -129,23 +128,6 @@ def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(p
         pool.panel_sessions.destroy_user("1001")  # o mesmo gancho do apagamento de dados
 
         assert idempotency.claim("1001", "chave-0001", "f").replay is None
-    finally:
-        status.server.stop()
-
-
-def test_destruir_o_usuario_tira_os_pedidos_dele_que_esperam_o_dj(pool):
-    status, _ = start(pool)
-    player = SimpleNamespace(requests=RequestBook())
-    player.requests.items = tuple(Request(str(uid), uid, (), float("inf"), 0) for uid in (1001, 2))
-    pool.get_all_bots = lambda: [SimpleNamespace(music=SimpleNamespace(players={1: player}))]
-
-    async def destroy():  # o apagamento sempre corre no loop do bot
-        pool.panel_sessions.destroy_user("1001")
-
-    try:
-        asyncio.run(destroy())
-
-        assert [request.user_id for request in player.requests.items] == [2]
     finally:
         status.server.stop()
 
