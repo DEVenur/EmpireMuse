@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from collections import Counter
 from types import SimpleNamespace as NS
 
@@ -13,7 +14,7 @@ from empiremuse.rules.mixes import drawn, genres_from
 from empiremuse.rules.radio_genres import Artist, Genre
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import artist_key
-from empiremuse.utils.music.deezer_song import DeezerDown, DeezerSong
+from empiremuse.utils.music.deezer_song import DeezerDown, DeezerSong, DeezerSongs
 from empiremuse.utils.radio.track_feed import FeedResult, FeedUnavailable
 from tests.support.simulated_loop import simulated_run
 
@@ -192,7 +193,7 @@ def test_a_source_down_keeps_what_is_ready_and_is_asked_again_in_half_an_hour(do
         world.mixes.start(world.loop)
         await asyncio.sleep(20)
         world.down = down
-        await asyncio.sleep(60)
+        await asyncio.sleep(180)
         kept, asked = world.shown()[1], len(world.searched)
         await asyncio.sleep(RETRY_AFTER_S - 120)
         quiet = len(world.searched) == asked
@@ -207,19 +208,21 @@ def test_a_source_down_keeps_what_is_ready_and_is_asked_again_in_half_an_hour(do
     assert "música" not in caplog.text
 
 
-def test_one_name_that_fails_does_not_stop_the_mix():
+@pytest.mark.regression
+def test_one_name_that_times_out_does_not_stop_the_build():
     async def scene(world):
-        find = world.find
+        requests = []
 
-        async def sometimes(name, turn, wait_s):
-            found = await find(name, turn, wait_s)
-            if len(world.searched) % 5 == 0:
-                raise DeezerDown
-            return found
+        async def request(path, params):
+            requests.append(params["q"])
+            if params["q"] == requests[0]:
+                raise TimeoutError
+            artist, title = re.findall(r'"([^"]+)"', params["q"])
+            return {"data": [{"id": len(requests), "title": title, "artist": {"id": 1, "name": artist}}]}
 
-        world.pool.deezer_songs.find = sometimes
-        world.mixes.start(world.loop)
-        await asyncio.sleep(400)
+        world.pool.deezer_songs = DeezerSongs(request, clock=world.loop.time)
+        async with asyncio.timeout(600):
+            await world.mixes._build(world.shown()[0])
         return len(world.shown()[1])
 
     assert run(scene) == 8

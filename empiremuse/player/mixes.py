@@ -20,7 +20,7 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import artist_key
 from empiremuse.rules.track_counts import day_of, next_day_in
 from empiremuse.rules.user_playlists import Item
-from empiremuse.utils.music.deezer_song import DeezerDown
+from empiremuse.utils.music.deezer_song import REST_S, DeezerDown
 from empiremuse.utils.radio.track_feed import FeedUnavailable
 from empiremuse.utils.turns import Turn
 
@@ -175,6 +175,7 @@ class Mixes:
                 failures += 1
                 if failures == FAILURES_IN_A_ROW:
                     raise SourceDown from None
+                await self._sleep(REST_S + 1)
                 continue
             failures = 0
             if song is not None and song.id not in found:
