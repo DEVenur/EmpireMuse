@@ -39,6 +39,7 @@ from empiremuse.rules.radio_mode import (
     vote_passes,
 )
 from empiremuse.rules.radio_stations import Station, valid_uuid
+from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.rules.text import stored_text
 from empiremuse.utils.music.live_mark import mark_live
 from empiremuse.utils.radio.directory import DirectoryError
@@ -502,6 +503,8 @@ class JukeboxRadio(JukeboxStationMixin):
     @staticmethod
     def _bump(player: Any) -> None:
         player.radio_epoch += 1
+        if player.current is None:
+            player.votes = SongVotes()  # sem música carregada, só isto separa os votos desta rádio dos da próxima
 
     @staticmethod
     def _cancel_tasks(mode: RadioMode) -> None:

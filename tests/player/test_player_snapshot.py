@@ -96,6 +96,28 @@ async def test_the_requesters_stop_follows_the_queue():
     assert (before, me_of(world)["can"]["stop"]) == ("direct", "vote")
 
 
+@pytest.mark.parametrize("restricted", [False, True])
+@pytest.mark.parametrize("who", ROLES)
+async def test_after_a_queue_change_me_can_still_says_what_the_service_answers(who, restricted):
+    """A fila só da pessoa ganha a música de outra: ``can`` e o serviço mudam juntos (fila dos outros, pedir e parar)."""
+
+    async def changed():
+        world = world_as(who, "own_queue", restricted)
+        world.join(4)
+        world.player.named_dj.add(4)
+        added = await world.service.enqueue(Actor(4, guild_id=1), [tune("d", 4)])
+        assert isinstance(added, Done) and [track.unique_id for track in world.player.queue] == ["b", "d"]
+        return world
+
+    can = me_of(await changed())["can"]
+
+    assert can["queue"] is isinstance(await (await changed()).service.queue_remove(Actor(ME), ["d"]), Done)
+    asked = await (await changed()).service.enqueue(Actor(ME, guild_id=1), [tune("e", ME)], now=True)
+    assert can["add"] == ("queue" if isinstance(asked, Done) else "no")
+    assert can["queue"] is (isinstance(asked, Done) and asked.fields["placed"] == "now")
+    assert can["stop"] == word(await (await changed()).do.stop(Actor(ME)))
+
+
 async def test_votes_are_counts_and_each_person_sees_only_their_own():
     world = world_as("nobody")
     ballots = frozenset({Ballot(Action.SKIP, 2), Ballot(Action.STOP, 2), Ballot(Action.SKIP, 9)})

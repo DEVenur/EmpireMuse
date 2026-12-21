@@ -55,6 +55,7 @@ class EnqueueOps:
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
     _find_or_bring: Callable[..., Awaitable[Any]]
+    _changed: Callable[[], None]
     _leave_radio_by: Callable[..., Awaitable[Any]]
 
     def creating(self, guild_id: int) -> asyncio.Lock:
@@ -131,8 +132,10 @@ class EnqueueOps:
                     await (connect(player) if connect is not None else join_voice(player, ctx.place.channel))
                 if now:
                     await effects.play_next(player)
+                    ctx.acted = True  # também se a resposta falhou
                 elif player.current is None:
                     await player.process_next()
+                    self._changed()  # fora do lock: a música que entrou na fila agora toca
                 else:
                     player.update = True
 

@@ -1,10 +1,12 @@
 """Quem ouve as mudanças do player (a tela ao vivo) é avisado depois do efeito, com o lock livre; uma recusa não avisa ninguém."""
 
+from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
 
 from empiremuse.player.results import Actor, Done, Refused, Voted
+from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 from tests.support.player_world import World, song
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
@@ -84,3 +86,129 @@ async def test_a_listener_that_fails_does_not_undo_the_action(caplog):
 
     assert isinstance(result, Done)
     assert (seen, len(caplog.records)) == ([1], 1)
+
+
+# ---------------------------------------------------------------------- fila, pedidos, desfazer e rádio
+
+
+async def undo(world):
+    cleared = await world.service.queue_clear(ME)
+    world.heard.clear()
+    return await world.service.queue_undo(ME, cleared.fields["undo"]["id"])
+
+
+QUEUE_ACTIONS = {
+    "queue_remove": lambda world: world.service.queue_remove(ME, ["b"]),
+    "queue_clear": lambda world: world.service.queue_clear(ME),
+    "queue_move": lambda world: world.service.queue_move(ME, ["c"], position=1),
+    "queue_rotate": lambda world: world.service.queue_rotate(ME, "c"),
+    "queue_shuffle": lambda world: world.service.queue_shuffle(ME),
+    "queue_reverse": lambda world: world.service.queue_reverse(ME),
+    "queue_jump": lambda world: world.do.queue_jump(ME, "c"),
+    "queue_undo": undo,
+    "enqueue": lambda world: world.service.enqueue(ME, [song("nova")]),
+    "enqueue_now": lambda world: world.service.enqueue(ME, [song("nova")], now=True),
+    "enqueue_replace": lambda world: world.service.enqueue(ME, [song("nova")], replace=True),
+}
+
+
+@pytest.mark.parametrize("role", ["staff", "nobody"])
+@pytest.mark.parametrize("name", QUEUE_ACTIONS)
+async def test_every_queue_action_tells_after_its_effect_and_a_refusal_never(name, role):
+    """O DJ de verdade faz todas; a pessoa sem cargo só pede no fim da fila. Quem ouve vê a fila já mudada e o lock livre."""
+    world = World(requester=2, queue=[song(uid, 2) for uid in "bcde"], staff={1} if role == "staff" else ())
+    player, world.heard = world.player, []
+    state = lambda: (player.queue.version, player.current.unique_id, player.control_lock.busy)  # noqa: E731
+    world.service.add_change_listener(lambda: world.heard.append(state()))
+    before = state()
+
+    if role == "nobody" and name == "queue_undo":
+        result = await world.service.queue_undo(ME, "outro")
+    else:
+        result = await QUEUE_ACTIONS[name](world)
+
+    if role == "staff" or name in ("enqueue", "enqueue_now"):
+        assert isinstance(result, Done) and world.heard == [state()] and state() != before
+    else:
+        assert isinstance(result, Refused) and world.heard == [] and state() == before
+
+
+async def test_a_request_that_starts_the_player_tells_when_the_song_plays():
+    world, heard = World(current=None), []
+    player = world.player
+    world.service.add_change_listener(lambda: heard.append(getattr(player.current, "unique_id", None)))
+
+    await world.service.enqueue(ME, [song("nova")])
+
+    assert heard == [None, "nova"]  # na fila e depois tocando
+
+
+@pytest.mark.parametrize("operation", ["radio_play", "radio_leave"])
+@pytest.mark.parametrize(
+    ("raised", "answer", "told"),
+    [
+        (None, Done, 1),
+        ("jukebox.radio.vote.opened", Voted, 1),
+        ("jukebox.radio.restricted", Refused, 0),
+    ],
+)
+async def test_a_radio_action_tells_when_it_acts_or_opens_a_vote(operation, raised, answer, told):
+    world, seen = listening(radio_mode=object())
+    effect = AsyncMock(side_effect=RadioRefused(raised) if raised else None, return_value=("jukebox.radio.started", {}))
+    if operation == "radio_play" and answer is Voted:
+        effect = AsyncMock(return_value=(raised, {}))  # ao entrar, a votação aberta é a resposta, não uma recusa
+    view = NS(votes=1, needed=2)
+    world.pool.radio.jukebox = NS(play_live=effect, leave=effect, check_live=AsyncMock(), vote_view=lambda _: view)
+
+    result = await getattr(world.service, operation)(ME, *(["uuid"] if operation == "radio_play" else []))
+
+    assert isinstance(result, answer) and len(seen) == told
+
+
+# ---------------------------------------------------------------------- recusa no meio da ação e efeito que falha
+
+
+@pytest.mark.parametrize("moment", ["decision", "answer"])
+async def test_a_refusal_decided_inside_the_action_tells_nobody(moment):
+    """Aceita na porta e recusada depois: pela regra de quem pode, ou porque a música escolhida saiu da fila durante a resposta."""
+    world, seen = listening(queue=[song("b", 2)], staff={1} if moment == "answer" else ())
+    answer = AsyncMock(side_effect=lambda _: world.player.queue.clear())
+
+    result = await world.do.queue_jump(ME, "b", announce=answer)
+
+    assert isinstance(result, Refused) and answer.await_count == (moment == "answer")
+    assert seen == []
+
+
+@pytest.mark.parametrize("answer_fails", [False, True])
+async def test_an_effect_that_fails_tells_nobody(answer_fails):
+    world, seen = listening()
+    world.player.set_volume = AsyncMock(side_effect=RuntimeError("nó fora"))
+    announce = AsyncMock(side_effect=RuntimeError("Discord fora") if answer_fails else None)
+
+    with pytest.raises(RuntimeError, match="nó fora"):
+        await world.service.volume(ME, 40, announce=announce)
+
+    assert seen == []
+
+
+async def test_a_passed_vote_whose_effect_fails_tells_nobody():
+    world, seen = listening(people=1, requester=2)
+    world.player.track_end = AsyncMock(side_effect=RuntimeError("nó fora"))
+
+    with pytest.raises(RuntimeError, match="nó fora"):
+        await world.do.vote_skip(ME)
+
+    assert seen == []
+
+
+@pytest.mark.parametrize("now", [False, True])
+async def test_a_request_whose_answer_failed_still_tells_the_song_that_plays(now):
+    world, seen = listening(staff={1})
+
+    with pytest.raises(RuntimeError):
+        await world.service.enqueue(
+            ME, [song("nova")], now=now, announce=AsyncMock(side_effect=RuntimeError("Discord fora"))
+        )
+
+    assert len(seen) == 1

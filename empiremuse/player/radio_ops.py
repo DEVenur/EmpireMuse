@@ -51,6 +51,7 @@ class RadioOps:
     pool: Any
     now: Callable[[], float]
     creating: Callable[[int], asyncio.Lock]
+    _changed: Callable[[], None]
 
     async def _find_or_bring(
         self,
@@ -98,6 +99,7 @@ class RadioOps:
             key, fields = await jukebox.play_live(place.member, call.player, station)
         except RadioRefused as refused:
             return radio_refusal(refused)
+        self._changed()
         if key == VOTE_OPENED:
             return self._radio_vote(call.player, "radio_play")
         return Done(None, call.player.queue.version, fields=dict(fields))
@@ -112,9 +114,10 @@ class RadioOps:
             return Refused(place)
         if call.player.radio_mode is None:
             return Refused("unchanged", {"reason": "not_in_radio"})
-        return await self._leave_radio_by(self.pool.radio.jukebox.leave, call.player, place.member) or Done(
-            None, call.player.queue.version
-        )
+        left = await self._leave_radio_by(self.pool.radio.jukebox.leave, call.player, place.member)
+        if not isinstance(left, Refused):
+            self._changed()
+        return left or Done(None, call.player.queue.version)
 
     async def _leave_radio_by(self, leave: Callable[..., Awaitable[None]], player: Any, member: Any) -> Any:
         """Sai da rádio pela porta dela: ``None`` se saiu, a votação aberta ou a recusa."""

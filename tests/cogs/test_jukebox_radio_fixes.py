@@ -18,6 +18,7 @@ from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_steps, radio_guard
 from empiremuse.music_cog.nodes import NodesMixin
 from empiremuse.rules.radio_mode import LIVE_RETRY_S, SWITCH_COOLDOWN_S, VOTE_TTL_S, Decision
+from empiremuse.rules.skip_vote import Action, Ballot, SongVotes
 from empiremuse.rules.voice_status import voice_status_value
 from empiremuse.utils.jukebox_panel import entry_for
 from empiremuse.utils.music.converters import md_link
@@ -1031,6 +1032,18 @@ async def test_asking_to_leave_the_radio_leaves_it_playing(monkeypatch):
             is expected
         )
     assert player.radio_mode is not None
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", [False, True])
+async def test_votes_given_without_a_song_do_not_follow_to_the_next_radio(world, loaded):
+    player = await on_air(world)
+    player.current = NS(unique_id="ao-vivo", info={"extra": {}}) if loaded else None
+    votes = player.votes = SongVotes("ao-vivo" if loaded else "", frozenset({Ballot(Action.BACK, 10)}))
+    world.radio._bump(player)
+    assert player.votes == (votes if loaded else SongVotes())  # com música, trocar de música já os zera
 
 
 @pytest.mark.critical

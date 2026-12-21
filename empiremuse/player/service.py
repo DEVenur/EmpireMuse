@@ -125,6 +125,8 @@ class Ctx:
     guild_data: Any
     track_id: Optional[str]
     on_song: bool  # a ação perde o sentido se a música mudar durante a resposta
+    radio_epoch: int  # a rádio de quando a ação foi aceita: duas rádios ainda sem música têm o mesmo ``track_id``
+    acted: bool = False  # o efeito foi feito (ou o voto contou): só então quem ouve as mudanças é avisado
     fields: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -195,21 +197,20 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         if key in self._in_flight:
             return Refused("busy", {"reason": "in_flight"})
         self._in_flight.add(key)
-        acted = False
+        ctx: Ctx | Refused | None = None
         try:
             async with self._hold(found.player, on_wait):
                 ctx = await self._inside(found, actor, spec, expected_track, expected_queue)
                 if isinstance(ctx, Refused):
                     return ctx
-                acted = True  # vale também se a resposta falhar: o efeito é feito mesmo assim
-                result = await body(ctx)
-                acted = not isinstance(result, Refused)
+                result = await body(ctx)  # se levantar, ``ctx.acted`` diz se o efeito chegou a ser feito
+                ctx.acted = not isinstance(result, Refused)
                 return result
         except LockBusy:
             return Refused("busy", {"reason": "lock"})
         finally:
             self._in_flight.discard(key)
-            if acted:
+            if isinstance(ctx, Ctx) and ctx.acted:
                 self._changed()
 
     @asynccontextmanager
@@ -249,7 +250,18 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         if not any_song and track_id_of(player) != expected_track:
             return Refused("track_changed", {"track_id": track_id_of(player)})
         has_dj = call_has_dj(player, place.channel)
-        return Ctx(call, place, actor, spec, standing, has_dj, guild_data, track_id_of(player), spec.on_song)
+        return Ctx(
+            call,
+            place,
+            actor,
+            spec,
+            standing,
+            has_dj,
+            guild_data,
+            track_id_of(player),
+            spec.on_song,
+            player.radio_epoch,
+        )
 
     @staticmethod
     def _as_seen(
@@ -324,6 +336,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
             if refused is None:
                 outcome = await effect()
                 refused = outcome if isinstance(outcome, Refused) else None
+                ctx.acted = refused is None
             if refused is None and promote:
                 ctx.player.dj.add(ctx.actor.user_id)
         return refused
@@ -382,14 +395,17 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
 
     async def _leave_radio(self, player: Any, track_id: Optional[str], ctx: Optional[Ctx] = None) -> Optional[Refused]:
         """Para a rádio do ``back``. Depois da espera do lock dela, quem agiu (``ctx``) ainda está na call e ainda toca ``track_id``, a
-        música pedida ou votada; senão, nada muda e volta a recusa."""
+        música pedida ou votada, na mesma rádio; senão, nada muda e volta a recusa."""
         refusals: list[Refused] = []
+        epoch = (
+            ctx.radio_epoch if ctx is not None else player.radio_epoch
+        )  # os votos de outra rádio já foram zerados na troca
 
         def still_valid() -> bool:
             place = look(ctx.call, ctx.actor.user_id) if ctx is not None else None
             if isinstance(place, str):
                 refusals.append(Refused(place))
-            elif track_id_of(player) != track_id:
+            elif track_id_of(player) != track_id or player.radio_epoch != epoch:
                 refusals.append(Refused("track_changed", {"track_id": track_id_of(player)}))
             return not refusals
 
@@ -423,6 +439,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         finally:
             if result.passed:
                 changed = await self._after_pass(player, action, result.votes)
+            ctx.acted = True
         return changed or voted
 
     async def _after_pass(self, player: Any, action: EndAction, passed: SongVotes) -> Optional[Result]:

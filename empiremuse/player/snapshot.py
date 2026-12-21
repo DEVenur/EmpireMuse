@@ -156,12 +156,15 @@ def clock_section(player: Any, now_ms: int) -> Optional[dict[str, Any]]:
     return {"position_ms": max(0, int(limited)), "at_ms": now_ms, "rate": rate, "paused": bool(player.paused)}
 
 
-def same_clock(shown: Optional[dict[str, Any]], now: Optional[dict[str, Any]]) -> bool:
-    """A tela, contando sozinha a partir de ``shown``, está no lugar de ``now``?"""
+def same_clock(shown: Optional[dict[str, Any]], now: Optional[dict[str, Any]], *, reported: bool = True) -> bool:
+    """A tela, contando sozinha a partir de ``shown``, está no lugar de ``now``? Sem relato do nó (``reported``), ``now`` é só o começo da
+    música: a tela que já o recebeu segue contando, em vez de voltar para ele."""
     if shown is None or now is None:
         return shown is now
     if (shown["rate"], shown["paused"]) != (now["rate"], now["paused"]):
         return False
+    if not reported:
+        return shown["position_ms"] == now["position_ms"]
     elapsed = 0 if shown["paused"] else (now["at_ms"] - shown["at_ms"]) * shown["rate"]
     return abs(shown["position_ms"] + elapsed - now["position_ms"]) <= CLOCK_SLACK_MS
 
