@@ -120,6 +120,19 @@ async def test_each_answer_is_kept_for_its_time():
         assert await reads() == 2
 
 
+@pytest.mark.regression
+async def test_a_read_that_started_before_the_hardreset_is_not_kept():
+    """PR 324 (CodeRabbit): a resposta que chegava depois do ``hardreset`` voltava para a memória por 24 h."""
+    sources = Sources([ROWS])
+    reading = asyncio.ensure_future(sources.read())
+    await asyncio.sleep(0)  # a leitura já espera o Last.fm
+    assert sources.asked == ["last.fm"]
+    sources.similar.forget_all()
+
+    assert (await reading).songs == ROWS
+    assert sources.similar.known(SONG).songs == ()
+
+
 async def test_only_when_no_source_answered_it_is_unavailable_and_a_turn_that_did_not_come_is_not_a_failure():
     sources = Sources(artist_1_radio=DeezerBusy())
     sources.deezer.know_artist("Djavan", 1)

@@ -21,10 +21,18 @@ pytestmark = pytest.mark.critical
         (("Oasis", "Live Forever"), "Oasis - Live Forever (Live)", True),  # o "live" do nome não libera a gravação
         (("Live", "Lightning Crashes"), "Live - Lightning Crashes", False),
         (("Alguém", "Alive"), "Alive", False),
+        pytest.param(("Live", "Lightning Crashes"), "Lightning Crashes (Live)", True, marks=pytest.mark.regression),
     ],
 )
 def test_a_recording_nobody_asked_for_is_refused(asked, found, refused):
     assert other_recording(Track(*asked), found) is refused
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("by", "refused"), [("Live", False), ("Karaoke Hits", True)])
+def test_the_artist_leaves_the_name_of_who_sent_it_and_the_marks_stay(by, refused):
+    """PR 324 (CodeRabbit): o nome da banda Live tirava o "live" do título da gravação ao vivo dela."""
+    assert other_recording(Track("Live", "Lightning Crashes"), "Lightning Crashes", by) is refused
 
 
 @pytest.mark.parametrize(
@@ -41,6 +49,13 @@ def test_a_recording_nobody_asked_for_is_refused(asked, found, refused):
 )
 def test_the_same_song_whatever_the_accents_and_the_guests(found, same):
     assert same_song(Track("Beyoncé", "Halo"), Track(*found)) is same
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("title", "same"), [("Live-Forever", True), ("Live Forever (Live)", False)])
+def test_the_punctuation_of_the_name_does_not_make_a_live_recording(title, same):
+    """PR 324 (CodeRabbit): "Live-Forever" não era reconhecido como o nome, e o "live" dele virava gravação ao vivo."""
+    assert same_song(Track("Oasis", "Live Forever"), Track("Oasis", title)) is same
 
 
 def test_the_recordings_of_a_song_share_one_key():

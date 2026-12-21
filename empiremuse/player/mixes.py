@@ -73,6 +73,8 @@ class Mixes:
         self._shown: Optional[Shelf] = None
         self._next = Shelf("", {})  # os do dia que está sendo montado
         self._out: frozenset[str] = frozenset()  # os gêneros que ficaram de fora nesse dia
+        # os de lista incompleta e curta: só nesta montagem, a próxima tenta de novo
+        self._tried: frozenset[str] = frozenset()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._task: Optional[asyncio.Task[None]] = None
 
@@ -125,6 +127,7 @@ class Mixes:
         """Monta o que falta de ``day``. Falso = o dia virou no meio, ou nada ficou pronto."""
         if self._next.day != day:
             self._next, self._out = Shelf(day, {}), frozenset()
+        self._tried = frozenset()
         groups = [genres_from(day, genres) for _, genres in genre_groups(shipped_catalog())]
         for place in range(PER_GROUP):
             for genres in groups:
@@ -142,26 +145,30 @@ class Mixes:
             if sum(ready in genres for ready in self._next.mixes) >= wanted or day != self._day():
                 return
             genre = find_genre(shipped_catalog(), genre_id)
-            if genre is None or genre_id in self._next.mixes or genre_id in self._out:
+            if genre is None or genre_id in self._next.mixes or genre_id in self._out or genre_id in self._tried:
                 continue
-            songs = await self._songs(day, genre)
+            songs, complete = await self._songs(day, genre)
             if len(songs) < LEAST_SONGS:
-                self._out |= {genre_id}
+                if complete:
+                    self._out |= {genre_id}
+                else:  # parte da lista não veio: poucas músicas agora não querem dizer poucas no dia
+                    self._tried |= {genre_id}
                 continue
             self._next = Shelf(day, {**self._next.mixes, genre_id: Mix(genre_id, songs)})
             if self._shown is None or self._shown.day == day:
                 self._shown = self._next  # sem os de ontem, cada um aparece quando fica pronto
 
-    async def _songs(self, day: str, genre: Genre) -> tuple[Item, ...]:
+    async def _songs(self, day: str, genre: Genre) -> tuple[tuple[Item, ...], bool]:
+        """As músicas do mix e se a lista do gênero veio inteira."""
         try:
-            hits = (await self._pool.radio.deezer.genre_tracks(genre)).tracks
+            feed = await self._pool.radio.deezer.genre_tracks(genre)
         except FeedUnavailable as error:
             logger.warning("Mixes: a lista de um gênero não veio (%s)", type(error).__name__)
             raise SourceDown from None
         found: dict[str, Item] = {}  # pelo id no Deezer: dois nomes podem ser a mesma música
         artists: Counter[str] = Counter()
         tries = failures = 0
-        for name in drawn(day, genre.id, hits):
+        for name in drawn(day, genre.id, feed.tracks):
             if len(found) == SONGS or tries == TRIES:
                 break
             if artists[artist_key(name.artist)] >= PER_ARTIST:
@@ -180,4 +187,4 @@ class Mixes:
             if song is not None and song.id not in found:
                 found[song.id] = deezer_item(song)
                 artists[artist_key(name.artist)] += 1
-        return tuple(found.values())
+        return tuple(found.values()), feed.complete

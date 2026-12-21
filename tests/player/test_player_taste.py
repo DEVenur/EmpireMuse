@@ -15,6 +15,7 @@ from empiremuse.rules.song_names import song_key
 from empiremuse.serialization import session
 from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.music.models.next_song import deezer_track, song_of
+from empiremuse.utils.music.models.player_taste import apply_group_taste
 from empiremuse.utils.music.models.player_autoqueue import PlayerAutoqueueMixin
 from empiremuse.utils.music.models.player_state import PlayerStateMixin
 from tests.support.formato_sessao import gravar, jogador_completo
@@ -208,6 +209,20 @@ async def test_the_suggestion_that_did_not_play_is_not_drawn_again():
     second = (await world.player.next_suggestion()).track.info["title"]
 
     assert is_gone(world, first) and second != first
+
+
+@pytest.mark.regression
+async def test_the_suggestion_that_the_resume_plays_is_not_taken_as_one_that_did_not_play():
+    """PR 324 (CodeRabbit): a retomada sem música toca a sugestão entregue; a escolha seguinte a tirava do player como se não tivesse tocado."""
+    world = await playing()
+    player = world.player
+    player.current = player.last_track = (await player.next_suggestion()).track
+    player.song_resumed(player.current)
+    await world.settle()
+
+    await player.next_suggestion()
+
+    assert not is_gone(world, player.current.info["title"])
 
 
 async def test_who_asked_and_leaves_the_call_changes_the_next():
@@ -418,3 +433,48 @@ async def test_group_taste_off_keeps_nobody_and_starts_only_from_the_songs_that_
     expected = ({2}, ["Agora", "Pedida"]) if group_taste else (set(), ["Agora"])
     assert ({entry.user_id for entry in player.taste.asked}, starts) == expected
     assert bool(world.player.asked_tracks) is group_taste
+
+
+@pytest.mark.regression
+async def test_turning_group_taste_off_forgets_the_requests_already_in_memory():
+    """PR 324 (CodeRabbit): recarregar a configuração com ``GROUP_TASTE`` desligado deixava os pedidos de antes na memória."""
+    world = TasteWorld(current="Pedida", requester=2, similar=SIMILAR)
+    world.player.song_started(world.player.current)
+    await world.settle()
+    world.bot.music = NS(players={1: world.player})
+    world.pool.get_all_bots = lambda: [world.bot]
+
+    world.pool.config = {**world.pool.config, "GROUP_TASTE": False}
+    apply_group_taste(world.pool)
+    await world.settle()
+
+    player = world.player
+    assert (player.taste.asked, player.asked_tracks) == ((), {})
+    assert [song.title for song in player.taste.recent] == ["Pedida"] and player._suggested_for == frozenset()
+
+
+# ---------------------------------------------------------------------- apagamento e retomada
+
+
+def advance(world, title, requester):
+    world.player.played.append(world.player.current)
+    world.player.current = world.player.last_track = track(title, requester)
+    world.player.song_started(world.player.current)
+
+
+@pytest.mark.regression
+async def test_the_resume_does_not_bring_back_the_taste_of_who_erased_their_data():
+    """PR 324 (CodeRabbit): a sessão gravada guarda quem pediu; a retomada refazia o gosto de quem já tinha apagado os dados."""
+    world = TasteWorld(current="Pedida", requester=2, similar=SIMILAR)
+    world.player.song_started(world.player.current)
+    advance(world, "Agora", 2)
+    world.service.forget_user(2)
+    advance(world, "Depois", 2)  # um pedido feito depois do apagamento conta
+    await world.settle()
+
+    world.player.rebuild_taste(world.player.played)
+    world.player.song_resumed(world.player.current)
+    await world.settle()
+
+    assert [(entry.song.title, entry.user_id) for entry in world.player.taste.asked] == [("Depois", 2)]
+    assert [song.title for song in world.player.taste.recent] == ["Pedida", "Agora", "Depois"]

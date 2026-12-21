@@ -80,6 +80,14 @@ class _RefreshPace:
         return True
 
 
+def _give_back(semaphore: asyncio.Semaphore, acquiring: asyncio.Future[bool]) -> None:
+    """Quem desistiu no meio da espera: a vaga que chegou volta, a que não chegou deixa de ser pedida."""
+    if acquiring.done() and not acquiring.cancelled():
+        semaphore.release()
+    else:
+        acquiring.cancel()
+
+
 class DeezerGate:
     def __init__(
         self,
@@ -96,6 +104,7 @@ class DeezerGate:
         self._not_autoplay = asyncio.Semaphore(AT_ONCE - 1)
         self._rest_until = 0.0
         self._rests = 0  # descansos seguidos, sem nenhuma resposta no meio
+        self._refresh_sent = float("-inf")  # a hora de saída da última lista em segundo plano
 
     async def ask(self, path: str, params: Mapping[str, Any], turn: Turn, wait_s: float) -> Mapping[str, Any]:
         """A resposta do Deezer. ``DeezerBusy``: em descanso, ou a vez não chegou em ``wait_s``. ``DeezerDown``: ele falhou ou recusou a pergunta."""
@@ -115,7 +124,9 @@ class DeezerGate:
             await self._wait_rest(turn, deadline)
             if not await self._turns.take(turn, max(0.0, deadline - self._clock())):
                 raise DeezerBusy
-            async with self._slot(turn):
+            async with self._slot(turn, deadline):
+                if turn is Turn.REFRESH:
+                    await self._space_refresh()
                 if not self._resting():  # a falha de outra pode ter aberto o descanso durante a espera
                     return await self._send(path, params, REFRESH_ANSWER_S if turn is Turn.REFRESH else ANSWER_S)
 
@@ -123,14 +134,46 @@ class DeezerGate:
         """Quantos segundos faltam para o fim do descanso."""
         return max(0.0, self._rest_until - self._clock())
 
+    async def _space_refresh(self) -> None:
+        """A ficha das listas é tirada na entrada; a espera pela vaga pode juntá-las. Aqui, no envio, elas seguem a 1 por segundo."""
+        now = self._clock()
+        # a hora é reservada antes da espera: duas nunca pegam a mesma
+        self._refresh_sent = max(now, self._refresh_sent + 1 / REFRESH_PER_S)
+        if self._refresh_sent > now:
+            await self._sleep(self._refresh_sent - now)
+
     @contextlib.asynccontextmanager
-    async def _slot(self, turn: Turn) -> AsyncIterator[None]:
-        if turn is Turn.AUTOPLAY:
-            async with self._slots:
-                yield
-            return
-        async with self._not_autoplay, self._slots:
+    async def _slot(self, turn: Turn, deadline: float) -> AsyncIterator[None]:
+        """Uma vaga até o prazo de ``ask``; ``DeezerBusy`` se ela não abre a tempo. O tempo da resposta conta à parte."""
+        semaphores = (self._slots,) if turn is Turn.AUTOPLAY else (self._not_autoplay, self._slots)
+        taken: list[asyncio.Semaphore] = []
+        try:
+            for semaphore in semaphores:
+                await self._take(semaphore, deadline)
+                taken.append(semaphore)
             yield
+        finally:
+            for semaphore in reversed(taken):
+                semaphore.release()
+
+    async def _take(self, semaphore: asyncio.Semaphore, deadline: float) -> None:
+        if not semaphore.locked():
+            await semaphore.acquire()
+            return
+        acquiring = asyncio.ensure_future(semaphore.acquire())
+        timer = asyncio.ensure_future(self._sleep(max(0.0, deadline - self._clock())))
+        try:
+            await asyncio.wait({acquiring, timer}, return_when=asyncio.FIRST_COMPLETED)
+            if not acquiring.done():
+                acquiring.cancel()
+                await asyncio.wait({acquiring})  # a vaga que chegou junto com o prazo vale
+        except BaseException:
+            _give_back(semaphore, acquiring)
+            raise
+        finally:
+            timer.cancel()
+        if acquiring.cancelled():
+            raise DeezerBusy
 
     def _resting(self) -> bool:
         return self.rest_left() > 0

@@ -200,7 +200,7 @@ LAST_RESORT_SLACK_MS = 60_000  # a versão do rádio ou a do clipe ainda é a m�
 def _rt_wrong_version(track, found) -> bool:
     """`found` é ao vivo, cover, karaokê ou alterada, e o pedido não é: "Evidências (Ao Vivo)" pedida pelo nome continua valendo."""
     asked = Track(getattr(track, "author", ""), getattr(track, "single_title", track.title))
-    return other_recording(asked, f"{found.title} {getattr(found, 'author', '')}")
+    return other_recording(asked, found.title, getattr(found, "author", ""))
 
 
 def _rt_last_resort(track, tracks, bot_id):

@@ -26,6 +26,7 @@ from empiremuse.rules.owner_shell import build_shell_env, mask_secrets, mask_sec
 from empiremuse.rules.release import Version, changelog_section, changelog_sections
 from empiremuse.rules.settings import validate_prefix
 from empiremuse.rules.usage import render_text
+from empiremuse.utils.music.models.player_taste import apply_group_taste
 from empiremuse.updater.git_flow import (
     EXIT_RESTART,
     Runner,
@@ -420,6 +421,7 @@ class Owner(commands.Cog):
     async def reloadconfig(self, ctx: Union[CustomContext, disnake.MessageInteraction]):
         self.bot.pool.config = self.bot.pool.load_cfg()
         self.bot.pool.refresh_default_static_skin()  # o ocioso V2 lê o padrão do pool, não o config
+        apply_group_taste(self.bot.pool)
 
         txt = "**As configurações do bot foram recarregadas com sucesso!**"
 
@@ -519,6 +521,7 @@ class Owner(commands.Cog):
 
         self.bot.pool.config = load_config()
         self.bot.pool.refresh_default_static_skin()
+        apply_group_taste(self.bot.pool)
 
         if isinstance(ctx, CustomContext):
             await ctx.send(embed=disnake.Embed(colour=self.bot.get_color(ctx.me), description=txt))

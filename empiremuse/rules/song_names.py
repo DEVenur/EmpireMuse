@@ -53,12 +53,30 @@ def _marks(text: str) -> set[str]:
     return {name for name, words in _MARKS.items() if words.search(text)}
 
 
-def other_recording(asked: Track, found: str) -> bool:
-    """``found`` é ao vivo, cover ou karaokê e o pedido não é. O nome da música e o do artista não contam: "Live Forever" não pede um ao vivo."""
-    name, artist, text = _plain(plain_title(asked.title)), _plain(asked.artist), _plain(found)
-    wanted = _plain(asked.title)
-    for known in filter(None, (name, artist)):
-        text, wanted = text.replace(known, " "), wanted.replace(known, " ")
+_NOT_WORD = re.compile(r"[\W_]+")
+
+
+def _words(text: str) -> str:
+    """O texto sem acento, caixa nem pontuação, uma palavra por espaço e com espaço nas pontas: "Live-Forever" e "Live Forever" são o mesmo nome."""
+    return f" {' '.join(_NOT_WORD.sub(' ', _plain(text)).split())} "
+
+
+def _without(text: str, known: str) -> str:
+    return text.replace(known, " ") if known.strip() else text
+
+
+def _without_artist(title: str, artist: str) -> str:
+    """O artista só sai como um lado de "Artista - Música": em "Lightning Crashes (Live)", da banda Live, o "live" é a gravação."""
+    sides = _DASH.split(title, maxsplit=1)
+    return " ".join(side for side in sides if len(sides) < 2 or artist_key(side) != artist_key(artist))
+
+
+def other_recording(asked: Track, found: str, by: str = "") -> bool:
+    """``found`` (o título, e ``by`` quem enviou) é ao vivo, cover ou karaokê e o pedido não é. O nome da música e o do artista não contam: "Live
+    Forever" não pede um ao vivo."""
+    name = _words(plain_title(asked.title))
+    text = _without(_words(_without_artist(found, asked.artist)), name) + _without(_words(by), _words(asked.artist))
+    wanted = _without(_words(_without_artist(asked.title, asked.artist)), name)
     return bool(_marks(text) - _marks(wanted))
 
 

@@ -67,10 +67,13 @@ class Turns:
         deadline = self._monotonic() + wait_s
         self._waiting[turn] += 1
         try:
+            last = False
             while not (self._first(turn) and self._bucket.try_acquire()):
-                if self._monotonic() >= deadline:
+                left = deadline - self._monotonic()
+                if last or left <= 0:
                     return False
-                await self._sleep(POLL_S)
+                last = left <= POLL_S  # a última tentativa é no prazo, nunca depois dele
+                await self._sleep(min(POLL_S, left))
             if turn is Turn.REFRESH:
                 self._passed = 0
             elif turn is Turn.SIMILAR and self._waiting[Turn.REFRESH]:

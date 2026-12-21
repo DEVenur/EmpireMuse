@@ -46,6 +46,22 @@ async def test_who_gives_up_spends_nothing_and_leaves_the_way_free():
     assert await turns.take(Turn.REFRESH, 0) is True
 
 
+@pytest.mark.regression
+async def test_the_last_try_is_at_the_deadline_never_after_it():
+    """PR 324 (CodeRabbit): a espera de 0,25 s passava do prazo, e a ficha que chegava depois dele ainda valia."""
+    clock = Clock()
+    clock.sleep = lambda seconds: _advance(clock, seconds)
+    turns = Turns(TokenBucket(1.0, 1.0, clock=clock), sleep=clock.sleep, monotonic=clock)
+    await turns.take(Turn.AUTOPLAY, 0)  # a única ficha
+
+    assert await turns.take(Turn.AUTOPLAY, 0.9) is False and clock.now == pytest.approx(1000.9)
+
+
+async def _advance(clock, seconds):
+    clock.now += seconds
+    await asyncio.sleep(0)
+
+
 async def test_a_screen_that_never_stops_asking_leaves_one_in_three_to_the_lists():
     """T-1127, M2: uma pessoa que trocava de música sem parar parava os mixes e as rádios."""
     clock, done = Clock(), []
