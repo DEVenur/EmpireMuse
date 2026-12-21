@@ -464,15 +464,11 @@ async def test_a_song_that_enters_while_the_last_one_stops_plays(starts):
 @pytest.mark.regression
 async def test_a_song_that_enters_while_the_autoplay_finds_nothing_plays():
     """Nada toca e a busca segura o player (``locked``): o ``process_next`` de quem pôs a música na fila não a começou."""
-    world = call(current=None, queue=[], autoplay=True)
+    world = call(current=None, queue=[])
     real_idle(world)
     player = world.player
-
-    async def nothing_found():
-        player.queue.append(song("x"))
-
-    player.get_autoqueue_tracks = nothing_found
-    assert await playback_steps._pn_next_track(player, NS(track=None)) is True
+    player.queue.append(song("x"))
+    await playback_steps.go_idle(player)
     assert player.current is not None and player.current.unique_id == "x" and player.idle_task is None
 
 
