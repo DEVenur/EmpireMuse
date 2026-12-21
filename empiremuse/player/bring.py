@@ -6,6 +6,7 @@ Os comandos criam o player com o ``inter`` antes de pedir (``Music.create_player
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional, Union
 
 import disnake
@@ -49,9 +50,18 @@ def join_refusal(bot: Any, guild: Any, voice: Any, guild_data: dict) -> Optional
     return None
 
 
-async def bring_player(pool: Any, actor: Actor, guild_id: int, *, checked: bool, now: float) -> Union[Call, Refused]:
+async def bring_player(
+    pool: Any,
+    actor: Actor,
+    guild_id: int,
+    *,
+    checked: bool,
+    now: float,
+    ready: Optional[Callable[[Any, Any], Awaitable[Any]]] = None,
+) -> Union[Call, Refused]:
     """O player que vai entrar na call de ``actor``: o do bot que ele já escolheu ou o do primeiro livre, criado aqui se não existe.
     Chamado com a vaga de criação do servidor. ``checked``: quem chama confere sozinho se o bot pode entrar.
+    ``ready(bot, call)``: o que falta conferir antes de criar o player; devolve o nó dele (sem isso, o melhor nó).
     Um player que perdeu a call não recebe pedido (núcleo 2): só conta como entrando o que acabou de conectar na mesma call."""
     from empiremuse.utils.music.checks import is_radio_only, pick_request_bot
 
@@ -87,7 +97,7 @@ async def bring_player(pool: Any, actor: Actor, guild_id: int, *, checked: bool,
                 return Refused("no_text_channel")
             cog = bot.get_cog("Music")
             try:
-                node = await cog.get_best_node(bot)
+                node = await (ready(bot, voice) if ready is not None else cog.get_best_node(bot))
             except GenericError:
                 return Refused("node_unavailable")
             if (member := guild.get_member(actor.user_id)) is None or member.voice is None:

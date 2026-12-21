@@ -269,12 +269,14 @@ async def test_over_a_live_radio_the_request_waits_for_the_confirmation(answer):
             raise RadioRefused("jukebox.radio.vote.opened")
         player.radio_mode, player.radio_epoch = None, 1
 
-    world.pool.radio.jukebox = NS(leave_for_music=AsyncMock(side_effect=leave))
+    world.pool.radio.jukebox = NS(
+        leave_for_music=AsyncMock(side_effect=leave), vote_view=lambda _: NS(votes=1, needed=2)
+    )
     result = await world.do.enqueue(ME, new(), leave_radio=answer != "unconfirmed")
     if answer == "leaves":
         assert isinstance(result, Done) and world.player.current.unique_id == "x"
     else:
-        expected = "radio_active:jukebox.radio.vote.opened" if answer == "vote" else "radio_confirm_required"
+        expected = "radio_active:vote_opened" if answer == "vote" else "radio_confirm_required"
         assert kind(result) == f"refused:{expected}" and world.player.done == [] and not world.player.queue
 
 

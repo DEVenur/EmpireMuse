@@ -524,7 +524,7 @@ class JukeboxStationMixin:
 
     # ------------------------------------------------------------------ estrela do player (§4.2)
 
-    async def toggle_station_favorite(self: JukeboxRadio, inter: Any, player: Any) -> tuple[str, dict[str, Any]]:
+    async def toggle_station_favorite(self: JukeboxRadio, user_id: int, player: Any) -> tuple[str, dict[str, Any]]:
         """A estrela do player com a estação tocando: ``custom_favorites`` do membro neste servidor, como no painel da 24 h (com ``g:``)."""
         from empiremuse.utils.radio.custom_favorites import MAX_CUSTOM_FAVORITES
         from empiremuse.utils.radio.premium import RadioUnavailable
@@ -536,7 +536,7 @@ class JukeboxStationMixin:
         if station is None:
             return "jukebox.station.not_found", {}
         try:
-            result = await self.hub.custom_favorites.toggle(player.guild.id, inter.author.id, station.id)
+            result = await self.hub.custom_favorites.toggle(player.guild.id, user_id, station.id)
         except RadioUnavailable:
             return "radio.owner.unavailable", {}
         return f"radio.panel.custom.favorite_{result.value}", {

@@ -226,7 +226,7 @@ class PlayerControllerMixin:
                     # confirma antes da gravação: a leitura e a escrita podem passar dos 3 s da interação
                     await req.interaction.response.defer(ephemeral=True, with_message=True)
                     try:
-                        key, fields = await toggle(req.interaction, req.player)
+                        key, fields = await toggle(req.interaction.author.id, req.player)
                     except Exception as error:  # noqa: BLE001 - banco fora, por exemplo: a resposta efêmera não fica "pensando"
                         logger.warning("Favorita da estação não gravada (%s)", type(error).__name__)
                         key, fields = "radio.owner.unavailable", {}

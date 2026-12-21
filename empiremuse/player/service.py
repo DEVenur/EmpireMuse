@@ -38,6 +38,7 @@ from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_que
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
 from empiremuse.player.queue_ops import QueueOps
+from empiremuse.player.radio_ops import RadioOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
 from empiremuse.rules.radio_mode import Actor as RadioActor
@@ -151,7 +152,7 @@ def in_radio(player: Any) -> bool:
     return getattr(player, "radio_mode", None) is not None
 
 
-class PlayerControlService(QueueOps, EnqueueOps):
+class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
     def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
         self.pool = pool
         self.now = now

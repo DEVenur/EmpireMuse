@@ -1,0 +1,219 @@
+"""A rádio ao vivo no lugar de uma música (núcleo 4b) e ``radio_play``/``radio_leave`` do serviço: a mesma porta do "Tocar na minha call"."""
+
+import asyncio
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+
+import pytest
+
+from empiremuse.player.radio_ops import CODES, radio_refusal
+from empiremuse.player.results import Actor, Done, Refused, Voted
+from empiremuse.player.service import PlayerControlService
+from empiremuse.player.track_queue import TrackQueue
+from empiremuse.rules.radio_mode import PlayerState, Target, over_songs, quorum
+from empiremuse.utils.radio import live_play
+from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
+from tests.cogs.test_jukebox_radio_mode import OTHER, UUID, World, member
+from tests.player.test_player_service import kind
+from tests.support.player_world import World as CallWorld
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
+
+ME = Actor(10, guild_id=1)
+
+
+def radio_world(monkeypatch, people=3, *, who="nobody", restrict=False, current="música"):
+    """A pessoa 10 pede como ``who``, numa call com ``people`` pessoas que ouve uma música."""
+    world = World(monkeypatch, humans=people)
+    world.channel.voice_states = {uid: m.voice for uid, m in world.members.items()}
+    world.guild.get_channel = lambda cid: world.channel
+    world.members[10].guild_permissions.administrator = who == "staff"
+    player = world.player(current=current, creator=10 if who == "creator" else 99, restrict=restrict)
+    player.queue, player.named_dj = TrackQueue([], epoch=1), {10} if who == "named" else set()
+    player.dj = {10} if who == "self_promoted" else set()
+    world.pool.radio = NS(jukebox=world.radio)
+    world.pool.player_control = PlayerControlService(world.pool, now=lambda: 0.0)
+    return world, player
+
+
+async def by_button(world, uuid=UUID):
+    try:
+        key, _ = await world.radio.request_live(world.inter(world.members[10]), uuid)
+    except RadioRefused as refused:
+        return kind(radio_refusal(refused))
+    return {"jukebox.radio.started": "done", "jukebox.radio.vote.opened": "vote"}[key]
+
+
+async def by_service(world, uuid=UUID):
+    return kind(await world.pool.player_control.radio_play(ME, uuid))
+
+
+RESTRICTED = "refused:forbidden:restricted"
+OVER_A_SONG = [
+    ("staff", "done", "done"),
+    ("named", "done", "done"),
+    ("creator", "vote", RESTRICTED),
+    ("self_promoted", "vote", RESTRICTED),
+    ("nobody", "vote", RESTRICTED),
+]
+
+
+@pytest.mark.parametrize("ask", [by_button, by_service])
+@pytest.mark.parametrize("restrict", [False, True], ids=["free", "restricted"])
+@pytest.mark.parametrize(("who", "free", "restricted"), OVER_A_SONG)
+async def test_only_a_real_dj_puts_a_radio_in_the_place_of_a_song(monkeypatch, who, free, restricted, restrict, ask):
+    world, player = radio_world(monkeypatch, who=who, restrict=restrict)
+    answer = await ask(world)
+    assert answer == (restricted if restrict else free)
+    assert (player.radio_mode is not None) is (answer == "done") and (player.radio_vote is not None) is (
+        answer == "vote"
+    )
+    assert player.current != "música" or answer != "done"
+
+
+@pytest.mark.parametrize("ask", [by_button, by_service])
+async def test_from_radio_to_radio_who_started_the_player_still_decides(monkeypatch, ask):
+    world, player = radio_world(monkeypatch, who="creator", current=None)
+    assert await ask(world) == "done"
+    world.clock.t += 60
+    assert await ask(world, OTHER) == "done" and player.radio_mode.uuid == OTHER
+
+
+@pytest.mark.parametrize(("over", "needed"), [("song", 5), ("radio", 3)])
+async def test_ten_people_need_half_of_the_call_only_over_a_song(monkeypatch, over, needed):
+    """``VOTE_SKIP_AMOUNT`` é 3: vale de rádio para rádio, nunca para tirar a música de uma call com 10 pessoas."""
+    world, player = radio_world(monkeypatch, 10, current="música" if over == "song" else None)
+    if over == "radio":
+        await by_service(world, OTHER)
+        world.clock.t += 60
+    asked = await world.pool.player_control.radio_play(ME, UUID)
+    assert asked == Voted("radio_play", 1, needed)
+    nonce = player.radio_vote.nonce
+    for voter in range(11, 10 + needed):
+        assert player.radio_mode is None or player.radio_mode.uuid == OTHER
+        await world.radio.vote_click(world.inter(world.members[voter]), nonce)
+    assert player.radio_mode.uuid == UUID and player.radio_vote is None
+
+
+@pytest.mark.parametrize(
+    ("state", "target", "over"),
+    [
+        (PlayerState(True, False, False), Target.LIVE, True),
+        (PlayerState(False, True, False), Target.LIVE, True),  # entre uma música e a próxima
+        (PlayerState(True, True, False, station=True), Target.LIVE, True),
+        (PlayerState(False, False, False), Target.LIVE, False),
+        (PlayerState(True, False, True), Target.LIVE, False),
+        (PlayerState(True, True, False), Target.STATION, False),  # a estação espera a música acabar
+        (PlayerState(True, False, True), Target.LEAVE, False),
+    ],
+)
+async def test_when_a_radio_takes_the_place_of_songs(state, target, over):
+    assert over_songs(state, target) is over
+
+
+@pytest.mark.parametrize(("humans", "needed"), [(0, 1), (1, 1), (2, 1), (9, 5), (10, 5), (21, 11)])
+async def test_without_a_cap_the_vote_needs_half_of_the_call(humans, needed):
+    assert quorum(humans, None) == needed
+
+
+async def test_the_song_that_starts_while_the_server_is_read_counts(monkeypatch):
+    world, player = radio_world(monkeypatch, who="creator", current=None)
+
+    async def read(*_, **__):
+        player.current = "música"
+        return {"djroles": []}
+
+    world.bot.get_data = read
+    assert await by_service(world) == "vote" and player.radio_mode is None
+
+
+# ---------------------------------------------------------------------- recusas e saída
+
+
+@pytest.mark.parametrize("ask", [by_button, by_service])
+@pytest.mark.parametrize(
+    ("prepare", "answer"),
+    [
+        (lambda w: setattr(w.hub.premium, "fresh", AsyncMock(return_value=None)), "radio_unavailable:no_premium"),
+        (lambda w: setattr(w.hub.manager, "running_in", lambda *_: ["24h"]), "radio_unavailable:has_24h"),
+        (lambda w: setattr(w.hub.health, "unavailable", lambda _: True), "radio_unavailable:station_down"),
+        (lambda w: w.bot.music.nodes.clear(), "node_unavailable"),
+        (lambda w: setattr(w.bot, "gateway_up", lambda _: False), "bot_unavailable"),
+    ],
+    ids=["premium", "24h", "station", "node", "gateway"],
+)
+async def test_what_a_radio_needs_is_refused_the_same_by_button_and_service(monkeypatch, prepare, answer, ask):
+    world, player = radio_world(monkeypatch, who="staff")
+    prepare(world)
+    assert await ask(world) == f"refused:{answer}"
+    assert player.current == "música" and player.radio_mode is None and world.relay.registered == []
+
+
+async def test_another_radio_right_after_waits_five_seconds(monkeypatch):
+    world, _ = radio_world(monkeypatch, who="staff")
+    assert await by_service(world) == "done"
+    refused = await world.pool.player_control.radio_play(ME, OTHER)
+    assert refused == Refused("cooldown", {"reason": "switch", "retry_after": 5})
+
+
+@pytest.mark.parametrize(
+    ("who", "restrict", "answer"),
+    [("creator", True, "done"), ("staff", False, "done"), ("nobody", False, "vote"), ("nobody", True, RESTRICTED)],
+)
+async def test_leaving_the_radio_follows_its_gate_and_leaves_the_player_idle(monkeypatch, who, restrict, answer):
+    world, player = radio_world(monkeypatch, who=who, current=None, restrict=restrict)
+    service = world.pool.player_control
+    assert kind(await service.radio_leave(ME)) == "refused:unchanged:not_in_radio"
+    assert await by_service(world) == "done"
+    left = await service.radio_leave(ME)
+    assert kind(left) == answer
+    assert (player.radio_mode is None) is (answer == "done") and world.idle == ([player] if answer == "done" else [])
+    if answer == "vote":
+        assert left == Voted("radio_leave", 1, 2)
+
+
+async def test_every_refusal_of_the_radio_has_a_code():
+    assert all(isinstance(radio_refusal(RadioRefused(key)), Refused) for key in CODES)
+    assert radio_refusal(RadioRefused("radio.owner.unavailable")).fields == {"reason": "unavailable"}
+
+
+# ---------------------------------------------------------------------- sem player: traz o bot
+
+
+def empty_call(monkeypatch, *, refuses=None):
+    world = CallWorld(people=2)
+    world.without_player()
+    monkeypatch.setattr(live_play, "local_node", lambda bot: "LOCAL")
+    check = AsyncMock(side_effect=RadioRefused(refuses) if refuses else None)
+    play = AsyncMock(return_value=("jukebox.radio.started", {"station": "Rádio Boa"}))
+    world.pool.radio.jukebox = NS(check_live=check, play_live=play)
+    return world, play
+
+
+@pytest.mark.parametrize("actor", [Actor(1, guild_id=1), Actor(1)], ids=["guild", "voice_only"])
+async def test_a_radio_without_a_player_brings_the_bot(monkeypatch, actor):
+    world, play = empty_call(monkeypatch)
+    result = await world.service.radio_play(actor, UUID)
+    assert isinstance(result, Done) and result.fields == {"station": "Rádio Boa"}
+    assert world.player.done == [("connect", 50)]
+    play.assert_awaited_once_with(world.people[1], world.player, UUID)
+
+
+async def test_two_radio_requests_at_once_bring_one_player(monkeypatch):
+    world, _ = empty_call(monkeypatch)
+    await asyncio.gather(*(world.service.radio_play(Actor(uid, guild_id=1), UUID) for uid in (1, 2)))
+    assert len(world.created) == 1
+
+
+async def test_a_refused_radio_creates_no_player(monkeypatch):
+    world, play = empty_call(monkeypatch, refuses="radio.refused.no_premium")
+    result = await world.service.radio_play(Actor(1, guild_id=1), UUID)
+    assert kind(result) == "refused:radio_unavailable:no_premium" and world.created == []
+    play.assert_not_awaited()
+
+
+async def test_a_deafened_person_opens_no_vote(monkeypatch):
+    world, player = radio_world(monkeypatch)
+    world.members[10] = deaf = member(10, world.channel, deaf=True)
+    world.channel.members[0] = deaf
+    assert await by_service(world) == "refused:forbidden:not_eligible" and player.radio_vote is None

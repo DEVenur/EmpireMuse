@@ -361,9 +361,9 @@ async def test_go_idle_does_nothing_on_a_closed_player():
 @pytest.mark.parametrize("surface", ["enter", "leave"])
 async def test_restricted_mode_refuses_a_member_in_the_controller(world, surface):
     world.add(member(11, world.channel))
-    player = world.player(current="música", creator=10, restrict=True)
+    player = world.player(current=None if surface == "leave" else "música", creator=10, restrict=True)
     if surface == "leave":
-        await world.radio.request_live(world.inter(world.members[10]), UUID)  # o criador entra em R
+        await world.radio.request_live(world.inter(world.members[10]), UUID)  # ocioso: entra direto em R
         call = world.radio.leave_for_music(world.members[11], player)
     else:
         call = world.radio.request_live(world.inter(world.members[11]), UUID)
@@ -695,7 +695,7 @@ async def test_the_leave_preview_only_picks_the_confirmation_text(world, who, hu
 
 @pytest.mark.critical
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("creator", "busy", "warns"), [(99, True, True), (10, True, False), (99, False, False)])
+@pytest.mark.parametrize(("creator", "busy", "warns"), [(99, True, True), (10, True, True), (99, False, False)])
 async def test_the_vote_warning_shows_only_when_the_click_would_open_a_vote(world, creator, busy, warns):
     world.add(member(11, world.channel))
     world.add(member(12, world.channel))

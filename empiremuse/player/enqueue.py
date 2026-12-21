@@ -13,11 +13,11 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from empiremuse.player import effects
 from empiremuse.player.authority import control_power, real_dj
-from empiremuse.player.bring import bring_player, join_voice
+from empiremuse.player.bring import join_voice
 from empiremuse.player.call import Call, resolve_call, voice_guild
 from empiremuse.player.queue_ops import NOT_DJ, refill, remember_undo
 from empiremuse.player.queue_rules import arrange, queue_limit
-from empiremuse.player.results import Actor, Done, Refused, Result
+from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 
 if TYPE_CHECKING:
     from empiremuse.player.control_lock import OnWait
@@ -54,6 +54,8 @@ class EnqueueOps:
     _creating: dict[int, asyncio.Lock]
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
+    _find_or_bring: Callable[..., Awaitable[Any]]
+    _leave_radio_by: Callable[..., Awaitable[Any]]
 
     def creating(self, guild_id: int) -> asyncio.Lock:
         """A vaga de criar o player do servidor: um pedido por vez."""
@@ -95,11 +97,7 @@ class EnqueueOps:
         if guild_id is None or found not in ("no_player", "not_in_voice"):
             return Refused(found)
         async with self.creating(guild_id):
-            # de novo: outro pedido pode ter trazido o bot enquanto este esperava a vaga
-            found = resolve_call(self.pool, actor.user_id, guild_id, bot_id=actor.bot_id)
-            if isinstance(found, Call):
-                return await self._add(found, *run)
-            call = await bring_player(self.pool, actor, guild_id, checked=connect is not None, now=self.now())
+            call = await self._find_or_bring(actor, guild_id, checked=connect is not None)
             return call if isinstance(call, Refused) else await self._add(call, *run)
 
     async def _drop_idle(self, guild_id: int, actor: Actor) -> None:
@@ -215,11 +213,8 @@ class EnqueueOps:
         return await self._commit(ctx, None, effect, promote=power.would_promote and bool(fresh()))
 
     async def _leave_live(self, ctx: Ctx) -> Optional[Refused]:
-        """A rádio ao vivo para pela porta dela: DJ na hora, os outros por votação."""
-        from empiremuse.utils.radio.jukebox_radio import Refused as RadioRefused
-
-        try:
-            await self.pool.radio.jukebox.leave_for_music(ctx.place.member, ctx.player)
-        except RadioRefused as refused:
-            return Refused("radio_active", {"reason": refused.key, **refused.fields})
-        return None
+        """A rádio ao vivo para pela porta dela: DJ na hora, os outros por votação (a música não entra enquanto ela não passa)."""
+        left = await self._leave_radio_by(self.pool.radio.jukebox.leave_for_music, ctx.player, ctx.place.member)
+        if isinstance(left, Voted):
+            return Refused("radio_active", {"reason": "vote_opened", "votes": left.votes, "needed": left.needed})
+        return left

@@ -360,7 +360,7 @@ async def test_the_autoplay_button_turns_the_station_off(world):
 @pytest.mark.asyncio
 async def test_the_player_star_saves_the_station_in_the_members_server_favorites(world):
     player = await started(world)
-    key, fields = await world.radio.toggle_station_favorite(world.inter(world.members[10]), player)
+    key, fields = await world.radio.toggle_station_favorite(10, player)
     assert key == "radio.panel.custom.favorite_added" and fields["max"] == 24
     world.hub.custom_favorites.toggle.assert_awaited_once_with(
         1, 10, ROCK

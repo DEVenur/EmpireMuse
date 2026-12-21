@@ -609,8 +609,7 @@ async def test_the_player_star_in_radio_mode_toggles_my_live_favorite_by_the_pla
     effect = {"not_found": FavoriteNotFound(), "unavailable": RadioUnavailable()}.get(outcome)
     toggle = AsyncMock(side_effect=effect) if effect else AsyncMock(return_value=Toggled[outcome])
     world.hub.user_favorites = NS(toggle_station=toggle)
-    clicker = world.inter(world.members[10])
-    key, _ = await world.radio.toggle_favorite(clicker, player)
+    key, _ = await world.radio.toggle_favorite(10, player)
     assert key == expected
     toggle.assert_awaited_once_with(10, UUID)  # o uuid vem do player, a identidade da interação
 
