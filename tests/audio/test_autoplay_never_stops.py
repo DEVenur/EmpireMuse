@@ -19,14 +19,14 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.critical, pytest.mark.regression]
 
 OWN = "Recomendada pela fonte"
 SIMILAR = "Parecida"
-# fonte: (o link, o Last.fm pode saber dela, ela tem recomendações próprias)
+# fonte: (o link, com um id no formato do site; o Last.fm pode saber dela, ela tem recomendações próprias)
 SOURCES = {
-    "spotify": ("https://open.spotify.com/track/{}", True, False),
-    "applemusic": ("https://music.apple.com/br/album/x/1?i={}", True, False),
+    "spotify": ("https://open.spotify.com/track/7ouMYWpwJ422jRcDASZ{}", True, False),
+    "applemusic": ("https://music.apple.com/br/album/x/1440650711?i=1440651{}", True, False),
     "http": ("https://cdn.example.com/{}.mp3", False, False),
-    "youtube": ("https://www.youtube.com/watch?v={}", True, False),
-    "youtube_native": ("https://www.youtube.com/watch?v={}", True, True),
-    "deezer": ("https://www.deezer.com/track/{}", True, True),
+    "youtube": ("https://www.youtube.com/watch?v=dQw4w9Wg{}", True, False),
+    "youtube_native": ("https://www.youtube.com/watch?v=dQw4w9Wg{}", True, True),
+    "deezer": ("https://www.deezer.com/track/3135{}", True, True),
     "soundcloud": ("https://soundcloud.com/artista/{}", True, True),
 }
 
@@ -66,7 +66,7 @@ class Sites(TasteWorld):
         return [by(artist, refused), by(artist, f"Outra de {refused}")]
 
     def plays_and_is_refused(self, title):
-        link = SOURCES[self.source][0].format(title)
+        link = SOURCES[self.source][0].format(100 + len(self.player.played))
         song = track(title, uri=link, source=self.source.removesuffix("_native"))
         song.ytid = title if self.source.startswith("youtube") else None
         self.player.current = self.player.last_track = song
