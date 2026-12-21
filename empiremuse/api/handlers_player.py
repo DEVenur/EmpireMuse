@@ -136,7 +136,7 @@ class PlayerQueueHandler(PlayerWriteHandler):
             raise not_found()
         entered: list[Done] = []
 
-        async def on_queue(result: Any) -> None:
+        async def on_queue(_player: Any, result: Done) -> None:
             entered.append(result)
 
         try:

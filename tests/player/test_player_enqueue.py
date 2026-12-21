@@ -3,7 +3,7 @@ As mesmas regras valem por cada porta das pessoas (``/play``, botões do embed, 
 
 import asyncio
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import disnake
 import pytest
@@ -23,7 +23,7 @@ from empiremuse.utils.radio.jukebox_radio import Refused as RadioRefused
 from tests.player.test_player_queue_ops import ME, NOT_DJ, OTHER, queue_of, queue_world
 from tests.player.test_player_races import started
 from tests.player.test_player_service import kind
-from tests.support.player_world import World, song
+from tests.support.player_world import Player, World, song
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
 
@@ -169,7 +169,7 @@ def between_songs(world):
 async def test_playing_now_checks_the_song_and_the_person_again_after_the_answer(change, playing, queue, done):
     """A música pedida nunca é pulada, e a atual só termina se ainda é a mesma e quem pediu ainda está na call."""
     world = queue_world()
-    result = await world.do.enqueue(ME, new(), now=True, announce=AsyncMock(side_effect=lambda _: change(world)))
+    result = await world.do.enqueue(ME, new(), now=True, announce=AsyncMock(side_effect=lambda *_: change(world)))
     assert isinstance(result, Done) and result.track_id == playing
     assert (world.player.current.unique_id, queue_of(world), world.player.done) == (playing, queue, done)
 
@@ -254,6 +254,37 @@ def play(world, *, force="no", position=0):
     req.guild, req.bot, req.player, req.tracks = world.guild, world.bot, world.player, song("x")
     req.embed, req.embed_description, req.radio_epoch = disnake.Embed(), "", world.player.radio_epoch
     return cog._play_enqueue(req)
+
+
+@pytest.mark.regression
+async def test_a_request_answers_for_the_player_that_received_it():
+    """O player de quando o ``/play`` começou saiu durante a busca da capa, e outro já está no lugar dele."""
+    world = World(people=2)
+    old, cog = world.player, world.cog(Music)
+
+    async def artwork(req):
+        world.without_player()
+        world.player = world.bot.music.players[1] = Player(world, None, [], channel_id=None, player_creator=1)
+
+    req = PlayState(
+        inter=world.inter(1),
+        query="x",
+        position=0,
+        force_play="no",
+        mix=False,
+        manual_selection=False,
+        options=False,
+        server=None,
+        manual_bot_choice="no",
+    )
+    req.guild, req.bot, req.player, req.tracks = world.guild, world.bot, old, NS(tracks=new())
+    req.embed, req.embed_description, req.log_text, connected = disnake.Embed(), "", "", []
+    world.pool.erasure_tombstones, cog._play_playlist_artwork = NS(now=lambda: 1.0), artwork
+    cog._play_embed, cog._play_reply, cog.log_request = Mock(), AsyncMock(), Mock()
+    cog._play_connect = AsyncMock(side_effect=lambda req: connected.append(req.player))
+    await cog._play_enqueue(req)
+    assert world.player is not old and connected == [world.player]
+    assert cog.log_request.call_args.args[0] is world.player
 
 
 async def embed(world, control):
@@ -505,7 +536,7 @@ async def test_a_player_stopped_during_the_answer_does_not_connect():
     world = World(people=2)
     world.without_player()
 
-    async def announce(_):
+    async def announce(*_):
         await world.player.destroy()
         await world.player.closing
 

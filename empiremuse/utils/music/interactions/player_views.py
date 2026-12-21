@@ -368,7 +368,7 @@ class QueueInteraction(disnake.ui.View):
             if update_inter:
                 self.update_pages()
                 self.update_embed()
-                if self.message:
+                if self.message and not interaction.response.is_done():  # a espera de outra ação já adiou a resposta
                     await interaction.response.edit_message(embed=self.embed, view=self)
                 else:
                     await interaction.edit_original_message(embed=self.embed, view=self)

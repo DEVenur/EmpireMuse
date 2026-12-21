@@ -221,13 +221,16 @@ class QueueOps:
             source = player.queue_autoplay if undo.autoplay else player.queue
             room = suggestions_room(source) if undo.autoplay else await self.room(ctx)
 
-            async def effect() -> None:
+            async def effect() -> Optional[Refused]:
+                if player.queue_undo is not undo or undo.radio_epoch != player.radio_epoch:
+                    return Refused("undo_expired")  # apagado, trocado ou de antes de uma rádio, durante a última espera
                 tracks, added, skipped = restore(list(source), undo, room)
                 refill(source, tracks)
                 player.queue_undo = None
                 ctx.fields.update(added=added, skipped=skipped)
                 if player.current is None and player.queue:
                     await player.process_next()
+                return None
 
             return await self._commit(ctx, None, effect)
 

@@ -151,7 +151,7 @@ class RadioOps:
         left = await self._leave_radio_by(self.pool.radio.jukebox.leave, call.player, place.member)
         if not isinstance(left, Refused):
             self._changed()
-        return left or Done(None, call.player.queue.version)
+        return left or Done(getattr(call.player.current, "unique_id", None), call.player.queue.version)
 
     async def _leave_radio_by(self, leave: Callable[..., Awaitable[None]], player: Any, member: Any) -> Any:
         """Sai da rádio pela porta dela: ``None`` se saiu, a votação aberta ou a recusa."""

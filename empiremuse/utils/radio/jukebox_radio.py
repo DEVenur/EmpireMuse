@@ -439,10 +439,11 @@ class JukeboxRadio(JukeboxStationMixin):
         player.radio_switched_at = self.now()
         _changed(player)
         try:
-            await self._drop_vote(player)  # uma transição real anula o voto aberto e fecha a mensagem dele (m2, MI1)
+            # a sessão de antes acaba antes da primeira espera: um cancelamento nela não a deixa aberta
             if previous is not None:
                 self._cancel_tasks(previous)
                 await self._revoke(previous)
+            await self._drop_vote(player)  # uma transição real anula o voto aberto e fecha a mensagem dele (m2, MI1)
             player.votes = SongVotes()  # também os que chegaram durante as esperas acima
             if player.radio_mode is not mode:
                 raise Refused("jukebox.radio.player_closed")  # o player foi destruído durante a limpeza
@@ -576,9 +577,9 @@ class JukeboxRadio(JukeboxStationMixin):
         self._bump(player)  # ainda em R: os votos dela caem aqui
         if player.radio_mode is mode:
             player.radio_mode = None
-        await self._drop_vote(player)
         self._cancel_tasks(mode)
-        await self._revoke(mode)
+        await self._revoke(mode)  # antes da mensagem do voto, que espera o Discord e pode ser cancelada
+        await self._drop_vote(player)
         _changed(player)
 
     async def _to_idle(self, player: Any, mode: Optional[RadioMode] = None) -> None:
@@ -674,10 +675,10 @@ class JukeboxRadio(JukeboxStationMixin):
         mode, player.radio_mode = player.radio_mode, None
         player.station = None
         self._bump(player)
-        await self._drop_vote(player)
         if mode is not None:
             self._cancel_tasks(mode)
             await self._revoke(mode)
+        await self._drop_vote(player)
 
     # ------------------------------------------------------------------ visão (§1.5.1)
 
@@ -874,8 +875,9 @@ class JukeboxRadio(JukeboxStationMixin):
             if vote.target is Target.LIVE and vote.uuid is not None:
                 await self._entry_checks(player.guild.id, channel_id, player.bot)
                 station = await self._look_up(vote.author_id, vote.uuid, self.hub.directory.fresh_for_play)
-                if not vote.uncapped and self._over_songs(player, vote) and not self._passes(player, vote):
-                    raise Refused("jukebox.radio.vote.expired")  # a call não votou tirar as músicas que entraram agora
+                if not self._passes(player, vote):
+                    # durante as leituras alguém que votou saiu, ou entraram músicas que a call não votou tirar
+                    raise Refused("jukebox.radio.vote.expired")
                 await self._start(player, station, starter_id=vote.author_id, place_node=vote.place_node)
                 text = jukebox_ui.vote_passed_live(tr, station.name)
             elif vote.target is Target.STATION and vote.uuid is not None:
