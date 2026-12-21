@@ -780,8 +780,8 @@ class BotPool:
                 await player_control.aclose()
         except Exception as exc:  # noqa: BLE001 - só o tipo
             logger.warning("Falha ao fechar o serviço do player no encerramento (%s)", type(exc).__name__)
-        if self.mixes is not None:
-            self.mixes.stop()
+        if (mixes := getattr(self, "mixes", None)) is not None:  # a montagem em segundo plano dos mixes da home
+            mixes.stop()
         try:  # as capas do player no painel e na Activity, que usam o mesmo processo isolado
             if (player_covers := getattr(self, "player_covers", None)) is not None:
                 await player_covers.aclose()

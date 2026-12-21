@@ -659,5 +659,5 @@ class PlaylistsOffTest(PlaylistCase):
         assert self.api("PUT", "/playlists/favorites", session=self.mine, body={"on": True}).code == 404
         assert self.api("POST", "/playlists/favorites/check", session=self.mine, body={"refs": ["a"]}).code == 404
         self.pool.bots = [SimpleNamespace(application_id="123456789012345678", is_ready=lambda: True)]
-        self.pool.last_fm = None
+        self.pool.similar_songs = SimpleNamespace(configured=False)
         assert "player-playlists" not in body_of(self.api("GET", "/meta"))["features"]
