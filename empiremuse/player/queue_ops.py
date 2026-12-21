@@ -13,7 +13,16 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from empiremuse.player.authority import real_dj
 from empiremuse.player.results import Refused, Result
-from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, UNDO_WINDOW_S, Undo, owns, placed, queue_room, restore
+from empiremuse.player.queue_rules import (
+    MAX_QUEUE_TECHNICAL,
+    UNDO_WINDOW_S,
+    Undo,
+    owns,
+    placed,
+    queue_limit,
+    queue_room,
+    restore,
+)
 
 if TYPE_CHECKING:
     from empiremuse.player.control_lock import OnWait
@@ -29,11 +38,48 @@ def queue_changed(player: Any) -> Refused:
     return Refused("queue_changed", {"queue_version": player.queue.version})
 
 
+async def songs_limit(ctx: Ctx) -> int:
+    """Quantas músicas a fila aceita neste pedido."""
+    option = ctx.call.bot.config["QUEUE_MAX_ENTRIES"]
+    return queue_limit(option, owner=option > 0 and await ctx.call.bot.is_owner(ctx.place.member))
+
+
+def confirm_leaving(player: Any) -> Refused:
+    """A rádio só para com a confirmação da pessoa. A versão da fila diz de que player é a pergunta: devolvida em ``expected_queue``, a
+    confirmação não vale para o de outra call."""
+    return Refused("radio_confirm_required", {"queue_version": player.queue.version})
+
+
 def refill(items: Any, tracks: Iterable[Any]) -> None:
     """Troca o conteúdo da fila sem trocar a fila (quem espera uma versão dela vê que mudou)."""
     tracks = list(tracks)
     items.clear()
     items.extend(tracks)
+
+
+Gone = list[tuple[Any, int, Any]]  # o que saiu do histórico: a lista, o lugar e a música
+
+
+def forget_history(player: Any, ids: set[str]) -> Gone:
+    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só. Devolve o que saiu, para o
+    ``back_to_history``."""
+    gone: Gone = []
+    for items in (player.played, player.failed_tracks):
+        found = [(items, position, track) for position, track in enumerate(items) if track.unique_id in ids]
+        if found:
+            refill(items, [track for track in items if track.unique_id not in ids])
+            gone += found
+    return gone
+
+
+def back_to_history(gone: Gone, ids: set[str]) -> None:
+    """As músicas ``ids`` voltam ao lugar em que estavam, contado sem as que não voltam."""
+    for items, position, track in gone:
+        if track.unique_id in ids:
+            lost = sum(old is items and at < position and other.unique_id not in ids for old, at, other in gone)
+            tracks = list(items)
+            tracks.insert(position - lost, track)
+            refill(items, tracks)
 
 
 def list_with(player: Any, track_ids: Collection[str]) -> tuple[Any, bool]:
@@ -71,6 +117,7 @@ class QueueOps:
     now: Callable[[], float]
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
+    forget_requests: Callable[[int], None]
 
     async def queue_remove(self, actor: Actor, track_ids: Collection[str], *, on_wait: OnWait = None) -> Result:
         """Tira estas músicas; se uma delas não é de quem pede e ele não é DJ de verdade, nenhuma sai."""
@@ -243,7 +290,9 @@ class QueueOps:
         return queue_room(len(ctx.player.queue), option, owner=owner)
 
     def forget_user(self, user_id: int) -> None:
-        """O apagamento de dados da pessoa: some a volta que ela tinha e a que guarda músicas pedidas por ela (PT-33)."""
+        """O apagamento de dados da pessoa: some a volta que ela tinha, a que guarda músicas pedidas por ela e os pedidos dela que
+        esperam o DJ (PT-33)."""
+        self.forget_requests(user_id)
         for bot in self.pool.get_all_bots():
             for player in list(bot.music.players.values()):
                 undo = getattr(player, "queue_undo", None)

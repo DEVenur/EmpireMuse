@@ -84,6 +84,9 @@ class SpecChecker:
         elif "image/png" in content:  # o logo: o que o arquivo promete é um PNG (assinatura e tipo)
             assert response.headers["Content-Type"] == "image/png", key
             assert response.body.startswith(b"\x89PNG\r\n\x1a\n"), key
+        elif "image/webp" in content:  # a capa do player
+            assert response.headers["Content-Type"] == "image/webp", key
+            assert response.body[:4] == b"RIFF" and response.body[8:12] == b"WEBP", key
         else:
             assert response.headers["Content-Type"].startswith("application/json"), key
             self.validate(content["application/json"]["schema"], body_of(response))

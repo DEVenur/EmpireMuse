@@ -22,6 +22,9 @@ from empiremuse.panel.services.radio_stations import StationsPage
 from empiremuse.panel.services.service import SettingsService
 from empiremuse.panel.services.tokens import SignedTokens
 from empiremuse.panel.sessions import ActivitySessionStore, SessionStore
+from empiremuse.player.refs import RefStore
+from empiremuse.player.search import PlayerSearch
+from empiremuse.utils.music.player_covers import PlayerCovers
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,9 @@ class ApiContext:
     jukebox_service: JukeboxService  # preso à subchave ``jukebox`` (``api/signing.py``), nunca à ``cookie_secret``
     radio_setup_service: RadioSetupService  # preso à subchave ``radio_reset``
     member_authorizer: MemberAuthorizer  # T-660: a decisão de MEMBRO (cache e orçamento próprios; nunca a de gerente)
+    player_refs: RefStore  # as músicas que cada pessoa achou pela busca e por link
+    player_search: PlayerSearch
+    player_covers: PlayerCovers
     live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 
     def iso_at(self, store_instant: float) -> str:

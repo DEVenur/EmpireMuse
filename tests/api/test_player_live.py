@@ -10,8 +10,10 @@ import pytest
 
 from empiremuse.api import live
 from empiremuse.api.live import LinkClosed
+from empiremuse.player import call as player_call
 from empiremuse.player import snapshot
 from empiremuse.utils.user_ban import UserBans
+from tests.api.test_openapi_contract import SpecChecker, load_spec
 from tests.player.test_player_gateway import CALL, Pool, event, shard_guild
 from tests.support.live_panel import OLD_KEY, Panel
 from tests.support.live_world import LivePlayer, LiveWorld, join_pools, tune
@@ -633,7 +635,7 @@ async def test_a_settings_read_that_fails_keeps_the_last_value_and_is_tried_agai
     before, works = panel.got(sub)[-1]["can"], world.bot.get_data
     broken = AsyncMock(side_effect=RuntimeError("fora"))
     if problem == "deadline":
-        monkeypatch.setattr(live, "GUILD_DATA_DEADLINE_S", 0)
+        monkeypatch.setattr(player_call, "GUILD_DATA_DEADLINE_S", 0)
         broken = AsyncMock(side_effect=hangs)
     world.bot.get_data = broken
 
@@ -658,7 +660,7 @@ async def test_a_new_player_goes_out_without_dj_roles_when_the_first_read_fails(
     world.people[1].roles = [NS(id=777)]
     world.bot.get_data = AsyncMock(side_effect=RuntimeError("fora"))
     if problem == "deadline":
-        monkeypatch.setattr(live, "GUILD_DATA_DEADLINE_S", 0)
+        monkeypatch.setattr(player_call, "GUILD_DATA_DEADLINE_S", 0)
         world.bot.get_data = hangs
     panel = Panel(world.pool)
     sub = panel.open(panel.login(1))
@@ -832,3 +834,80 @@ async def test_a_hundred_slow_clients_hold_one_message_and_then_get_the_latest_s
     assert max(size for _, size in held) < 256 * 1024
     assert all(panel.got(sub)[0]["modes"]["volume"] == 100 for sub in subs)
     assert len(json.dumps(panel.link.feeds[world.player].sections)) < 256 * 1024
+
+
+# ------------------------------------------------------------------ os pedidos que esperam o DJ
+
+
+async def asking(**kw):
+    """A pessoa 1 é DJ só pelo cargo e a 2 pede uma música, com a aprovação ligada."""
+    world = LiveWorld(dj_role={1}, **kw)
+    world.bot.get_data.return_value = {**world.bot.get_data.return_value, "queue_approval": True}
+    world.service.sleep = AsyncMock(side_effect=asyncio.CancelledError)  # o prazo dos pedidos não passa aqui
+    await world.service.enqueue(live_actor(2), [tune("x", 2)])
+    return await watching(world)
+
+
+@pytest.mark.regression
+async def test_the_requests_of_others_do_not_go_out_with_old_settings():
+    world, panel, sub = await asking()
+    works, broken = world.bot.get_data, AsyncMock(side_effect=RuntimeError("fora"))
+    world.bot.get_data = broken
+    await panel.tick(live.ROLES_KNOWN_S + 1)
+    hidden = panel.got(sub)[-1]["requests"]
+    world.bot.get_data = works
+    await world.service.enqueue(live_actor(3), [tune("y", 3)])
+    world.bot.get_data = broken
+    await panel.tick()
+    kept = panel.kinds(sub)
+    world.player.named_dj.add(1)  # este poder não vem da configuração
+    await panel.tick()
+    named = panel.got(sub)[-1]["requests"]
+    world.player.named_dj.clear()
+    world.bot.get_data = works
+    await panel.tick()
+    await panel.tick()
+
+    assert (hidden, kept, len(named)) == ([], [], 2)
+    assert len(panel.got(sub)[-1]["requests"]) == 2
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("quiet_s", [4.5, 20], ids=["between_reads", "after_an_outage"])
+async def test_a_read_that_ends_while_a_frame_leaves_does_not_make_the_old_roles_new(quiet_s):
+    """O cargo de DJ saiu da configuração: a leitura nova acaba no meio da rodada, que ainda leva os cargos da velha."""
+    world = LiveWorld(dj_role={1})
+    settings = {**world.bot.get_data.return_value, "queue_approval": True}
+    world.bot.get_data.return_value = settings
+    world.service.sleep = AsyncMock(side_effect=asyncio.CancelledError)
+    world, panel, sub = await watching(world)
+    send = panel.link._send
+
+    async def slow(text):
+        await panel.settle()
+        await send(text)
+
+    panel.link._send = slow
+    if quiet_s > live.GUILD_DATA_S:
+        world.bot.get_data = AsyncMock(side_effect=RuntimeError("fora"))
+    await panel.tick(quiet_s)
+    panel.got(sub)
+    world.bot.get_data = AsyncMock(return_value={**settings, "djroles": []})
+    await world.service.enqueue(live_actor(2), [tune("x", 2)])
+    change_everything(world)
+    for _ in range(3):
+        await panel.tick(0.1)
+
+    assert world.bot.get_data.await_count
+    assert [m["requests"] for m in panel.got(sub) if m.get("requests")] == []
+
+
+@pytest.mark.regression
+async def test_the_message_about_the_person_with_requests_follows_the_contract():
+    world, panel, sub = await asking()
+    await world.service.enqueue(live_actor(3), [tune("y", 3)])
+    await panel.tick()
+    (me,) = panel.got(sub)
+
+    assert (me["type"], len(me["requests"])) == ("me", 2)
+    SpecChecker(load_spec()).validate({"$ref": "#/components/schemas/PlayerStreamFrame"}, {"to": [sub], **me})

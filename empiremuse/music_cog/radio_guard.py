@@ -8,7 +8,8 @@ nada. Em R, antes de qualquer efeito, o autor vê o passo de confirmação (desv
 - variante B (membro, com votação): "Abrir votação" / "Cancelar" (plano B: o voto decide só sair de R; se passar, ele pede de novo);
 - sem confirmação, recusa direta: modo restrito, votação já aberta, autor em espera.
 
-A prévia só escolhe o texto. O clique refaz a porta por ``jukebox_radio.leave_for_music``, sob o lock [s3]. Só o autor responde, o alvo nunca vai
+A prévia só escolhe o texto. Quem decide e para a rádio é o ``enqueue`` (``jukebox_radio.leave_for_music``, sob o lock [s3]), no mesmo passo
+em que a música entra: um pedido recusado, ou que abre a votação, nunca para a rádio. Só o autor responde, o alvo nunca vai
 no ``custom_id`` e a espera é a do ``wait_for`` que o ``play`` já usa (45 s). Quem esperou foi só o autor, na própria corrotina: nada fica guardado
 para os outros votarem.
 """
@@ -16,13 +17,14 @@ para os outros votarem.
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import disnake
 
 from empiremuse.player.preparing import request_of
-from empiremuse.player.results import Actor
+from empiremuse.player.results import Actor, Done, Refused
 from empiremuse.utils.music.errors import GenericError
 
 logger = logging.getLogger(__name__)
@@ -171,6 +173,17 @@ async def ask_leave_radio(
     return True
 
 
+@dataclass(frozen=True)
+class RadioPass:
+    """Um pedido que pode seguir. ``epoch``: o ``radio_epoch`` do player quando a pessoa respondeu; outra rádio desde então descarta o
+    pedido. ``click``: ela confirmou que a rádio pare, e o passo fica aberto até se saber o que aconteceu. ``player``: o que perguntou; o
+    ``epoch`` só conta as rádios dele, então a resposta não vale para outro que tomou o lugar."""
+
+    epoch: Optional[int] = None
+    click: Any = None
+    player: Any = field(default=None, compare=False, repr=False)
+
+
 async def confirm_leave_radio(
     pool: Any,
     bot: Any,
@@ -179,24 +192,19 @@ async def confirm_leave_radio(
     *,
     wait_for: Optional[Callable[..., Awaitable[Any]]] = None,
     clock: Callable[[], float] = time.monotonic,
-    stopped_key: str = "jukebox.radio.leave.stopped",
-    now: bool = False,
-) -> bool:
-    """``True`` = o pedido segue (fora de R, a rádio parou, ou já tinha parado). ``False`` = parar em silêncio (cancelado, expirado, votação
-    aberta ou recusa no clique: a mensagem já disse), e o pedido não promove ninguém a DJ. ``GenericError`` = recusa direta, sem confirmação.
-    ``now``: o pedido é "tocar agora". No clique e antes de a rádio parar, o serviço confere o pedido e gasta o intervalo dele: um pedido
-    recusado levanta o erro dele e a rádio continua."""
+) -> Optional[RadioPass]:
+    """Só pergunta: quem para a rádio é o ``enqueue``, no mesmo passo em que a música entra (``enqueue_songs``). ``None`` = parar em
+    silêncio (cancelado, expirado ou player encerrado: a mensagem já disse), e o pedido não promove ninguém a DJ. ``GenericError`` =
+    recusa direta, sem confirmação."""
     from empiremuse.utils.music.checks import drop_dj
 
-    proceed = await _leave_radio(
-        pool, bot, inter, player, wait_for=wait_for, clock=clock, stopped_key=stopped_key, now=now
-    )
-    if not proceed:
+    passed = await _ask_for_song(pool, bot, inter, player, wait_for=wait_for, clock=clock)
+    if passed is None:
         drop_dj(inter)
-    return proceed
+    return passed
 
 
-async def _leave_radio(
+async def _ask_for_song(
     pool: Any,
     bot: Any,
     inter: Any,
@@ -204,50 +212,39 @@ async def _leave_radio(
     *,
     wait_for: Optional[Callable[..., Awaitable[Any]]],
     clock: Callable[[], float],
-    stopped_key: str,
-    now: bool,
-) -> bool:
-    from empiremuse.music_cog.player_control import refusal
+) -> Optional[RadioPass]:
     from empiremuse.rules.radio_mode import Decision
-    from empiremuse.utils.radio.jukebox_radio import Refused
+    from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 
     jukebox = getattr(getattr(pool, "radio", None), "jukebox", None)
     if jukebox is None or getattr(player, "radio_mode", None) is None:
-        return True
+        return RadioPass(getattr(player, "radio_epoch", None), player=player)
     tr = player.tr
     member = player.guild.get_member(inter.author.id) or inter.author
+    if await pool.player_control.needs_approval(player, member):
+        # o pedido vai esperar o DJ, e um pedido assim não para a rádio
+        return RadioPass(player.radio_epoch, player=player)
     try:
         decision = await jukebox.leave_preview(member, player)
-    except Refused as refused:
+    except RadioRefused as refused:
         key, fields = refused.key, refused.fields  # só a chave e os campos do controlador, nunca o texto de uma exceção
     else:
         key, fields = "", {}
     if key:
         raise GenericError(tr(key, **fields))
     if decision is None:
-        return True
+        return RadioPass(player.radio_epoch, player=player)
     click = await _ask(pool, bot, inter, player, member, decision is Decision.VOTE, wait_for=wait_for, clock=clock)
     if click is None:
-        return False
-    if player.radio_mode is None:
-        # a rádio acabou nos 45 s; se o player foi destruído no meio, o pedido não segue sobre ele (Sentinela N1)
-        alive = _alive(player)
-        return await _close_and_fence(
-            click, player, tr("jukebox.radio.leave.already_off" if alive else "jukebox.radio.player_closed"), alive
-        )
-    actor = Actor(inter.author.id, "command", player.guild.id, player.bot.user.id)
-    if refused_song := await pool.player_control.admit(actor, request_of(inter), now=now):
-        await _close(click, tr("jukebox.radio.leave.cancelled"), clicked=True)
-        raise refusal(tr, refused_song, inter=inter)
-    try:
-        await jukebox.leave_for_music(click.author, player)  # a porta de verdade, refeita sob o lock
-    except Refused as refused:
-        key, fields = refused.key, refused.fields
-    else:
-        alive = _alive(player)  # destruído na espera do lock: ``forget`` zerou o modo e a porta não segue (Crivo S-2)
-        return await _close_and_fence(click, player, tr(stopped_key if alive else "jukebox.radio.player_closed"), alive)
-    await _close(click, tr(key, **fields), clicked=True)
-    return False
+        return None
+    if player.radio_mode is not None:
+        return RadioPass(player.radio_epoch, click, player)
+    # a rádio acabou nos 45 s; se o player foi destruído no meio, o pedido não segue sobre ele (Sentinela N1)
+    passed = RadioPass(player.radio_epoch, player=player) if _alive(player) else None
+    await _close(
+        click, tr("jukebox.radio.leave.already_off" if passed else "jukebox.radio.player_closed"), clicked=True
+    )
+    return passed
 
 
 def _alive(player: Any) -> bool:
@@ -255,21 +252,69 @@ def _alive(player: Any) -> bool:
     return not player.is_closing and player.bot.music.players.get(player.guild.id) is player
 
 
-async def _close_and_fence(click: Any, player: Any, text: str, proceed: bool) -> bool:
-    """Fecha o passo e devolve ``proceed``. O epoch é lido ANTES do ``_close`` (sem ``await`` desde a porta): se outro membro pôs o player
-    em R durante a edição, o pedido é descartado com o aviso (Crivo MI-D2, 11.4), e a superfície nem chega a enfileirar."""
-    epoch = getattr(player, "radio_epoch", None)
-    await _close(click, text, clicked=True)
-    if proceed:
-        enqueue_fence(player, epoch)
-    return proceed
+async def enqueue_songs(
+    service: Any,
+    actor: Actor,
+    inter: Any,
+    player: Any,
+    passed: RadioPass,
+    tracks: Sequence[Any],
+    *,
+    announce: Callable[[Any, Any], Awaitable[None]],
+    answer: Optional[Callable[[dict[str, Any]], Awaitable[Any]]] = None,
+    cleanup: bool = False,
+    **order: Any,
+) -> bool:
+    """O pedido de um comando ou botão que passou pela porta (``order``: o resto do ``enqueue``). ``True`` = as músicas entraram;
+    ``False`` = abriu a votação da rádio, e o passo já disse, ou o pedido espera o DJ: aí a resposta é "pedido enviado", por ``answer``, e
+    não o ``announce``; com ``cleanup`` ela sai do chat quando o pedido acaba. Uma recusa levanta o erro dela, com o passo fechado."""
+    from empiremuse.music_cog.player_control import finish
+    from empiremuse.utils.music.checks import drop_dj
+    from empiremuse.utils.music.request_ui import sent_payload
+
+    async def say(player: Any, done: Any) -> None:
+        if done.fields["placed"] != "request":
+            await announce(player, done)
+            return
+        payload = sent_payload(player.tr, done.fields["requested"], player.bot.user.id)
+        sent = await (answer(payload) if answer is not None else _send(inter, payload))
+        if cleanup:
+            service.tie_answer(player, done.fields["requested"].id, sent)
+
+    result = None
+    try:
+        result = await service.enqueue(
+            actor,
+            tracks,
+            leave_radio=passed.click is not None,
+            radio_epoch=passed.epoch,
+            radio_player=passed.player,
+            request=request_of(inter),
+            announce=say,
+            **order,
+        )
+    finally:
+        voting = isinstance(result, Refused) and result.fields.get("reason") == "vote_opened"
+        if passed.click is not None:
+            waiting = isinstance(result, Done) and result.fields["placed"] == "request"
+            await _close(passed.click, _outcome(player, voting, waiting), clicked=True)
+    if voting:
+        drop_dj(inter)
+        return False
+    await finish(inter, player, result)
+    return result.fields["placed"] != "request"
 
 
-def enqueue_fence(player: Any, epoch: Optional[int]) -> None:
-    """A cerca de ``radio_epoch`` (§1.5 [m3], 11.4): chamada logo antes de enfileirar, sem ``await`` até o ``queue.append/extend``. Se uma
-    transição do modo rádio aconteceu desde a porta, a música não entra e quem pediu recebe o aviso de música descartada."""
-    if epoch is not None and getattr(player, "radio_epoch", None) != epoch:
-        raise GenericError(player.tr("jukebox.radio.discarded"))
+def _outcome(player: Any, voting: bool, waiting: bool = False) -> str:
+    from empiremuse.rules.radio_mode import VOTE_TTL_S
+
+    if voting:
+        return player.tr("jukebox.radio.vote.opened", channel=f"<#{player.text_channel.id}>", seconds=VOTE_TTL_S)
+    if player.is_closing:
+        return player.tr("jukebox.radio.player_closed")
+    if player.radio_mode is None:
+        return player.tr("jukebox.radio.leave.stopped")
+    return player.tr("jukebox.radio.leave.waits_dj" if waiting else "jukebox.radio.leave.cancelled")
 
 
 async def answer_stray_click(interaction: Any, tr_of: Callable[[], Awaitable[Callable[..., str]]]) -> bool:

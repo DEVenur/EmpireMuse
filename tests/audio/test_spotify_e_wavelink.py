@@ -27,6 +27,8 @@ from aiohttp import ClientResponseError, RequestInfo
 from multidict import CIMultiDict
 from yarl import URL
 
+from empiremuse.player.next_state import state_after
+from empiremuse.player.track_queue import TrackQueue
 from empiremuse.utils.music.audio_sources import spotify
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkPlayer, LavalinkTrack
@@ -349,6 +351,28 @@ async def test_ki22_duracao_certa_e_titulo_errado_e_descartada():
     escolhida = await _escolhida_no_process_next(_original(), [titulo_errado, referencia])
 
     assert escolhida == "referencia"
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_o_player_marca_a_tarefa_que_ja_trocou_a_musica():
+    """Até ``_pn_start`` a música atual é a que acabou; depois dele, a tarefa só desenha a mensagem da nova."""
+    nova, vistos = _original(), []
+    jogador = _jogador(_candidata("Outra", "que-acabou"), [])
+    jogador.bot.pool.partial_track_cache[f"{BUSCA_FALSA}:{nova.title}"] = [_candidata(TITULO_ORIGINAL, "referencia")]
+
+    def ver(*args, **kwargs):
+        vistos.append(state_after(SimpleNamespace(player=jogador)))
+
+    jogador.is_closing, jogador._new_node_task = False, None
+    jogador.queue = TrackQueue([nova])
+    jogador.invoke_np.side_effect = ver
+    jogador.track_load_task = asyncio.create_task(jogador._process_next())
+    ver()
+    await jogador.track_load_task
+
+    assert [estado["pending"] for estado in vistos] == [True, False]
+    assert vistos[1]["track_id"] == nova.unique_id
 
 
 # ---------------------------------------------------------------------------------------------------------------------

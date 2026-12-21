@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from empiremuse.rules.user_ban import RPC_BLOCKED_REASON
+from empiremuse.player.requests import Request, RequestBook
+from empiremuse.player.service import PlayerControlService
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.utils import user_ban as user_ban_module
 from empiremuse.utils.db import LocalDatabase
@@ -91,6 +93,21 @@ async def test_ban_closes_panel_sessions_and_rpc_with_the_new_reason(mundo):
 
     mundo.sessoes.revoke_user.assert_awaited_once_with(str(ALVO))
     assert mundo.rpc == [(ALVO, RPC_BLOCKED_REASON)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_ban_takes_the_requests_waiting_for_the_dj_also_without_the_panel(mundo):
+    livro = RequestBook(tuple(Request(str(uid), uid, (), float("inf"), 0) for uid in (ALVO, OUTRO)))
+    mundo.pool.panel_sessions = None
+    mundo.pool.get_all_bots = lambda: [
+        SimpleNamespace(music=SimpleNamespace(players={1: SimpleNamespace(requests=livro)}))
+    ]
+    mundo.pool.player_control = PlayerControlService(mundo.pool, sleep=AsyncMock(side_effect=asyncio.CancelledError))
+
+    await mundo.bans.ban(DONO, ALVO, "")
+
+    assert [pedido.user_id for pedido in livro.items] == [OUTRO]
 
 
 @pytest.mark.asyncio

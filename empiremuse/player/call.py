@@ -7,12 +7,16 @@ objetos ``Guild``, e um guardado ficaria velho. Com o shard do servidor fora (``
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 from empiremuse.player.authority import Standing
+from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore, BotPool
+
+GUILD_DATA_DEADLINE_S = 1.0
 
 
 class Sighting(NamedTuple):
@@ -53,6 +57,12 @@ class Place(NamedTuple):
     channel: Any
 
 
+async def read_guild_data(bot: Any, guild_id: int) -> Any:
+    """A configuração do servidor, com prazo (``TimeoutError``): passado ele a leitura é cancelada e solta a trava do servidor."""
+    async with asyncio.timeout(GUILD_DATA_DEADLINE_S):
+        return await bot.get_data(guild_id, db_name=DBModel.guilds)
+
+
 def bot_channel(bot: Any, guild_id: int) -> Any:
     """A call em que o bot está agora neste servidor, ou ``None``."""
     guild = bot.get_guild(guild_id)
@@ -73,12 +83,15 @@ def voice_channel(bot: Any, guild_id: int, user_id: int) -> Any:
 
 
 def voice_guild(pool: BotPool, user_id: int) -> Optional[int]:
-    """O servidor em que a pessoa está numa call, visto pelos gateways (o painel não diz o servidor)."""
-    for bot in pool.get_all_bots():
-        for guild in bot.guilds if bot.user else ():
-            if voice_channel(bot, guild.id, user_id) is not None:
-                return guild.id
-    return None
+    """O servidor em que a pessoa está numa call, visto pelos gateways (o painel não diz o servidor). O cache de um gateway fora pode
+    estar velho: ele só vale se nenhum outro a vê (e quem traz o bot responde ``bot_unavailable``)."""
+    seen = [
+        (bot.gateway_up(guild.id), guild.id)
+        for bot in pool.get_all_bots()
+        for guild in (bot.guilds if bot.user else ())
+        if voice_channel(bot, guild.id, user_id) is not None
+    ]
+    return next((guild_id for up, guild_id in seen if up), seen[0][1] if seen else None)
 
 
 def _away(bots: list[Any], user_id: int, guild_id: Optional[int]) -> Optional[Call]:

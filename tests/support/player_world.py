@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 from empiremuse.i18n.service import get_i18n
 from empiremuse.player.control_lock import ControlLock
+from empiremuse.player.requests import RequestBook
 from empiremuse.player.service import PlayerControlService, track_id_of
 from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.skip_vote import SongVotes
@@ -51,6 +52,7 @@ class Player:
         self.control_lock, self.position, self.keep_connected, self.autoplay = ControlLock(), 0, False, False
         self.radio_mode = self.station = self.radio_id = self.queue_undo = None
         self.radio_epoch, self.failed_tracks, self.update = 0, deque(), False
+        self.requests = RequestBook()
         self.channel_id, self.joined_at = world.channel.id, None
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
@@ -153,6 +155,7 @@ class World:
             is_owner=AsyncMock(return_value=False),
             config={"YOUTUBE_TRACK_COOLDOWN": 0, "QUEUE_MAX_ENTRIES": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
+            guilds=[self.guild],
             get_channel=lambda cid: self.guild.get_channel(cid),
             get_color=lambda *_: 0,
             dispatch=Mock(),

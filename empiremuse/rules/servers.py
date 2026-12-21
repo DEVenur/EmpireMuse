@@ -32,6 +32,7 @@ SETTINGS_FIELDS = (
     "autoplay",
     "enable_restrict_mode",
     "check_other_bots_in_vc",
+    "queue_approval",  # o DJ aprova as músicas dos outros (``player/requests``)
     "skin",
     "static_skin",
     "skin_chosen",  # 2.3: o valor de ``skin`` foi gravado como escolha (``rules/skins.is_chosen``)
@@ -48,6 +49,7 @@ FLAG_FIELDS = (
     "autoplay",
     "enable_restrict_mode",
     "check_other_bots_in_vc",
+    "queue_approval",
     "jukebox_auto_delete",
     "jukebox_text_requests",
     "skin_chosen",
@@ -88,6 +90,7 @@ def default_settings() -> dict[str, Any]:
         "autoplay": False,
         "enable_restrict_mode": False,
         "check_other_bots_in_vc": False,
+        "queue_approval": False,
         "skin": None,
         "static_skin": None,
         "skin_chosen": False,
@@ -96,6 +99,11 @@ def default_settings() -> dict[str, Any]:
         "jukebox_auto_delete": False,
         "jukebox_text_requests": True,
     }
+
+
+def approval_on(settings: Mapping[str, Any] | None) -> bool:
+    """O servidor pede a aprovação do DJ para as músicas dos outros."""
+    return bool((settings or {}).get("queue_approval"))
 
 
 def with_default_settings(doc: dict[str, Any]) -> dict[str, Any]:

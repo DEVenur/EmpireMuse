@@ -9,6 +9,7 @@ import pytest
 from empiremuse.cogs import legacy_cmds
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_messages, player_controller
+from empiremuse.player import preparing
 from empiremuse.player.preparing import PREPARING_S
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.others import PlayerControls
@@ -236,6 +237,120 @@ async def test_the_player_of_summon_stays_only_if_it_enters_the_call(monkeypatch
         with pytest.raises(ConnectionError):
             await summon
         assert world.player.done == ["destroy"] and world.bot.music.players == {}
+
+
+SCREENS = {
+    "enqueue": lambda world, uid: world.service.enqueue(Actor(uid, "panel"), new()),
+    "radio_play": lambda world, uid: world.service.radio_play(Actor(uid, "panel"), UUID),
+}
+
+
+@pytest.mark.parametrize("found", [False, True], ids=["created_by_it", "created_by_another"])
+@pytest.mark.parametrize("door", list(SCREENS))
+async def test_a_cancelled_request_leaves_nothing_behind(monkeypatch, door, found):
+    """O player que ele criou sai; no que outro criou, a marca dele acaba e a recusa do dono volta a desfazê-lo."""
+    world, jukebox = world_with_buttons(monkeypatch)
+    if found:
+        await world.music.create_player(world.inter(1), world.bot, world.guild, NS(id=3), guild_data={})
+    read, never = world.bot.get_data, asyncio.Event()
+
+    async def stuck(*args, **kwargs):
+        if world.created:
+            await never.wait()
+        return await read(*args, **kwargs)
+
+    world.bot.get_data = jukebox.check_live = stuck
+    request = asyncio.create_task(SCREENS[door](world, 2))
+    await settle()
+    assert world.created and world.player.done == []
+    request.cancel()
+    await asyncio.wait({request})
+    assert request.cancelled() and world.player.done == ([] if found else ["destroy"])
+    if found:
+        await world.service.preparing.finish(77, refused=True)
+        assert world.player.done == ["destroy"]
+    assert world.bot.music.players == {}
+
+
+@pytest.mark.parametrize("closes", [True, False], ids=["closes_late", "never_closes"])
+async def test_a_slow_closing_does_not_hold_the_answer(monkeypatch, closes):
+    """Quem espera a vaga ganha um player novo quando o fechamento acaba; no fim do prazo é recusado, sem o que está fechando."""
+    world, jukebox = world_with_buttons(monkeypatch)
+    end, dying = asyncio.Event(), Player.close
+
+    async def slow(player):
+        player.is_closing = True
+        await end.wait()
+        await dying(player)
+
+    async def check(*_):
+        if world.created:
+            raise RadioRefused("radio.refused.no_premium")
+
+    monkeypatch.setattr(Player, "close", slow)
+    monkeypatch.setattr(preparing, "ANSWER_WAIT_S", 0)
+    monkeypatch.setattr(preparing, "CLOSING_WAIT_S", None if closes else 0)
+    jukebox.check_live = check
+    assert await by_service(world, 1) == "refused:radio_unavailable:no_premium"
+    waiting = asyncio.create_task(SCREENS["enqueue"](world, 2))
+    await settle()
+    assert waiting.done() is not closes and len(world.created) == 1
+    end.set()
+    assert kind(await waiting) == ("done" if closes else "refused:no_free_bot")
+    await settle()
+    assert len(world.created) == (2 if closes else 1) and not world.service.preparing._removals
+
+
+async def test_the_end_of_the_bot_ends_the_removals_that_still_wait(monkeypatch):
+    world, jukebox = world_with_buttons(monkeypatch)
+    inside, go = asyncio.Event(), asyncio.Event()
+
+    async def refuses(*_, **__):
+        inside.set()
+        await go.wait()
+        raise RadioRefused("radio.live.not_found")
+
+    jukebox.play_live = refuses
+    monkeypatch.setattr(preparing, "ANSWER_WAIT_S", 0)
+    slot = world.service.creating(1)
+    request = asyncio.create_task(by_service(world, 1))
+    await asyncio.wait({request, asyncio.create_task(inside.wait())}, return_when=asyncio.FIRST_COMPLETED)
+    assert inside.is_set(), request.result()
+    await slot.acquire()  # outro pedido ocupa a vaga: a remoção espera por ela
+    go.set()
+    await request
+    removals = set(world.service.preparing._removals)
+    world.service.preparing.mark(world.created[0], "tarde", made=True)
+    await world.service.aclose()
+    assert removals and all(removal.cancelled() for removal in removals)
+    slot.release()
+    await world.service.preparing.finish("tarde", refused=True)
+    assert world.player.done == [("connect", 50)] and not world.service.preparing._removals
+
+
+async def test_the_end_of_the_bot_leaves_no_recount_behind(monkeypatch):
+    world, _ = world_with_buttons(monkeypatch)
+    service, player, counting = world.service, world.player, asyncio.Event()
+
+    async def never_ends(_player):
+        counting.set()
+        await asyncio.Event().wait()
+
+    service._settle_locked = never_ends
+    async with service._hold(player):
+        await service.settle(player)  # a conta fica para quando o lock ficar livre
+    await counting.wait()
+    await service.settle(player)  # e outra, para depois dessa
+    await service.aclose()
+    assert not service._tasks
+
+
+async def test_a_removal_that_fails_does_not_change_the_answer(monkeypatch, caplog):
+    world, jukebox = world_with_buttons(monkeypatch)
+    jukebox.play_live = AsyncMock(side_effect=RadioRefused("radio.live.not_found"))
+    monkeypatch.setattr(Player, "destroy", AsyncMock(side_effect=RuntimeError("detalhe")))
+    assert await by_service(world, 1) == "refused:radio_unavailable:not_found"
+    assert "RuntimeError" in caplog.text and "detalhe" not in caplog.text
 
 
 @pytest.mark.parametrize("plays", [False, True], ids=["creator_refused", "creator_plays"])

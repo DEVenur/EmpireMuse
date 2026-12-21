@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Optional
@@ -36,17 +36,27 @@ from empiremuse.player.authority import (
     real_dj,
     seek_door,
 )
-from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
+from empiremuse.player.call import (
+    Call,
+    Place,
+    call_has_dj,
+    look,
+    others_in_queue,
+    read_guild_data,
+    read_standing,
+    resolve_call,
+)
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
+from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
-from empiremuse.player.queue_ops import QueueOps
+from empiremuse.player.queue_ops import QueueOps, confirm_leaving
 from empiremuse.player.radio_ops import RadioOps
+from empiremuse.player.requests import Asking, RequestOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
 from empiremuse.serialization.session import MAX_DJ
-from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -64,6 +74,7 @@ BUCKETS = {
     "enqueue": (3, 12),
 }
 SERVER_BUCKETS = frozenset({"queue"})  # um contador por servidor, não por pessoa
+SCREENS = frozenset({"panel", "activity"})  # quem age por aqui não redesenha a mensagem do player, como o cog faz
 VOTE_ORDER = (EndAction.STOP, EndAction.SKIP, EndAction.BACK)
 
 Announce = Optional[Callable[[Result], Awaitable[Any]]]
@@ -108,6 +119,7 @@ SPECS = {
     "queue_rotate": Spec(needs_song=False, locked=True, on_song=False),
     "queue_reverse": Spec(needs_song=False, on_song=False),
     "queue_undo": Spec(needs_song=False, locked=True, on_song=False),
+    "request_decide": Spec(needs_song=False, on_song=False),  # o intervalo é o das ações, na API (tabela I2)
 }
 PASSED_TEXT = {
     EndAction.SKIP: "legacy.skip.vote_passed",
@@ -131,6 +143,7 @@ class Ctx:
     # algo no player mudou (a fila, a rádio, um voto): quem ouve as mudanças é avisado, também se o resto falhou ou foi recusado
     acted: bool = False
     fields: dict[str, Any] = field(default_factory=dict)
+    take_back: Optional[Callable[[], None]] = None  # tira da fila o que este pedido pôs, se o bot não entrar na call
 
     @property
     def player(self) -> Any:
@@ -161,17 +174,36 @@ def nothing_on(player: Any) -> bool:
     return player.current is None and not player.queue and not in_radio(player)
 
 
-class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
-    def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
+class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
+    def __init__(
+        self,
+        pool: BotPool,
+        *,
+        now: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
         self.pool = pool
         self.now = now
+        self.wall = wall
+        self.sleep = sleep
         self._in_flight: set[tuple[int, int]] = set()
+        self._asking: set[Asking] = set()
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
         self.preparing = Preparing(now, self.creating)
-        self._admitted: dict[Hashable, float] = {}  # pedido que já gastou o intervalo do ``enqueue`` -> até quando vale
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
+        self._closed = False
         self._listeners: list[Callable[[], Any]] = []
+
+    async def aclose(self) -> None:
+        """No encerramento, antes de os bots fecharem: cancela e espera as tarefas que ninguém mais espera, e nenhuma outra começa (uma
+        cancelada com o lock na mão deixaria uma recontagem no lugar dela)."""
+        self._closed = True
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, self.preparing.aclose(), return_exceptions=True)
 
     def add_change_listener(self, listener: Callable[[], Any]) -> None:
         """``listener`` é chamado, sem argumentos, depois de cada ação ou voto que mudou um player, com o lock dele já livre."""
@@ -190,14 +222,14 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self,
         actor: Actor,
         op: str,
-        body: Callable[[Ctx], Awaitable[Any]],
+        body: Callable[[Ctx], Awaitable[Result]],
         *,
         expected_track: Optional[str] = None,
         expected_queue: Optional[str] = None,
         on_wait: OnWait = None,
         found: Optional[Call | str] = None,
-    ) -> Any:
-        """Tudo o que uma ação confere antes de ``body``, com o lock. ``body`` que devolve ``None`` não mudou nada."""
+    ) -> Result:
+        """Tudo o que uma ação confere antes de ``body``, com o lock."""
         spec = SPECS[op]
         found = found or resolve_call(
             self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id, bot_away=spec.bot_away
@@ -222,6 +254,8 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         finally:
             self._in_flight.discard(key)
             if isinstance(ctx, Ctx) and ctx.acted:
+                if actor.surface in SCREENS:
+                    found.player.update = True
                 self._changed()
 
     @asynccontextmanager
@@ -233,7 +267,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
             async with lock.hold(LOCK_WAIT_S, on_wait):
                 yield
         finally:
-            if lock.recount_pending and not lock.busy:
+            if lock.recount_pending and not lock.busy and not self._closed:
                 lock.recount_pending = False
                 task = asyncio.get_running_loop().create_task(self._settle_later(player))
                 self._tasks.add(task)
@@ -250,7 +284,10 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         place = self._as_seen(call, actor, spec, expected_track, expected_queue)
         if isinstance(place, Refused):
             return place
-        guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
+        try:
+            guild_data = await read_guild_data(call.bot, call.guild_id)
+        except TimeoutError:
+            return Refused("bot_unavailable")  # banco lento: nada foi feito, e o lock não fica preso à espera dele
         # de novo, contra o que a pessoa viu: tudo pode ter mudado enquanto o servidor era lido
         place = self._as_seen(call, actor, replace(spec, on_song=False), None, expected_queue)
         if isinstance(place, Refused):
@@ -321,7 +358,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
     # ------------------------------------------------------------------ responder e agir
 
     def _done(self, ctx: Ctx, dj_granted: bool = False) -> Done:
-        return Done(track_id_of(ctx.player), ctx.player.queue.version, dj_granted, dict(ctx.fields))
+        return Done(dj_granted=dj_granted, fields=dict(ctx.fields), **state_after(ctx))
 
     def _moved_on(self, ctx: Ctx) -> Optional[Refused]:
         """A pessoa saiu, o bot caiu ou a música mudou desde a decisão?"""
@@ -451,7 +488,8 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
             if result.passed:
                 changed = await self._after_pass(player, action, result.votes)
             ctx.acted = True
-        return changed or voted
+        answer = changed or voted
+        return replace(answer, **state_after(ctx)) if isinstance(answer, Voted) else answer
 
     async def _after_pass(self, player: Any, action: EndAction, passed: SongVotes) -> Optional[Result]:
         """A votação passou: depois da resposta, refaz a conta com quem está na call agora; ainda basta = faz a ação. O que mudou a
@@ -603,6 +641,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         actor: Actor,
         *,
         expected_track: Optional[str],
+        expected_queue: Optional[str] = None,
         leave_radio: bool = False,
         announce: Announce = None,
         on_wait: OnWait = None,
@@ -625,11 +664,13 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
                     leave_radio=leave_radio,
                 )
             ):
-                return refused  # decidido com a rádio ainda tocando
+                return confirm_leaving(player) if refused.code == "radio_confirm_required" else refused
             ctx.fields["track"] = back_target(player)
             return await self._end_or_vote(ctx, EndAction.BACK, door, announce, ui)
 
-        return await self._guarded(actor, "back", body, expected_track=expected_track, on_wait=on_wait)
+        return await self._guarded(
+            actor, "back", body, expected_track=expected_track, expected_queue=expected_queue, on_wait=on_wait
+        )
 
     async def stop(
         self,

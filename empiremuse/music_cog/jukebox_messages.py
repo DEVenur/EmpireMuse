@@ -366,7 +366,13 @@ class JukeboxMessagesMixin:
 
             executor = await self.jukebox_executor(req)
             await executor.parse_jukebox_request(
-                req.message, req.text_channel, req.data, response=req.msg, source=req.source, reader=self.bot
+                req.message,
+                req.text_channel,
+                req.data,
+                response=req.msg,
+                source=req.source,
+                reader=self.bot,
+                cleanup=action is JukeboxAction.DELETE_AND_PROCESS,
             )
             if action is JukeboxAction.DELETE_AND_PROCESS:
                 await self.delete_message(req.message)
@@ -445,6 +451,7 @@ class JukeboxMessagesMixin:
         attachment: disnake.Attachment = None,
         source=None,
         reader=None,
+        cleanup=False,
     ):
         req = JukeboxParseState(
             message=message,
@@ -454,7 +461,7 @@ class JukeboxMessagesMixin:
             attachment=attachment,
             source=source,
         )
-        req.reader = reader
+        req.reader, req.cleanup = reader, cleanup
         try:
             await _pr_checks(self, req)
             if req.stopped:

@@ -24,6 +24,7 @@ import empiremuse.wavelink as wavelink
 from empiremuse import paths
 from empiremuse.rules.errors import RuleError
 from empiremuse.rules.favorites import save_track
+from empiremuse.rules.search_engines import SEARCH_PROVIDERS
 from empiremuse.utils.branding import asset_url
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
@@ -146,6 +147,7 @@ from empiremuse.music_cog.nodes import NodesMixin  # noqa: E402
 from empiremuse.music_cog.controller_dispatch import ControllerDispatchMixin  # noqa: E402
 from empiremuse.music_cog.panel_interactions import PanelInteractionsMixin  # noqa: E402
 from empiremuse.music_cog.player_controller import PlayerControllerMixin  # noqa: E402
+from empiremuse.music_cog.pending_requests import PendingRequestsMixin  # noqa: E402
 from empiremuse.music_cog.jukebox_messages import JukeboxMessagesMixin  # noqa: E402
 from empiremuse.music_cog.tracks import TracksMixin  # noqa: E402
 from empiremuse.music_cog.player_lifecycle import PlayerLifecycleMixin  # noqa: E402
@@ -159,6 +161,7 @@ class Music(
     PlayerControllerMixin,
     ControllerDispatchMixin,
     PanelInteractionsMixin,
+    PendingRequestsMixin,
     FavoritesMixin,
     NodesMixin,
     PlayerModesMixin,
@@ -186,16 +189,7 @@ class Music(
 
     audio_formats = ("audio/mpeg", "audio/ogg", "audio/mp4", "audio/aac")
 
-    providers_info = {
-        "youtube": "ytsearch",
-        "soundcloud": "scsearch",
-        "spotify": "spsearch",
-        "tidal": "tdsearch",
-        "bandcamp": "bcsearch",
-        "applemusic": "amsearch",
-        "deezer": "dzsearch",
-        "jiosaavn": "jssearch",
-    }
+    providers_info = SEARCH_PROVIDERS
 
     def __init__(self, bot: BotCore):
         self.bot = bot

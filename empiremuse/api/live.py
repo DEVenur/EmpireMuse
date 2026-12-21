@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY, is_session_token, peek_session
 from empiremuse.panel.sessions import Session, session_hash, sessions_available
-from empiremuse.player.call import Call, bot_channel, look, others_in_queue, resolve_call
+from empiremuse.player.call import Call, bot_channel, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.snapshot import (
     Scene,
     clock_section,
@@ -34,7 +34,6 @@ from empiremuse.player.snapshot import (
     read_scene,
     same_clock,
 )
-from empiremuse.utils.db import DBModel
 from empiremuse.utils.user_ban import user_bans_of
 
 logger = logging.getLogger(__name__)
@@ -45,7 +44,8 @@ RESYNC_EVERY_S = 2.0
 PING_EVERY_S = 25.0
 SILENCE_S = 60.0
 GUILD_DATA_S = 5.0  # a configuração do servidor (cargos DJ) é relida no máximo a cada tanto
-GUILD_DATA_DEADLINE_S = 1.0
+# com pedidos ao DJ ela é relida a cada rodada, e uma leitura mais velha que isto não mostra os dos outros
+ROLES_KNOWN_S = 3.0
 MAX_LINKS = 4  # o painel usa uma; sobra para a troca de processo
 MAX_SUBSCRIPTIONS = 500
 MAX_PER_USER = 5
@@ -82,12 +82,6 @@ def frame(head: dict[str, Any], sections: dict[str, str]) -> str:
     """Um quadro com as seções já serializadas."""
     body = "".join(f',"{name}":{text}' for name, text in sections.items())
     return dumps(head)[:-1] + body + "}"
-
-
-async def read_guild_data(call: Call) -> Any:
-    """A configuração do servidor, com prazo (``TimeoutError``): passado ele a leitura é cancelada e solta a trava do servidor."""
-    async with asyncio.timeout(GUILD_DATA_DEADLINE_S):
-        return await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
 
 
 def detached_reason(code: str, before: Optional[Call] = None, user_id: int = 0) -> str:
@@ -130,6 +124,7 @@ class Feed:
     others: dict[int, bool] = field(default_factory=dict)  # ``others_in_queue`` por pessoa, nesta versão da fila
     guild_data: Any = None
     guild_data_at: float = float("-inf")
+    guild_data_read_at: float = float("-inf")  # quando começou a última leitura que deu certo
     guild_data_tried: bool = False  # a primeira leitura acabou, bem ou mal: antes disso nada sai deste player
     guild_data_failed: bool = False  # a última leitura falhou, e isso já foi ao log
     failed: bool = False  # a falha deste player já foi ao log
@@ -157,10 +152,11 @@ class Feed:
             self.seq += 1
         return changed
 
-    def person(self, scene: Scene, member: Any) -> str:
+    def person(self, scene: Scene, member: Any, *, roles_known: bool) -> str:
         if member.id not in self.others:
             self.others[member.id] = others_in_queue(scene.player, member.id)
-        return dumps(me_section(scene, member, others_in_queue=self.others[member.id]))
+        others = self.others[member.id]
+        return dumps(me_section(scene, member, others_in_queue=others, roles_known=roles_known))
 
 
 class LiveLinks:
@@ -403,17 +399,25 @@ class LiveLink:
 
     def _refresh_guild_data(self, feed: Feed, call: Call) -> None:
         """Pede a configuração do servidor sem esperar por ela; enquanto não chega vale a última lida."""
-        if feed in self.reads or self.ctx.clock() - feed.guild_data_at < GUILD_DATA_S:
+        every = 0.0 if call.player.requests.items else GUILD_DATA_S
+        if feed in self.reads or self.ctx.clock() - feed.guild_data_at < every:
             return
         feed.guild_data_at = self.ctx.clock()
         read = asyncio.get_running_loop().create_task(self._read_guild_data(feed, call))
         self.reads[feed] = read
         read.add_done_callback(lambda _: self.reads.pop(feed, None))
 
+    def _roles_known(self, read_at: float) -> bool:
+        return self.ctx.clock() - read_at <= ROLES_KNOWN_S
+
     async def _read_guild_data(self, feed: Feed, call: Call) -> None:
+        started = self.ctx.clock()
         try:
-            feed.guild_data = await read_guild_data(call)
+            feed.guild_data = await read_guild_data(call.bot, call.guild_id)
             feed.guild_data_failed = False
+            if call.player.requests.items and not self._roles_known(feed.guild_data_read_at):
+                self.wake.set()  # os pedidos dos outros esperavam por esta leitura
+            feed.guild_data_read_at = started
         except Exception as exc:  # noqa: BLE001 - vale a última lida; o serviço confere os cargos de novo em cada ação
             if not feed.guild_data_failed:
                 logger.warning("Estado ao vivo: configuração do servidor não lida (%s)", type(exc).__name__)
@@ -429,7 +433,7 @@ class LiveLink:
         self._refresh_guild_data(feed, call)
         if not feed.guild_data_tried:
             return None
-        scene = read_scene(call, feed.guild_data)
+        scene, read_at = read_scene(call, feed.guild_data), feed.guild_data_read_at
         if scene is None:
             return None  # o bot saiu ou o gateway caiu durante um envio: a próxima rodada avisa
         changed = feed.update(self.ctx.pool, scene, self._now_ms())
@@ -442,20 +446,21 @@ class LiveLink:
         error: Optional[Exception] = None
         for sub in subs:
             try:
-                await self._person(feed, scene, sub)
+                await self._person(feed, scene, read_at, sub)
             except LinkClosed:
                 raise
             except Exception as exc:  # noqa: BLE001 - quem chama põe no log
                 error = error or exc
         return error
 
-    async def _person(self, feed: Feed, scene: Scene, sub: Subscription) -> None:
+    async def _person(self, feed: Feed, scene: Scene, read_at: float, sub: Subscription) -> None:
+        """``read_at``: a leitura dos cargos que ``scene`` leva. Outra pode acabar durante os envios, e não vale para esta cena."""
         member = scene.guild.get_member(sub.user_id)
         if member is None or not self._may_see(sub):
             sub.needs_snapshot = True
             self.wake.set()  # saiu ou perdeu a sessão no meio da rodada: a próxima avisa, já
             return
-        me = feed.person(scene, member)
+        me = feed.person(scene, member, roles_known=self._roles_known(read_at))
         if sub.needs_snapshot and self._may_resync(sub):
             sub.needs_snapshot, sub.snapshot_at, sub.me = False, self.ctx.clock(), me
             await self._deliver(frame(self._head(feed, "snapshot", sub), {**feed.sections, "me": me}))

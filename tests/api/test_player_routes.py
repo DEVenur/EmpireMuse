@@ -88,7 +88,7 @@ class PlayerRouteTest(PlayerApiCase):
                 await asyncio.Event().wait()
 
         self.world.bot.get_data = hangs
-        with patch("empiremuse.api.live.GUILD_DATA_DEADLINE_S", 0):
+        with patch("empiremuse.player.call.GUILD_DATA_DEADLINE_S", 0):
             response = self.api("GET", "/player", session=token)
 
         assert (response.code, error_code(response)) == (503, "bot_unavailable")
