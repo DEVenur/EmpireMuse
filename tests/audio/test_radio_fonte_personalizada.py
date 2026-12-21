@@ -43,7 +43,7 @@ class FakeFeed:
 
 
 def hub(feed):
-    return SimpleNamespace(deezer=feed, lastfm=feed)
+    return SimpleNamespace(deezer=feed, artists=feed)
 
 
 async def no_playlists(names):

@@ -676,7 +676,7 @@ async def test_a_foreign_song_queued_during_the_checks_is_not_discarded_without_
 async def test_a_station_edited_while_its_pool_loads_does_not_start_with_the_old_tracks(world):
     accepted = hostile_store(world)
     player = station_player(world, creator=10)
-    original = world.hub.lastfm.artists_tracks
+    original = world.hub.artists.artists_tracks
 
     async def edited_meanwhile(*args, **kwargs):
         edited = CustomStation(
@@ -685,14 +685,14 @@ async def test_a_station_edited_while_its_pool_loads_does_not_start_with_the_old
         world.hub.stations.get = AsyncMock(return_value=edited)
         return await original(*args, **kwargs)
 
-    world.hub.lastfm.artists_tracks = AsyncMock(side_effect=edited_meanwhile)
+    world.hub.artists.artists_tracks = AsyncMock(side_effect=edited_meanwhile)
     with pytest.raises(Refused) as refused:
         await world.radio.request_station(world.inter(world.members[10]), SERVER_STATION)
     assert refused.value.key == "jukebox.station.not_found" and player.station is None
     # revisão do PR 282: a carga foi gasta, então a recusa também vale a espera curta
     with pytest.raises(Refused) as again:
         await world.radio.request_station(world.inter(world.members[10]), SERVER_STATION)
-    assert again.value.key == "jukebox.radio.switch_wait" and world.hub.lastfm.artists_tracks.await_count == 1
+    assert again.value.key == "jukebox.radio.switch_wait" and world.hub.artists.artists_tracks.await_count == 1
 
 
 @pytest.mark.critical

@@ -107,8 +107,6 @@ async def arrive(cog: RadioCog, inter: Any, tr: Any, radio: Radio, channel: Any)
     Se algo impede de entrar (sem permissão, bot em call), a configuração fica e a resposta diz o motivo."""
     kind = tr("radio.setup.kind.live" if radio.kind == KIND_LIVE else "radio.setup.kind.custom")
     lines = [tr("radio.setup.done", channel=channel.mention, bot=f"<@{radio.bot_id}>", kind=kind)]
-    if radio.kind == KIND_CUSTOM and not cog.hub.lastfm.configured:
-        lines.append(tr("radio.setup.lastfm_missing"))
     try:
         await _start_waiting(cog, inter, radio, channel)
     except Refused as refused:

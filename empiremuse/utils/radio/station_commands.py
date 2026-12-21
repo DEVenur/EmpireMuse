@@ -1,7 +1,7 @@
 """Os comandos ``/radio station create|edit|delete|list`` (item 8, R5): a cola entre o slash e a interface (``station_ui``). As regras, o teto e a gravação são de ``hub.stations``.
 
 Cada comando exige ``manage_guild`` EM EXECUÇÃO (o Discord também filtra, mas a decisão é nossa), responde só para quem pediu e leva um cooldown de 5 s por servidor.
-O premium não é exigido para GERIR estações (só para ligar uma rádio); sem a chave do Last.fm o editor avisa que gênero e artistas não tocam.
+O premium não é exigido para GERIR estações (só para ligar uma rádio).
 """
 
 from __future__ import annotations
@@ -145,8 +145,7 @@ async def list_stations(cog: Radio, inter: disnake.ApplicationCommandInteraction
         lines.append(
             f"• **{external_text(station.name, NAME_LIMIT)}** ({tr(f'radio.station.kind.{station.kind}')}): {summary(tr, station)}"
         )
-    if cog.hub.lastfm.configured:
-        lines.append(f"-# {tr('radio.station.list.credit')}")
+    lines.append(f"-# {tr('radio.station.list.credit')}")
     await inter.edit_original_message(
         content="\n".join(lines), allowed_mentions=disnake.AllowedMentions.none(), suppress_embeds=True
     )

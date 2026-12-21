@@ -54,7 +54,7 @@ def make_world(monkeypatch):
     w.hub.deezer = NS(
         genre_tracks=AsyncMock(return_value=FeedResult([Track(f"Artista {i}", f"Faixa {i}") for i in range(40)]))
     )
-    w.hub.lastfm = NS(artists_tracks=AsyncMock(return_value=FeedResult([Track("Artista", "Faixa")])))
+    w.hub.artists = NS(artists_tracks=AsyncMock(return_value=FeedResult([Track("Artista", "Faixa")])))
     w.hub.premium.get = AsyncMock(return_value=object())
     w.hub.custom_favorites = NS(toggle=AsyncMock(return_value=NS(value="added")))
     return w

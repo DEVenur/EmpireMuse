@@ -1,7 +1,7 @@
 """As regras puras dos hits da rádio personalizada: que gravação de uma música entra, quem é do gênero e quanto cada música pesa no sorteio.
 
 Uma rádio de gênero toca o que é conhecido: a popularidade decide quem entra no pool (``build_hits``) e pesa no sorteio (``popularity_weights``). Aqui só
-há dados e decisões, sem rede nem relógio; a busca fica em ``utils/radio/deezer_feed.py`` (gêneros) e ``utils/radio/lastfm_feed.py`` (artistas).
+há dados e decisões, sem rede nem relógio; a busca fica em ``utils/radio/deezer_feed.py`` (gêneros) e ``utils/radio/artist_hits.py`` (artistas).
 """
 
 from __future__ import annotations
@@ -80,6 +80,9 @@ _NOISE = re.compile(
 )
 
 
+_ARTICLE = re.compile(r"^the\s+", re.IGNORECASE)
+
+
 def song_title(title: str) -> str:
     """O título sem o que não muda a música ("(Remastered 2021)", "(feat. X)", "(From ...)", "(Single Version)"). "(Ao Vivo)" fica: é a gravação."""
     return _NOISE.sub("", title).strip() or title.strip()
@@ -103,6 +106,11 @@ def song_base(title: str) -> str:
 def fold(text: str) -> str:
     """O texto para comparar: sem caixa, acento, espaço nem pontuação."""
     return "".join(c for c in unicodedata.normalize("NFKD", text).casefold() if c.isalnum())
+
+
+def artist_key(name: str) -> str:
+    """O artista para comparar: "beatles" e "The Beatles", "joao gomes" e "João Gomes feat. X" são o mesmo."""
+    return fold(_ARTICLE.sub("", without_guests(name).strip())) or name.strip().casefold()
 
 
 def wanted_song(title: str, accepts: Collection[str] = ()) -> bool:
