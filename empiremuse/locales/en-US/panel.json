@@ -125,7 +125,7 @@
   "panel.radio.station.count": "stations",
   "panel.radio.station.of": "of",
   "panel.radio.station.help": "Create a station from up to 10 artists or 5 server playlists. The 33 built-in genres are listed below for reference and are available in the radio selector.",
-  "panel.radio.station.lastfm": "Genres and artists come from Last.fm.",
+  "panel.radio.station.lastfm": "Genres come from Deezer and artists from Last.fm.",
   "panel.radio.station.empty": "No station yet. Create the first one below.",
   "panel.radio.station.create": "New station",
   "panel.radio.station.create_button": "Create station",

@@ -381,6 +381,7 @@ class EnqueueOps:
                 ctx.take_back = take_back
                 gone += forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
+                player.drop_suggestion()  # o pedido vem antes; a próxima do autoplay é escolhida quando ele tocar
                 ctx.acted = True  # também se o começo da música, logo abaixo, falhar
             placed = "queue" if index is None else "now" if now else "position"
             asked = len(order.tracks) if dj else sum(t.unique_id not in waiting for t in order.tracks)

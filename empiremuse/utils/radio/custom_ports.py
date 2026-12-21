@@ -16,8 +16,8 @@ from typing import TYPE_CHECKING, Any, Optional
 import disnake
 
 from empiremuse.rules.radio import Radio
-from empiremuse.rules.radio_shuffle import Track
-from empiremuse.rules.radio_station import KIND_ARTISTS, KIND_GENRE, CustomStation
+from empiremuse.rules.radio_shuffle import Track, track_key
+from empiremuse.rules.radio_station import KIND_ARTISTS, KIND_PLAYLISTS, CustomStation
 from empiremuse.utils.radio.custom_source import (
     REBUILD_BACKOFF_S,
     RETRY_AFTER_S,
@@ -28,11 +28,11 @@ from empiremuse.utils.radio.custom_source import (
     TransientResolve,
     load_pool,
 )
-from empiremuse.utils.radio.lastfm_feed import LastFmMissing, LastFmUnavailable
 from empiremuse.utils.radio.discord_ports import DiscordRadioPorts
 from empiremuse.utils.radio.live_ports import PANEL_EDIT_INTERVAL_S as LIVE_PANEL_EDIT_INTERVAL_S
 from empiremuse.utils.radio.panel import CustomView
 from empiremuse.utils.radio.playlist_tracks import PlaylistsUnavailable, radio_playlist_tracks
+from empiremuse.utils.radio.track_feed import FRESH_S, FeedUnavailable
 from empiremuse.utils.render.slot import RenderBusy
 
 if TYPE_CHECKING:
@@ -73,6 +73,8 @@ class CustomRadioPorts(DiscordRadioPorts):
         self._load_failed_expected = (
             False  # um TrackException já tratado: o LOAD_FAILED que vem atrás dele não conta de novo
         )
+        self.renew_at = 0.0  # quando as listas de hits desta rádio vencem (relógio das portas)
+        self._renew_task: asyncio.Task[None] | None = None
         self._stocking = asyncio.Lock()
         self._wake = (
             asyncio.Event()
@@ -90,8 +92,8 @@ class CustomRadioPorts(DiscordRadioPorts):
     # ------------------------------------------------------------------ a estação e o pool
 
     async def prepare(self) -> None:
-        """Lê a estação (ela pode ter sido editada ou apagada), monta o pool e zera o sorteio. ``EmptyStation`` se não há faixa; Last.fm fora sobe como erro
-        de quem chama (o runner recua)."""
+        """Lê a estação (ela pode ter sido editada ou apagada), monta o pool e zera o sorteio. ``EmptyStation`` se não há faixa; a fonte (Deezer, Last.fm) fora sobe
+        como erro de quem chama (o runner recua)."""
         hub = self.pool.radio
         station = await hub.stations.get(self.radio.guild_id, self.radio.source.get("station"))
         if station is None:
@@ -99,9 +101,10 @@ class CustomRadioPorts(DiscordRadioPorts):
         loaded = await load_pool(hub, station, self._playlist_tracks)
         self.station = station
         self.unknown = loaded.unknown
-        self.session = CustomSession(loaded.pool, hub.resolved, random.Random())
+        self.session = CustomSession(loaded.pool, hub.resolved, random.Random(), weights=loaded.weights)
         if loaded.unknown != station.unknown and station.kind == KIND_ARTISTS:
             await hub.stations.set_unknown(station.guild_id, station.id, loaded.unknown)
+        self.renew_at = self.now() + (FRESH_S if loaded.complete else RETRY_AFTER_S)
         self.no_tracks = False
 
     async def _playlist_tracks(self, names: Sequence[str]) -> list[Track]:
@@ -123,7 +126,11 @@ class CustomRadioPorts(DiscordRadioPorts):
         if cached is not None:
             return _tag(cached, track)
         partial = PartialTrack(
-            title=track.title, author=track.artist, source_name=SOURCE_NAME, requester=self.radio.bot_id
+            title=track.title,
+            author=track.artist,
+            duration=track.duration_ms,
+            source_name=SOURCE_NAME,
+            requester=self.radio.bot_id,
         )
         try:
             await player.resolve_track(partial)
@@ -163,7 +170,7 @@ class CustomRadioPorts(DiscordRadioPorts):
     def sync_current(self) -> None:
         """A faixa que toca é a do player (a adiantada também): o painel mostra ela, não a primeira que o ``play_next`` sorteou."""
         playing = radio_track_of(getattr(self._player(), "current", None))
-        if playing is not None and playing != self.current:
+        if playing is not None and (self.current is None or track_key(playing) != track_key(self.current)):
             self.current = playing
             self.refresh_panel()
 
@@ -211,7 +218,7 @@ class CustomRadioPorts(DiscordRadioPorts):
         await self._stock()
 
     def _source_broken(self) -> None:
-        """Pool vazio ou Last.fm fora sem lista velha: a rádio segue ligada, o painel avisa e a próxima tentativa só vem em ``RETRY_AFTER_S``."""
+        """Pool vazio, ou a fonte (Deezer, Last.fm) fora sem lista velha: a rádio segue ligada, o painel avisa e a próxima tentativa só vem em ``RETRY_AFTER_S``."""
         self.no_tracks = True
         self.retry_at = self.now() + RETRY_AFTER_S
         self.refresh_panel()
@@ -223,7 +230,7 @@ class CustomRadioPorts(DiscordRadioPorts):
             return False
         try:
             await self.prepare()
-        except EmptyStation, LastFmMissing, LastFmUnavailable, PlaylistsUnavailable:
+        except EmptyStation, FeedUnavailable, PlaylistsUnavailable:
             self._source_broken()
             return False
         return True
@@ -247,14 +254,14 @@ class CustomRadioPorts(DiscordRadioPorts):
 
     async def _rebuild(self) -> None:
         """Recua, relê a estação e as listas (o cache de 24 h vale) e recomeça com histórico e sequência zerados; o pool que continua tendo faixas é a
-        fonte boa. Pool vazio, ou Last.fm fora sem lista velha, é fonte quebrada: ``NoPlayableTracks``."""
+        fonte boa. Pool vazio, ou a fonte (Deezer, Last.fm) fora sem lista velha, é fonte quebrada: ``NoPlayableTracks``."""
         self.searching = True
         self.refresh_panel()
         try:
             await self.sleep(REBUILD_BACKOFF_S)
             try:
                 await self.prepare()
-            except (EmptyStation, LastFmMissing, LastFmUnavailable, PlaylistsUnavailable) as error:
+            except (EmptyStation, FeedUnavailable, PlaylistsUnavailable) as error:
                 raise NoPlayableTracks from error
             if self.session is not None:
                 self.session.rebuilt = True
@@ -320,6 +327,37 @@ class CustomRadioPorts(DiscordRadioPorts):
         else:
             self.sync_current()  # a faixa seguinte começou sozinha: o painel acompanha
             await self._stock()
+            self._renew_when_due()
+
+    def _renew_when_due(self) -> None:
+        """Uma rádio fica semanas no ar sem reler a estação: a cada ``FRESH_S`` o pool de gênero ou de artistas é trocado pelo de agora, para as paradas
+        entrarem. Numa tarefa à parte: são ~20 requisições a 1/s, e o passo do runner segura o das outras rádios."""
+        session, station = self.session, self.station
+        if session is None or station is None or station.kind == KIND_PLAYLISTS or self.now() < self.renew_at:
+            return
+        self.renew_at = self.now() + RETRY_AFTER_S
+        self._renew_task = asyncio.get_running_loop().create_task(self._renew_hits(session, station))
+
+    def radio_stopped(self) -> None:
+        """A rádio parou de verdade: a releitura dos hits também para (cada lista gasta uma vez no balde de todas as rádios)."""
+        super().radio_stopped()
+        task, self._renew_task = self._renew_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _renew_hits(self, session: CustomSession, station: CustomStation) -> None:
+        """Troca o pool sem mexer no histórico (nada repete por isso). Com a fonte fora, segue o pool que tocava, e tenta de novo em ``RETRY_AFTER_S``."""
+        try:
+            loaded = await load_pool(self.pool.radio, station, self._playlist_tracks)
+        except EmptyStation, FeedUnavailable:
+            return
+        except Exception as error:  # noqa: BLE001 - a rádio segue com o pool que tem; só o tipo vai ao log (R-12)
+            logger.warning("Hits da rádio não renovados (%s)", type(error).__name__)
+            return
+        if self.session is not session:  # a estação mudou durante a leitura
+            return
+        session.pool, session.weights = loaded.pool, loaded.weights
+        self.renew_at = self.now() + (FRESH_S if loaded.complete else RETRY_AFTER_S)
 
     async def skip_track(self) -> None:
         """Botão "pular faixa": passa para a que já espera na fila (ou sorteia agora); o runner já limitou a 1 a cada 5 s."""
@@ -386,7 +424,7 @@ class CustomRadioPorts(DiscordRadioPorts):
             no_tracks=self.no_tracks,
             searching=self.searching,
             has_list=len(stations) >= 2,
-            credit=bool(station and station.kind in (KIND_GENRE, KIND_ARTISTS)),
+            credit=bool(station and station.kind == KIND_ARTISTS),
             unknown=self.unknown,
         )
 

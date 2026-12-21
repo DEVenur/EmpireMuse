@@ -42,7 +42,7 @@ Com o servidor liberado:
 
 - `/radio setup` (`/radio configurar`): escolhe o canal de voz ou palco, o bot reserva (a lista traz só os reservas livres) e o tipo, `live` ou `custom`.
   - `live` segue para o seletor de local (veja [Rádio ao vivo](#rádio-ao-vivo)).
-  - `custom` segue para o seletor de estações, com a dica para criá-las em `/radio station create`. Sem a chave do Last.fm no bot (`LASTFM_KEY`), o seletor avisa que as estações de gênero e de artistas estão indisponíveis.
+  - `custom` segue para o seletor de estações, com a dica para criá-las em `/radio station create`. Sem a chave do Last.fm no bot (`LASTFM_KEY`), o seletor avisa que as estações de artistas estão indisponíveis; as de gênero tocam sem chave.
   - Trocar o bot grava a configuração nova primeiro e só então desliga a rádio antiga.
 - `/radio on` (`/radio ligar`): liga a rádio configurada. Sem estação escolhida, o comando recusa e indica o `/radio setup`.
 - `/radio off` (`/radio desligar`): desliga.
@@ -101,7 +101,8 @@ Uma estação do servidor tem um **nome** (1 a 32 caracteres, único no servidor
 
 - **Gerenciar:** `/radio station create`, `edit`, `delete` e `list` (`/radio estação criar|editar|apagar|listar`), ou a seção **Estações** da página Rádios do painel. Os dois usam as mesmas regras. Exigem **Gerenciar Servidor**.
 - **Limites:** até 10 estações por servidor e até 300 faixas por estação. Apagar uma estação em uso é recusado, e a mensagem diz qual call a usa.
-- **Como toca:** a ordem é aleatória. Uma faixa não volta tão cedo, e o mesmo artista não se repete em sequência. As próximas faixas são resolvidas enquanto a atual toca. Se 5 faixas seguidas falham, a rádio pausa, o painel mostra "estação sem faixas tocáveis" e ela tenta de novo em 10 min.
+- **O que toca (gêneros e artistas):** só os sucessos. Um gênero junta as músicas mais tocadas dos artistas grandes dele (até 6 de cada) com a parada do gênero no Brasil, até 150 músicas; uma estação de artistas toca as mais ouvidas de cada um (10 a 20, conforme quantos artistas ela tem). Ficam de fora karaokê, cover, remix e música de Natal; medley e pot-pourri só tocam em pagode, funk, piseiro, forró e modão, e versão lenta (slowed) só nos dois gêneros de phonk. As listas são refeitas a cada 24 h, com a rádio no ar.
+- **Como toca:** a ordem é sorteada, e as músicas mais populares tocam mais: as do topo da lista saem cerca do dobro das do fim (nas playlists, todas têm a mesma chance). Uma faixa não volta tão cedo, e o mesmo artista não se repete em sequência. As próximas faixas são resolvidas enquanto a atual toca. Se 5 faixas seguidas falham, a rádio pausa, o painel mostra "estação sem faixas tocáveis" e ela tenta de novo em 10 min.
 - **Playlists que sumiram:** se a playlist de uma estação for apagada, a estação mostra "sem faixas".
 - **Artista digitado:** se o Last.fm não reconhece o nome, ele aparece com ⚠️ nas duas interfaces. O salvamento não é bloqueado.
 - **Troca de estação na call:** os botões ⏮ e ⏭ do painel trocam para a estação anterior ou seguinte do servidor (por ordem de nome), e há um botão para pular a faixa. Valem só para quem está na call do bot.
@@ -160,7 +161,8 @@ nó <nome>: players N · CPU x% · memória y MiB · quadros enviados A anulados
 
 ## Créditos das fontes
 
-- **Last.fm:** os gêneros e os artistas das estações vêm do Last.fm. O painel da rádio e a página Rádios mostram **"Powered by Last.fm"**, com link. O bot guarda só o que mostra e toca, e limita as chamadas a 1 por segundo (rajada de 3), separado do scrobble.
+- **Deezer:** os sucessos dos gêneros prontos vêm da API pública do Deezer (sem chave): as paradas por gênero e as mais tocadas de cada artista do catálogo (`empiremuse/utils/radio/data/genres.json`). No máximo 1 chamada por segundo (rajada de 3).
+- **Last.fm:** as músicas das estações de artistas vêm do Last.fm. O painel da rádio dessas estações e a página Rádios mostram **"Powered by Last.fm"**, com link. O bot guarda só o que mostra e toca, e limita as chamadas a 1 por segundo (rajada de 3), separado do scrobble.
 - **GeoNames:** os dados de localização (cidades e estados) vêm do GeoNames, licença **CC BY 4.0**. O rodapé da página Rádios mostra "Dados de localização: GeoNames, CC BY 4.0", e a atribuição completa fica no `CREDITS.md`.
 - **Radio Browser:** o diretório das estações ao vivo é de domínio público. O bot se identifica com um User-Agent próprio.
 

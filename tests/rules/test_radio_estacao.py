@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from empiremuse.rules.errors import RuleError
-from empiremuse.rules.radio_genres import check_catalog, find_genre, genre_groups, recipe
+from empiremuse.rules.radio_genres import ACCEPTS, chart_strangers, check_catalog, find_genre, genre_groups
+from empiremuse.rules.radio_hits import BY_GENRE
 from empiremuse.rules.radio_shuffle import Track, build_pool, next_pick, remember
 from empiremuse.rules.radio_station import (
     MAX_STATIONS_PER_GUILD,
@@ -46,31 +47,49 @@ class TestCatalog:
         assert len(catalog) == 33
         assert (len(groups["international"]), len(groups["brazilian"])) == (21, 12)
 
-    def test_every_genre_has_exactly_one_recipe(self, catalog):
-        assert all(bool(g.tags) != bool(g.artists) for g in catalog)
-        assert recipe(find_genre(catalog, "rock")) == {"tags": ["rock"]}
-        assert find_genre(catalog, "forro").artists[0] == "Luiz Gonzaga"
+    def test_only_the_brazilian_charts_are_open_and_they_leave_their_neighbours_out(self, catalog):
+        opened = {g.id: chart_strangers(g) for g in catalog if g.chart is not None and g.chart.open}
+
+        assert {find_genre(catalog, gid).group for gid in opened} == {"brazilian"}
+        assert chart_strangers(find_genre(catalog, "rock")) is None
+        assert {a.id for a in find_genre(catalog, "piseiro_arrocha").artists} <= opened["sertanejo_uni"]
+
+    def test_medley_and_slowed_are_accepted_only_where_they_are_the_hit(self, catalog):
+        accepted = {name: {g.id for g in catalog if name in g.accepts} for name in ("medley", "slowed")}
+
+        assert accepted == {
+            "medley": {"pagode_samba", "funk_br", "piseiro_arrocha", "forro", "sertanejo_modao"},
+            "slowed": {"phonk", "phonk_br"},
+        }
+        assert set(BY_GENRE) == ACCEPTS  # o que o catálogo pode dizer é o que a regra sabe cumprir
 
     def test_an_unknown_genre_id_is_not_found(self, catalog):
         assert find_genre(catalog, "free-text") is None
         assert find_genre(catalog, None) is None
 
-    def test_a_genre_with_two_recipes_is_refused(self):
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            {"artists": {"1": "só um"}},
+            {"artists": {**{str(i): f"A{i}" for i in range(1, 12)}, "x": "id que não é número"}},
+            {"chart": {"id": 152, "open": False}},  # fechada sem convidados não serve para nada
+            {"chart": {"id": 80, "open": True, "without": ["nope"]}},
+            {"skip": [""]},
+            {"accepts": ["karaoke"]},
+            {"chart": {"id": 80, "open": True, "strangers": {"x": "id que não é número"}}},
+            {"chart": {"id": 80, "open": True, "without_charts": ["x1"]}},  # x1 não tem parada
+            {"chart": {"id": 80, "open": True, "guests": {"1": "A"}}},  # exceção a regra nenhuma
+            {"chart": {"id": 80, "open": False, "guests": {"1": "A"}, "strangers": {"2": "B"}}},
+        ],
+    )
+    def test_a_broken_recipe_is_refused(self, broken):
+        artists = {str(i): f"A{i}" for i in range(1, 13)}
         raw = {
-            "version": 1,
-            "groups": ["international", "brazilian"],
-            "genres": [{"id": "x1", "group": "international", "tags": ["a"], "artists": [f"A{i}" for i in range(12)]}],
-        }
-
-        assert isinstance(check_catalog(raw), RuleError)
-
-    def test_a_brazilian_recipe_with_too_few_artists_is_refused(self):
-        raw = {
-            "version": 1,
+            "version": 2,
             "groups": ["international", "brazilian"],
             "genres": [
-                {"id": "x1", "group": "international", "tags": ["a"]},
-                {"id": "x2", "group": "brazilian", "artists": ["só um"]},
+                {"id": "x1", "group": "international", "artists": artists},
+                {"id": "x2", "group": "brazilian", "artists": artists, **broken},
             ],
         }
 

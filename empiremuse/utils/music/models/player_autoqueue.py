@@ -1,46 +1,15 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-import asyncio
-from typing import TYPE_CHECKING
-
-import disnake
-
-import empiremuse.wavelink as wavelink
-from empiremuse.utils.music.converters import fix_characters
-from empiremuse.utils.music.errors import (
-    code_suffix,
-    error_code_text,
-    log_unexpected_error,
-)
-from empiremuse.utils.music.lastfm_tools import LastFmException
-
-if TYPE_CHECKING:
-    pass
-
-from empiremuse.utils.music.models.tracks import (
-    LavalinkPlaylist,
-    LavalinkTrack,
-    PartialTrack,
-)
-from empiremuse.utils.music.models.helpers import (
-    exclude_tags,
-    exclude_tags_2,
-    lavalink_text,
-    log_lavalink_failure,
-    logger,
-    native_sources,
-    providers_dict,
-)
+from empiremuse.utils.music.models.tracks import PartialTrack
+from empiremuse.utils.music.models.helpers import logger
 from empiremuse.utils.music.models.autoqueue_steps import (
-    _aq_source_tracks,
-    _aq_lastfm_tracks,
     _aq_report_failure,
-    _aq_queue_results,
     _rt_apply_selected_track,
     _rt_cache_selected_result,
     _rt_cache_key,
     _rt_cached_result,
+    _rt_last_resort,
     _rt_pick_candidate,
     _rt_query_results,
     _rt_report_failure,
@@ -48,7 +17,7 @@ from empiremuse.utils.music.models.autoqueue_steps import (
     _RT_QUERY_FAILED,
     _RT_RESTARTED,
 )
-from empiremuse.utils.music.models.step_state import AutoqueueState, ResolveTrackState
+from empiremuse.utils.music.models.step_state import ResolveTrackState
 
 
 RESOLVE_ERROR = "resolve_error"  # em ``info["extra"]``: a busca falhou (nó, limite, rede), não "nenhum resultado"
@@ -65,67 +34,21 @@ def _mark_resolve_error(track) -> None:
 
 class PlayerAutoqueueMixin:
     async def get_autoqueue_tracks(self):
+        """A próxima música do autoplay, ou ``None`` (e o aviso no canal) se nem a reserva achou uma."""
         if getattr(self, "radio_id", None) is not None:
             return None  # rádio nunca toca por sugestão: só o que o runner mandou (nem por outro caminho que chame o autoplay)
-        req = AutoqueueState()
-        try:
-            return self.queue_autoplay.popleft()
-        except Exception:
-            pass
-
+        if self.queue_autoplay:  # pronta: não há o que esperar
+            return (await self.next_suggestion()).track
         if self.locked:
-            return
-
-        req.tracks_search = []
-
-        for req.t in reversed(self.failed_tracks + self.played):
-            if len(req.tracks_search) > 4:
-                break
-
-            req.tracks_search.insert(0, req.t)
-
-        if current_track := self.current or self.last_track:
-            req.tracks_search.insert(0, current_track)
-
-        req.track = None
-        req.tracks = []
-        req.tracks_ytsearch = []
-
-        req.exception = None
-
-        if req.tracks_search:
-            self.locked = True
-
-            for req.track_data in req.tracks_search:
-                await _aq_source_tracks(self, req)
-
-                await _aq_lastfm_tracks(self, req)
-
-                req.track = req.track_data
-
-            if not req.tracks:
-                try:
-                    req.tracks_ytsearch = req.tracks_ytsearch.tracks
-                except AttributeError:
-                    pass
-                req.tracks = req.tracks_ytsearch
-                req.tracks.reverse()
-
-            if not req.tracks:
-                if await _aq_report_failure(self, req):
-                    return
-
-        _aq_queue_results(self, req)
-
-        self.locked = False
-
+            return None
+        self.locked = True
         try:
-            return self.queue_autoplay.popleft()
-        except Exception:
-            try:
-                return self.played.popleft()
-            except Exception:
-                return None
+            choice = await self.next_suggestion()
+        finally:
+            self.locked = False
+        if choice.track is None and not self.queue:
+            await _aq_report_failure(self, choice.error)
+        return choice.track
 
     async def resolve_track(self, track: PartialTrack, force=False):
         if track.id:
@@ -160,9 +83,8 @@ class PlayerAutoqueueMixin:
                     break
 
             if not req.selected_track:
-                try:
-                    req.selected_track = req.tracks[0]
-                except Exception:
+                req.selected_track = _rt_last_resort(track, req.tracks, self.bot.user.id)
+                if not req.selected_track:
                     # sem consulta nenhuma (o nó não tem provedor de busca) também é falha da BUSCA: não prova que a faixa não existe
                     if req.exceptions or not search_queries:
                         _mark_resolve_error(track)

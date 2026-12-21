@@ -438,6 +438,8 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
                 return refused
             if player.is_closing:
                 return None
+        if action is EndAction.SKIP and (ctx is None or (real_dj(ctx.standing) and not ctx.standing.requester)):
+            player.refuse_current()  # a call não quis: o voto que passou, ou o DJ na música de outra pessoa ou do bot
         await effects.end_current(player, action, ui)
         return None
 
@@ -808,6 +810,8 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
                     changed = await jukebox.end_station(player) is not None or changed
                 if player.current is None and changed:
                     await player.process_next()
+                elif changed:
+                    player.renew_suggestion()
 
             return await self._answer_then(ctx, announce, self._done(ctx), change) or self._done(ctx)
 

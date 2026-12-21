@@ -1406,6 +1406,7 @@ async def test_resuming_a_radio_session_never_calls_the_autoplay(radio_session, 
 
 def resumed_player(**kwargs):
     fields = dict(queue=deque(), played=deque(), queue_autoplay=deque(), failed_tracks=deque(), keep_connected=False)
+    fields["rebuild_taste"] = lambda tracks: None
     return NS(**{**fields, **kwargs})
 
 

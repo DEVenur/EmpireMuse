@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 from empiremuse.rules.radio_station import POOL_MAX, POOL_PER_ARTIST_MAX
@@ -21,6 +21,7 @@ HISTORY_MAX = TRACK_WINDOW
 class Track(NamedTuple):
     artist: str
     title: str
+    duration_ms: int = 0  # 0 = desconhecida; só ajuda a achar o áudio, não identifica a faixa (``track_key``)
 
 
 def _norm(text: str) -> str:
@@ -33,7 +34,9 @@ def track_key(track: Track) -> tuple[str, str]:
 
 
 def build_pool(tracks: Iterable[Track], rng: random.Random) -> list[Track]:
-    """As faixas deduplicadas por artista e título, no máximo ``POOL_MAX``, com até ``POOL_PER_ARTIST_MAX`` por artista (amostra sorteada)."""
+    """As faixas deduplicadas por artista e título, no máximo ``POOL_MAX``, com até ``POOL_PER_ARTIST_MAX`` por artista (amostra sorteada).
+
+    É o pool das playlists; o dos gêneros e dos artistas é por popularidade (``rules.radio_hits.build_hits``)."""
     unique: dict[tuple[str, str], Track] = {}
     for track in tracks:
         if track.artist.strip() and track.title.strip():
@@ -47,8 +50,15 @@ def build_pool(tracks: Iterable[Track], rng: random.Random) -> list[Track]:
     return kept if len(kept) <= POOL_MAX else rng.sample(kept, POOL_MAX)
 
 
-def next_pick(pool: Sequence[Track], history: Sequence[Track], rng: random.Random) -> Track | None:
+def next_pick(
+    pool: Sequence[Track],
+    history: Sequence[Track],
+    rng: random.Random,
+    weights: Mapping[tuple[str, str], float] | None = None,
+) -> Track | None:
     """A próxima faixa: sorteada entre as que não estão nas janelas de faixa e de artista. Sem candidata, as janelas caem pela metade até abrir.
+
+    ``weights`` (por ``track_key``) faz a mais popular sair mais; sem ele, ou para a faixa que ele não traz, o peso é 1 (as playlists: chance igual).
 
     ``None`` só com o pool vazio; com ao menos uma faixa sempre devolve uma (as janelas chegam a zero).
     """
@@ -62,11 +72,18 @@ def next_pick(pool: Sequence[Track], history: Sequence[Track], rng: random.Rando
         recent_artists = {_norm(t.artist) for t in history[-artist_window:]} if artist_window else set()
         candidates = [t for t in pool if track_key(t) not in recent_tracks and _norm(t.artist) not in recent_artists]
         if candidates:
-            return rng.choice(candidates)
+            return weighted(candidates, rng, weights)
         if track_window == 0 and artist_window == 0:
-            return rng.choice(list(pool))
+            return weighted(pool, rng, weights)
         track_window //= 2
         artist_window //= 2
+
+
+def weighted(tracks: Sequence[Track], rng: random.Random, weights: Mapping[tuple[str, str], float] | None) -> Track:
+    """Uma das faixas, sorteada por ``weights`` (por ``track_key``; a que ele não traz pesa 1). ``tracks`` nunca é vazia."""
+    if not weights:
+        return rng.choice(tracks)
+    return rng.choices(tracks, [weights.get(track_key(track), 1.0) for track in tracks])[0]
 
 
 def remember(history: Sequence[Track], track: Track) -> list[Track]:

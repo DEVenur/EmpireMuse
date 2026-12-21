@@ -23,6 +23,7 @@ from empiremuse.utils.radio.custom_source import FAIL_STREAK_MAX
 from empiremuse.utils.radio.jukebox_radio import Refused
 from empiremuse.utils.radio.jukebox_station import STATION_MARK, StationNext
 from empiremuse.utils.radio.stations import StationStore
+from empiremuse.utils.radio.track_feed import FeedResult
 from tests.cogs.test_jukebox_radio_mode import UUID, member, settle
 from tests.cogs.test_jukebox_station import ROCK, chooser, make_world, pick, song, started, station_player
 
@@ -46,8 +47,8 @@ def hostile_store(world):
     return hostile
 
 
-def lastfm_calls(world) -> int:
-    return world.hub.lastfm.recipe_tracks.await_count
+def feed_calls(world) -> int:
+    return world.hub.deezer.genre_tracks.await_count
 
 
 # ---------------------------------------------------------------------- Crivo M1: o aviso de fim com o catálogo real
@@ -81,7 +82,7 @@ async def test_a_refused_or_voted_request_spends_no_pool_load(world, case):
     else:
         with pytest.raises(Refused):
             await world.radio.request_station(world.inter(world.members[10]), ROCK)
-    assert lastfm_calls(world) == 0 and player.station is None
+    assert feed_calls(world) == 0 and player.station is None
 
 
 # ---------------------------------------------------------------------- o pool fora do lock (Crivo s1, Alicerce m3, Sentinela F2)
@@ -96,14 +97,14 @@ async def test_a_passing_station_vote_loads_the_pool_without_holding_the_lock(wo
     player = station_player(world, current="música", queue=[song(11)], creator=99)
     await world.radio.request_station(world.inter(world.members[10]), ROCK)
     gate, held = asyncio.Event(), []
-    original = world.hub.lastfm.recipe_tracks
+    original = world.hub.deezer.genre_tracks
 
     async def slow(*args, **kwargs):
         held.append(player.radio_lock.locked())
         await gate.wait()
         return await original(*args, **kwargs)
 
-    world.hub.lastfm.recipe_tracks = AsyncMock(side_effect=slow)
+    world.hub.deezer.genre_tracks = AsyncMock(side_effect=slow)
     await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
     await settle()
     assert held == [False] and player.station is None  # carregando, sem o lock; nada mudou ainda
@@ -141,13 +142,13 @@ async def test_a_station_vote_redoes_premium_and_the_24h_check_when_it_passes(wo
 @pytest.mark.asyncio
 async def test_a_station_deleted_while_the_pool_loads_does_not_start(world):
     player = station_player(world, creator=10)
-    original = world.hub.lastfm.recipe_tracks
+    original = world.hub.deezer.genre_tracks
 
     async def deleted_meanwhile(*args, **kwargs):
         world.hub.stations.get = AsyncMock(return_value=None)
         return await original(*args, **kwargs)
 
-    world.hub.lastfm.recipe_tracks = AsyncMock(side_effect=deleted_meanwhile)
+    world.hub.deezer.genre_tracks = AsyncMock(side_effect=deleted_meanwhile)
     with pytest.raises(Refused) as refused:
         await world.radio.request_station(world.inter(world.members[10]), ROCK)
     assert refused.value.key == "jukebox.station.not_found" and player.station is None
@@ -418,13 +419,13 @@ async def test_a_station_vote_does_not_start_after_the_station_was_turned_off_me
     world.clock.t += 10
     await world.radio.request_station(world.inter(world.members[10]), ROCK)  # S1 ligada: o membro abre voto para S2
     gate = asyncio.Event()
-    original = world.hub.lastfm.recipe_tracks
+    original = world.hub.deezer.genre_tracks
 
     async def slow(*args, **kwargs):
         await gate.wait()
         return await original(*args, **kwargs)
 
-    world.hub.lastfm.recipe_tracks = AsyncMock(side_effect=slow)
+    world.hub.deezer.genre_tracks = AsyncMock(side_effect=slow)
     await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
     await settle()
     vote_message = player.messages[0]
@@ -524,6 +525,7 @@ async def test_a_station_track_played_through_an_alternative_is_recognized_when_
 
     player.play = play
     player.process_hint = lambda: None
+    player.song_started = lambda track: None
     player.auto_pause = False
     player.loop = "current"  # sem o "Tocando agora" neste teste
     player.controller_mode = True
@@ -671,7 +673,7 @@ async def test_a_foreign_song_queued_during_the_checks_is_not_discarded_without_
 async def test_a_station_edited_while_its_pool_loads_does_not_start_with_the_old_tracks(world):
     accepted = hostile_store(world)
     player = station_player(world, creator=10)
-    original = world.hub.lastfm.recipe_tracks
+    original = world.hub.lastfm.artists_tracks
 
     async def edited_meanwhile(*args, **kwargs):
         edited = CustomStation(
@@ -680,14 +682,14 @@ async def test_a_station_edited_while_its_pool_loads_does_not_start_with_the_old
         world.hub.stations.get = AsyncMock(return_value=edited)
         return await original(*args, **kwargs)
 
-    world.hub.lastfm.recipe_tracks = AsyncMock(side_effect=edited_meanwhile)
+    world.hub.lastfm.artists_tracks = AsyncMock(side_effect=edited_meanwhile)
     with pytest.raises(Refused) as refused:
         await world.radio.request_station(world.inter(world.members[10]), SERVER_STATION)
     assert refused.value.key == "jukebox.station.not_found" and player.station is None
     # revisão do PR 282: a carga foi gasta, então a recusa também vale a espera curta
     with pytest.raises(Refused) as again:
         await world.radio.request_station(world.inter(world.members[10]), SERVER_STATION)
-    assert again.value.key == "jukebox.radio.switch_wait" and world.hub.lastfm.recipe_tracks.await_count == 1
+    assert again.value.key == "jukebox.radio.switch_wait" and world.hub.lastfm.artists_tracks.await_count == 1
 
 
 @pytest.mark.critical
@@ -777,6 +779,7 @@ async def test_a_fast_failure_of_the_alternative_during_play_still_drops_the_tra
 
     player.play = play
     player.process_hint = lambda: None
+    player.song_started = lambda track: None
     player.auto_pause = False
     player.loop = "current"
     player.controller_mode = True
@@ -918,14 +921,14 @@ async def test_a_failed_autoplay_search_waits_only_without_a_station(station, wa
 @pytest.mark.asyncio
 async def test_a_refusal_after_the_pool_load_holds_the_next_click_for_the_short_wait(world):
     """Sentinela S-1 (J2b): cada clique recusado depois da carga gastava o Last.fm de novo; agora vale a espera curta entre trocas."""
-    world.hub.lastfm.recipe_tracks.return_value = NS(tracks=[], unknown=())  # a estação está sem faixas
+    world.hub.deezer.genre_tracks.return_value = FeedResult([])  # a estação está sem faixas
     station_player(world, creator=10)
     with pytest.raises(Refused) as first:
         await world.radio.request_station(world.inter(world.members[10]), ROCK)
     with pytest.raises(Refused) as second:
         await world.radio.request_station(world.inter(world.members[10]), ROCK)
     assert (first.value.key, second.value.key) == ("jukebox.station.empty", "jukebox.radio.switch_wait")
-    assert lastfm_calls(world) == 1
+    assert feed_calls(world) == 1
 
 
 @pytest.mark.critical
@@ -989,13 +992,13 @@ async def test_a_voter_who_leaves_while_the_station_loads_no_longer_counts(world
         world.add(member(uid, world.channel))
     player = station_player(world, current="música", queue=[song(11)], creator=99)
     await world.radio.request_station(world.inter(world.members[10]), ROCK)
-    load = world.hub.lastfm.recipe_tracks
+    load = world.hub.deezer.genre_tracks
 
     async def leaves(*args, **kwargs):
         world.channel.members.remove(world.members[11])
         return await load(*args, **kwargs)
 
-    world.hub.lastfm.recipe_tracks = AsyncMock(side_effect=leaves)
+    world.hub.deezer.genre_tracks = AsyncMock(side_effect=leaves)
     await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
     await settle()
     assert player.station is None and len(player.queue) == 1

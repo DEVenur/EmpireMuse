@@ -33,6 +33,7 @@ def jogador(monkeypatch, **extra):
         dispatch=lambda *a, **k: None,
         get_cog=lambda nome: None,
         pool=SimpleNamespace(partial_track_cache={}),
+        user=SimpleNamespace(id=1),
     )
     servidor = SimpleNamespace(id=9, name="Servidor", me=SimpleNamespace(voice=object()), icon=None)
     p.guild_id, p.bot.get_guild = 9, lambda guild_id: servidor

@@ -43,11 +43,10 @@ async def go_back(player: Any, ui: Any = None) -> None:
     if not track and player.autoplay and player.queue_autoplay:
         track = player.queue_autoplay.pop()
     current = player.current
-    if current and not is_live(current):
-        if not current.autoplay:
-            player.queue.appendleft(current)
-        elif player.autoplay:
-            player.queue_autoplay.appendleft(current)
+    if current and not is_live(current) and (player.autoplay or not current.autoplay):
+        player.queue.appendleft(
+            current
+        )  # a do autoplay também: a lista dele só guarda a próxima, e outra seria escolhida
     player.last_track = None
     player.queue.appendleft(track)
     if player.loop == "current":
@@ -119,15 +118,18 @@ def find_in_queue(player: Any, track_id: str) -> Optional[tuple[Any, int, bool]]
 
 
 async def jump(player: Any, found: tuple[Any, int, bool], play_only: bool, ui: Any = None) -> None:
-    """Pula para a música escolhida: as que vinham antes vão para o fim da fila (ou, com ``play_only``, ficam onde estão)."""
+    """Pula para a música escolhida: as que vinham antes vão para o fim da fila (ou, com ``play_only``, ficam onde estão). A sugestão do
+    autoplay só existe com a fila vazia: ela passa para a fila e toca."""
     track, index, autoplay = found
-    queue = player.queue_autoplay if autoplay else player.queue
+    queue = player.queue
     previous = player.last_track or player.current
     if autoplay:
-        index += 1
-        queue.appendleft(previous)
-    else:
-        queue.append(previous)
+        player.drop_suggestion()
+        queue.appendleft(track)
+        player.last_track = None
+        await end_song(player, ui)
+        return
+    queue.append(previous)
     player.last_track = None
     if play_only:
         del queue[index]

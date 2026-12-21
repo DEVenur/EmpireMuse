@@ -287,7 +287,7 @@ class TestASearchFailureIsNotTheTracksFault:
         player = SimpleNamespace(
             native_yt=False,
             node=SimpleNamespace(get_tracks=get_tracks, info={"sourceManagers": []}, partial_providers=[]),
-            bot=SimpleNamespace(pool=SimpleNamespace(partial_track_cache={})),
+            bot=SimpleNamespace(pool=SimpleNamespace(partial_track_cache={}), user=SimpleNamespace(id=1)),
         )
         track = PartialTrack(title="Song", author="Artist", duration=180_000, source_name="spotify")
 

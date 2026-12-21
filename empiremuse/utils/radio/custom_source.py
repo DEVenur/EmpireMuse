@@ -1,8 +1,8 @@
 """A fonte da rádio personalizada (item 8, R5, contrato §3 e §4): o pool de faixas de uma estação e o sorteio sem repetir faixa nem artista por perto.
 
-- **Pool:** gênero e artistas vêm do Last.fm (``hub.lastfm``); playlists vêm do ``playlist_tracks`` que as portas fornecem (a mesma leitura da R1). Tudo é unido,
-  deduplicado e cortado em 300 faixas com até 30 por artista (``rules.radio_shuffle.build_pool``).
-- **Sorteio:** ``next_pick`` com o histórico só na memória. A faixa que NÃO resolve (nenhum stream tocável) entra no cache negativo de 24 h
+- **Pool:** os hits de um gênero vêm do Deezer (``hub.deezer``) e os de cada artista do Last.fm (``hub.lastfm``), já por popularidade; playlists vêm do
+  ``playlist_tracks`` que as portas fornecem (a mesma leitura da R1), deduplicadas e cortadas em 300 faixas com até 30 por artista (``build_pool``).
+- **Sorteio:** ``next_pick`` com o histórico só na memória; em gênero e artistas a música mais popular pesa mais (``popularity_weights``). A faixa que NÃO resolve (nenhum stream tocável) entra no cache negativo de 24 h
   (``global.radio_resolved``) e sai do sorteio; falha da BUSCA (nó fora, 429, ``TransientResolve``) só conta na sequência; a que resolve é guardada ali por 7 dias; cinco falhas seguidas pausam a estação ("sem faixas tocáveis") e a nova tentativa fica por conta de quem chama.
 - Nada aqui toca o Discord nem o Lavalink: a resolução da faixa chega como função (``resolve``).
 """
@@ -14,11 +14,12 @@ import logging
 import random
 import time
 from datetime import datetime, timezone
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from empiremuse.rules.radio_genres import find_genre, recipe, shipped_catalog
+from empiremuse.rules.radio_genres import find_genre, shipped_catalog
+from empiremuse.rules.radio_hits import popularity_weights
 from empiremuse.rules.radio_shuffle import Track, build_pool, next_pick, remember, track_key
 from empiremuse.rules.radio_station import KIND_ARTISTS, KIND_GENRE, KIND_PLAYLISTS, CustomStation
 from empiremuse.utils.db import IndexDefinitionConflict
@@ -38,7 +39,9 @@ ABSENT_TTL_S = (
 )
 STOCK_SLOTS = 2  # adiantados ao mesmo tempo em todas as rádios do processo
 FAIL_STREAK_MAX = 5  # falhas seguidas (de resolução ou de reprodução) que fazem o recuo e a reconstrução do pool
-RETRY_AFTER_S = 600  # a nova tentativa de uma estação de fonte quebrada (pool vazio, Last.fm fora sem lista velha)
+RETRY_AFTER_S = (
+    600  # a nova tentativa de uma estação de fonte quebrada (pool vazio, Deezer ou Last.fm fora sem lista velha)
+)
 REBUILD_BACKOFF_S = (
     20  # o recuo depois de ``FAIL_STREAK_MAX`` falhas seguidas, antes de reconstruir o pool (a rádio não pausa)
 )
@@ -53,7 +56,7 @@ class EmptyStation(Exception):
 
 
 class NoPlayableTracks(Exception):
-    """A FONTE está quebrada (pool vazio depois de reconstruído, ou Last.fm fora sem lista velha): a estação para de tocar, continua ligada e tenta de
+    """A FONTE está quebrada (pool vazio depois de reconstruído, ou Deezer ou Last.fm fora sem lista velha): a estação para de tocar, continua ligada e tenta de
     novo em ``RETRY_AFTER_S``. Falha de faixa nunca é isto (regra do dono: a rádio não para, pula para a próxima)."""
 
 
@@ -69,31 +72,31 @@ class StreakLimit(Exception):
 class Loaded:
     pool: list[Track]
     unknown: tuple[str, ...] = ()
+    weights: Mapping[tuple[str, str], float] = field(default_factory=dict)  # vazio = chance igual (playlists)
+    complete: bool = True  # falso = a fonte não entregou tudo: vale reler antes das 24 h
 
 
 async def load_pool(
     hub: RadioHub, station: CustomStation, playlist_tracks: PlaylistTracks, rng: random.Random | None = None
 ) -> Loaded:
-    """O pool da estação. ``EmptyStation`` sem faixas; ``LastFmMissing``/``LastFmUnavailable`` sobem para quem chama mostrar (gênero e artistas)."""
-    rng = rng or random.Random()
+    """O pool da estação. ``EmptyStation`` sem faixas; ``FeedUnavailable`` (com ``LastFmMissing``) sobe para quem chama mostrar (gênero e artistas)."""
     if station.kind == KIND_PLAYLISTS:
         names = list(station.source.get("playlists", ()))[:PLAYLIST_NAMES_MAX]
-        pool = build_pool(await playlist_tracks(names), rng)
-        unknown: tuple[str, ...] = ()
+        loaded = Loaded(build_pool(await playlist_tracks(names), rng or random.Random()))
     elif station.kind == KIND_GENRE:
         genre = find_genre(shipped_catalog(), station.source.get("genre"))
         if genre is None:
             raise EmptyStation
-        fed = await hub.lastfm.recipe_tracks(recipe(genre))
-        pool, unknown = build_pool(fed.tracks, rng), ()
+        fed = await hub.deezer.genre_tracks(genre)
+        loaded = Loaded(fed.tracks, weights=popularity_weights(fed.tracks), complete=fed.complete)
     elif station.kind == KIND_ARTISTS:
-        fed = await hub.lastfm.recipe_tracks({"artists": list(station.source.get("artists", ()))})
-        pool, unknown = build_pool(fed.tracks, rng), fed.unknown
+        fed = await hub.lastfm.artists_tracks(list(station.source.get("artists", ())))
+        loaded = Loaded(fed.tracks, fed.unknown, popularity_weights(fed.tracks), fed.complete)
     else:
         raise EmptyStation
-    if not pool:
+    if not loaded.pool:
         raise EmptyStation
-    return Loaded(pool, unknown)
+    return loaded
 
 
 def failure_id(track: Track) -> str:
@@ -230,6 +233,9 @@ class CustomSession:
     history: list[Track] = field(default_factory=list)
     streak: int = 0
     rebuilt: bool = False  # o pool já foi reconstruído: se TODAS as faixas estão no cache negativo, a estação o ignora e tenta assim mesmo
+    weights: Mapping[tuple[str, str], float] = field(
+        default_factory=dict
+    )  # o peso de cada faixa no sorteio; vazio = chance igual
 
     async def next_playable(self, resolve: Resolve) -> tuple[Track, Any]:
         """Sorteia e resolve até achar uma faixa tocável. ``StreakLimit`` quando a sequência de falhas chega a ``FAIL_STREAK_MAX`` ou não há o que sortear."""
@@ -255,9 +261,11 @@ class CustomSession:
         """Uma faixa fora do cache negativo, conferindo SÓ a sorteada (nunca o pool inteiro a cada sorteio). Se todas estão nele e o pool já foi
         reconstruído, a estação o ignora e tenta assim mesmo; sem isso, ``None``."""
         while True:
-            pick = next_pick([t for t in self.pool if track_key(t) not in skipped], self.history, self.rng)
+            pick = next_pick(
+                [t for t in self.pool if track_key(t) not in skipped], self.history, self.rng, self.weights
+            )
             if pick is None:
-                return next_pick(self.pool, self.history, self.rng) if self.rebuilt and skipped else None
+                return next_pick(self.pool, self.history, self.rng, self.weights) if self.rebuilt and skipped else None
             if not await self.failed.failed(pick):
                 return pick
             skipped.add(track_key(pick))

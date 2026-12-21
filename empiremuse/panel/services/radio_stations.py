@@ -6,7 +6,7 @@ Os dados vêm de ``pool.radio.stations`` (Turbine): ``list_for_guild``, ``get``,
 fonte, até 10 artistas, até 5 playlists existentes, 10 estações por servidor) roda DENTRO da store, que levanta
 ``RadioInvalid`` com o ``RuleError`` apontando o campo. Aqui: o formulário vira o documento cru ``{name, kind, source}``
 (só strings; nada vai ao log além dos ids), compare-and-set em ``rev``, estação de outro servidor é 404 e apagar uma
-estação em uso é recusado com o canal que a usa. Gêneros e artistas vêm do Last.fm ("Powered by Last.fm").
+estação em uso é recusado com o canal que a usa. Os gêneros vêm do Deezer e os artistas, do Last.fm ("Powered by Last.fm").
 """
 
 from __future__ import annotations
