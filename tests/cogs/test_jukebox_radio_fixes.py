@@ -1463,3 +1463,21 @@ async def test_the_jukebox_channel_hands_the_reader_bot_to_a_different_executor(
     reader_cog.jukebox_executor = AsyncMock(return_value=executor)
     await classe.on_jukebox_message(reader_cog, ctx, message)
     assert executor.parse_jukebox_request.await_args.kwargs["reader"] is reader_cog.bot
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_vote_given_while_the_radio_changes_does_not_stay_for_the_new_one(world):
+    """Com a rádio de antes ainda abrindo não há música a parar: o voto que chega nas esperas da troca cai com ela."""
+    player = await on_air(world)
+    player.current, revoke = None, world.relay.revoke
+
+    async def slow_revoke(token):
+        player.votes = SongVotes("", frozenset({Ballot(Action.STOP, 10)}))
+        await revoke(token)
+
+    world.relay.revoke = slow_revoke
+    world.clock.t += 60
+    await world.radio.request_live(world.inter(world.members[10]), OTHER)
+    assert player.radio_mode.uuid == OTHER and player.votes == SongVotes()

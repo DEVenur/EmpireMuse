@@ -404,6 +404,7 @@ class JukeboxRadio(JukeboxStationMixin):
             place_node=place_node,
         )
         player.radio_mode = mode
+        player.votes = SongVotes()  # também os que chegaram durante as esperas acima
         player.radio_switched_at = self.now()
         _changed(player)
         try:
@@ -512,8 +513,11 @@ class JukeboxRadio(JukeboxStationMixin):
 
     @staticmethod
     def _bump(player: Any) -> None:
+        """Outra coisa vai tocar. Os votos de uma rádio não valem para o que vem depois dela; os de uma música que continua (a estação
+        espera ela acabar) valem."""
         player.radio_epoch += 1
-        player.votes = SongVotes()  # os votos de uma rádio não valem para o que toca depois dela
+        if player.radio_mode is not None or player.current is None:
+            player.votes = SongVotes()
 
     @staticmethod
     def _cancel_tasks(mode: RadioMode) -> None:
@@ -532,9 +536,9 @@ class JukeboxRadio(JukeboxStationMixin):
         mode = mode or player.radio_mode
         if mode is None:
             return
+        self._bump(player)  # ainda em R: os votos dela caem aqui
         if player.radio_mode is mode:
             player.radio_mode = None
-        self._bump(player)
         await self._drop_vote(player)
         self._cancel_tasks(mode)
         await self._revoke(mode)

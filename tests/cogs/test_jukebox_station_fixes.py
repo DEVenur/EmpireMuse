@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse.rules.skip_vote import Action, Ballot, SongVotes
 from empiremuse.i18n.service import get_i18n
 from empiremuse.music_cog import radio_guard
 from empiremuse.rules.radio_station import CustomStation
@@ -968,3 +969,13 @@ async def test_the_station_star_confirms_the_click_before_saving():
     )
     await Music.player_controller(MusicaFalsa(bot), inter, PlayerControls.add_favorite)
     assert order == [("defer", True), "toggle", "edit"]
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_choosing_a_station_keeps_the_votes_of_the_song_that_goes_on(world):
+    player = station_player(world, current="música", creator=99)
+    votes = player.votes = SongVotes("música", frozenset({Ballot(Action.SKIP, 11)}))
+    key, _ = await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert key == "jukebox.station.started_next" and player.votes == votes
