@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from empiremuse.utils.music.audio_sources.deezer import DeezerClient
+from empiremuse.utils.music.errors import GenericError
 
 pytestmark = pytest.mark.regression
 
@@ -50,6 +51,18 @@ def test_cada_faixa_da_playlist_tem_os_proprios_dados():
 
     assert facts(found.tracks) == expected(1, 2)
     assert [t.info["artworkUrl"] for t in found.tracks] == [ALBUM["cover_big"], "https://cdn.example/2.jpg"]
+
+
+@pytest.mark.regression
+def test_um_album_sem_musicas_diz_que_nao_ha_resultado():
+    client = DeezerClient()
+
+    async def album(_id):
+        return {**ALBUM, "link": "https://www.deezer.com/album/9", "tracks": {"data": []}}
+
+    client.get_album_info = album
+    with pytest.raises(GenericError):
+        read(client, "https://www.deezer.com/album/9")
 
 
 @pytest.mark.parametrize("numbers", [(1,), (1, 2)], ids=["uma_faixa", "duas_faixas"])

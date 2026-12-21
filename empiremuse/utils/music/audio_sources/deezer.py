@@ -175,7 +175,7 @@ class DeezerClient:
                 result = await self.get_album_info(url_id)
                 self.cache[cache_key] = result
 
-            if len(result["tracks"]["data"]) > 1:
+            if len(result["tracks"]["data"]) != 1:  # vazio: a mesma resposta das outras listas, no fim
                 data["playlistInfo"].update({"name": result["title"], "url": result["link"], "is_album": True})
                 tracks_data = result["tracks"]["data"]
 

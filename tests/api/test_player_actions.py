@@ -276,6 +276,36 @@ class ActionsTest(PlayerWriteCase):
         assert (other.code, error_code(other)) == (409, "conflict")
 
     @pytest.mark.regression
+    def test_a_acao_que_falhou_no_meio_nao_e_feita_de_novo(self):
+        self.enter(dj_role={ME})
+        headers = {"Idempotency-Key": "chave-da-acao-1"}
+        with patch.object(self.world.service, "skip", side_effect=RuntimeError("falha")):
+            first = self.act("skip", expected_track="atual", headers=headers)
+
+        again = self.act("skip", expected_track="atual", headers=headers)
+
+        assert (first.code, again.code) == (500, 409)
+        assert body_of(again)["error"]["details"] == {"reason": "unknown"} and self.world.player.done == []
+
+    @pytest.mark.regression
+    def test_voltar_aceita_a_versao_da_fila(self):
+        world = self.enter(dj_role={ME})
+
+        stale = self.act("back", expected_track="atual", expected_queue="1.99")
+        right = self.act("back", expected_track="atual", **fila(world))
+
+        assert (stale.code, error_code(stale), right.code) == (409, "queue_changed", 200)
+
+    @pytest.mark.regression
+    def test_a_votacao_de_radio_que_ja_acabou_fica_pendente(self):
+        self.enter()
+        opened = AsyncMock(side_effect=RadioRefused("jukebox.radio.vote.opened"))
+        self.world.player.radio_mode = object()
+        self.pool.radio.jukebox = SimpleNamespace(leave=opened, vote_view=lambda _: None)
+
+        assert body_of(self.act("radio_leave"))["pending"] is True
+
+    @pytest.mark.regression
     def test_a_votacao_de_radio_aberta_traz_o_estado_e_nao_fica_pendente(self):
         self.enter()
 
@@ -555,6 +585,16 @@ class QueueTest(PlayerWriteCase):
             "radio_confirm_required",
             {"queue_version": world.player.queue.version},
         )
+
+    @pytest.mark.regression
+    def test_a_mesma_chave_em_outro_servidor_nao_repete_o_pedido_do_primeiro(self):
+        self.enter()
+        refs = self.refs("x")
+        here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)
+
+        first, other = self.ask(*refs, session=here), self.ask(*refs, session=there)
+
+        assert (first.code, other.code, error_code(other)) == (200, 409, "conflict")
 
     def test_uma_falha_antes_da_fila_e_um_erro(self):
         self.enter()
