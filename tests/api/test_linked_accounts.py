@@ -139,6 +139,7 @@ class LinkTest(LinkedCase):
             BACK,
             "S256",
         )
+        assert asked["prompt"] == "consent"
         assert shown == listed and [item["name"] for item in listed] == ["Conta youtube", "Conta spotify"]
         assert [{k: v for k, v in item.items() if k != "id"} for item in exported] == listed
         assert [item["id"] for item in exported] == [CHANNEL, PROFILE]
@@ -326,6 +327,29 @@ class ListingTest(LinkedCase):
             assert self.ask("DELETE", "/youtube").code == 401
 
         assert (self.documents(), dict(self.ctx.linked_accounts.lists._read)) == ([], {})
+
+    def test_a_sessao_que_acaba_durante_a_leitura_do_banco_nao_ve_as_contas(self):
+        self.link()
+        for path in ("", "/export"):
+            with self.logout_after("find_doc"):
+                assert self.ask("GET", path).code == 401
+            self.mine = self.new_session()
+
+    def test_o_hardreset_esquece_as_listas_os_perfis_e_os_consentimentos(self):
+        forgotten = []
+        self.spotify_reader.forget = forgotten.append
+        self.link()
+        self.ask("GET", "/youtube/playlists")
+        self.ask("GET", "/spotify/playlists")
+        self.begin()
+        linked = self.ctx.linked_accounts
+        caches = (linked.lists._read, linked.lists._profiles, linked.consents._open)
+        assert [len(cache) for cache in caches] == [1, 1, 1]
+
+        forgotten.clear()
+        self.store.forget_all()
+
+        assert [len(cache) for cache in caches] == [0, 0, 0] and forgotten == [PROFILE]
 
     def test_as_respostas_sem_lista_nao_sao_erros(self):
         self.link()

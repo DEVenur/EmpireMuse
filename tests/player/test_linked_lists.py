@@ -129,6 +129,19 @@ def test_o_extrator_que_trava_nao_segura_o_bot_nem_guarda_a_vaga_dos_outros_alem
     assert after.status is Status.LISTED
 
 
+def test_mostra_no_maximo_50_e_le_nas_threads_proprias():
+    names = []
+
+    def extract(_url):
+        names.append(threading.current_thread().name)
+        return {"entries": [{"url": f"{FESTA['url']}{n:03}", "title": "Festa"} for n in range(60)]}
+
+    found = asyncio.run(LinkedLists(extract, lambda: None).read(1, YOUTUBE))
+
+    assert len(found.playlists) == 50
+    assert names[0].startswith("linked-lists")
+
+
 def test_uma_leitura_por_pessoa_e_outra_pessoa_nao_espera_por_ela():
     made, asked = lists({"entries": [FESTA]}, seconds=2.0)
 

@@ -647,6 +647,22 @@ class TestTarefaDaVersaoNova:
         assert pool.version_check_task is tarefa
 
 
+class TestLimpezaDasContasLigadas:
+    @pytest.mark.critical
+    def test_the_daily_sweep_starts_with_the_bot_and_stops_with_it(self, fabrica):
+        """É o único que cumpre os 180 dias, com o recurso ligado ou não."""
+        pool = fabrica()
+        pool.setup()
+
+        sweep = pool.connections_task
+        assert sweep.get_coro().__name__ == "expire_forever"
+
+        asyncio.run(pool.shutdown(0))
+        pool.loop.run_until_complete(asyncio.sleep(0))
+
+        assert sweep.cancelled()
+
+
 class TestLinhasLongasDoJava:
     BASE = "x" * 300
 

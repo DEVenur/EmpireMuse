@@ -40,7 +40,7 @@ async def read_with_code(
         try:
             return await read(access_token)
         except DiscordOAuthError as error:
-            logger.warning("API do painel externo: falha ao ler a identidade no Discord: %s", error)
+            logger.warning("API do painel externo: falha ao ler os dados da conta no Discord: %s", error)
             raise ApiError(502, DISCORD_UNAVAILABLE) from None
     finally:
         if access_token:

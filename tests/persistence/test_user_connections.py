@@ -144,3 +144,36 @@ async def test_a_damaged_rev_does_not_keep_an_expired_account(world):
     assert await saved(world) == {str(ALVO)}
     assert [connection.type for connection in await world.store.all(ALVO)] == ["youtube"]
     assert await world.store.expire() == 0
+
+
+async def test_one_database_error_does_not_end_the_daily_sweep(world, monkeypatch):
+    await world.store.replace(writer(world), [CHANNEL])
+    world.parede.avancar(180 * DAY)
+    read, rounds = world.database.iter_data, []
+
+    async def day(seconds):
+        monkeypatch.setattr(world.database, "iter_data", read)
+        rounds.append(await saved(world))
+        if len(rounds) == 2:
+            raise asyncio.CancelledError
+
+    def broken(**_kwargs):
+        raise OSError("banco fora")
+
+    monkeypatch.setattr(world.database, "iter_data", broken)
+    with pytest.raises(asyncio.CancelledError):
+        await expire_forever(world.store, sleep=day)
+
+    assert rounds == [{str(ALVO)}, set()]
+
+
+async def test_a_write_that_loses_to_another_process_once_is_tried_again(world, monkeypatch):
+    write, answers = world.database.save_doc_cas, [False]
+
+    async def loses_once(*args, **kwargs):
+        return answers.pop() if answers else await write(*args, **kwargs)
+
+    monkeypatch.setattr(world.database, "save_doc_cas", loses_once)
+    await world.store.replace(writer(world), [CHANNEL])
+
+    assert await world.store.all(ALVO) == (CHANNEL,)
