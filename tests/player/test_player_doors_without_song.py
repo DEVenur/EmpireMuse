@@ -78,8 +78,8 @@ def radio(who, **state):
     world = world_as(who, radio_mode=object(), **state)
     world.player.played.append(song("antes", 3))
 
-    async def leave(player, still_here):
-        assert still_here()
+    async def leave(player, still_valid):
+        assert still_valid()
         player.done.append("radio_off")
         player.radio_mode = player.current = player.last_track = None
 

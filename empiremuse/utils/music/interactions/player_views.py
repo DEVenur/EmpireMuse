@@ -7,7 +7,7 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.rules.i18n import Translator, fit
-from empiremuse.utils.music.checks import accept_dj
+from empiremuse.utils.music.checks import accept_dj, announce_dj, promote_dj
 from empiremuse.utils.music.converters import time_format, fix_characters, md_link
 from empiremuse.utils.music.models import LavalinkPlayer, LavalinkTrack
 from empiremuse.utils.others import (
@@ -202,7 +202,7 @@ class QueueInteraction(disnake.ui.View):
 
                 player: LavalinkPlayer = self.bot.music.players[self.user.guild.id]
 
-                move_func, moved = None, False
+                move_func, granted = None, None
                 before = [*player.queue, *player.queue_autoplay]
 
                 try:
@@ -218,7 +218,10 @@ class QueueInteraction(disnake.ui.View):
                 if move_func:
                     move_func((int(inter.text_values["queue_move_position"]) or 1) - 1, self.current_track)
                     player.update = True
-                    moved = before != [*player.queue, *player.queue_autoplay]
+                    if before != [*player.queue, *player.queue_autoplay]:
+                        granted = promote_dj(
+                            inter
+                        )  # antes da resposta, que pode falhar depois de a música já ter mudado de lugar
 
                 self.update_pages(reset_page=False)
 
@@ -232,8 +235,7 @@ class QueueInteraction(disnake.ui.View):
                 else:
                     await inter.edit_original_message(embed=self.embed, view=self)
 
-                if moved:
-                    await accept_dj(inter)  # depois da resposta: o aviso de DJ é outra mensagem
+                await announce_dj(granted)  # depois da resposta: é outra mensagem
 
             else:
                 await inter.send(tr("views.queue.not_implemented", custom_id=str(inter.data.custom_id)), ephemeral=True)
