@@ -1,6 +1,7 @@
 """As músicas achadas pela busca e por link, guardadas no servidor: a tela recebe só um ``ref`` opaco e o devolve para pedir a música.
 
-O ``ref`` é sorteado e vive na gaveta de quem buscou: o de outra pessoa é igual a um que não existe. Só na memória, por ``REF_TTL_S``.
+O ``ref`` é sorteado e vive na gaveta de quem buscou: o de outra pessoa é igual a um que não existe. Só na memória, por ``REF_TTL_S``:
+o vencido sai dela no prazo, também se ninguém guardar mais nada.
 As músicas tiradas de uma playlist ficam numa gaveta à parte, com os mesmos tetos, e ``take`` nunca a lê: o ``ref`` do desfazer só guarda.
 O link delas veio do banco e só vai para a fila por ``play``, que o confere no DNS.
 """
@@ -21,6 +22,9 @@ from empiremuse.utils.music.models.tracks import PartialPlaylist
 REF_TTL_S = 15 * 60
 REFS_PER_USER = 300
 REFS_TOTAL = 20_000
+SWEEP_LEAST_S = 1.0  # entre duas limpezas
+
+Later = Callable[[float, Callable[[], None]], Any]  # chama a função daqui a tantos segundos
 
 
 class _Kept(NamedTuple):
@@ -55,8 +59,10 @@ _Drawer = OrderedDict[int, OrderedDict[str, _Kept]]
 
 
 class RefStore:
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock
+    def __init__(self, clock: Callable[[], float] = time.monotonic, later: Optional[Later] = None) -> None:
+        """``later``: sem ele o vencido só sai da memória quando alguém guarda outro ``ref``."""
+        self._clock, self._later = clock, later
+        self._waiting = False  # a próxima limpeza já está marcada
         self._users: _Drawer = OrderedDict()  # da busca e dos links; quem guardou há mais tempo primeiro
         self._undo: _Drawer = OrderedDict()  # do que saiu de uma playlist: a ficha guardada (``Item``), não a faixa
 
@@ -82,6 +88,7 @@ class RefStore:
             mine.popitem(last=False)
         while sum(map(len, drawer.values())) > REFS_TOTAL and len(drawer) > 1:
             drawer.popitem(last=False)
+        self._plan_sweep(now)
         return refs
 
     def get(self, user_id: int, ref: str) -> Optional[Any]:
@@ -107,6 +114,22 @@ class RefStore:
     def forget_all(self) -> None:
         self._users.clear()
         self._undo.clear()
+
+    def _plan_sweep(self, now: float) -> None:
+        """Marca uma limpeza para quando o ``ref`` mais antigo vence."""
+        if self._later is None or self._waiting:
+            return
+        kept = (mine for drawer in (self._users, self._undo) for mine in drawer.values() if mine)
+        first = min((next(iter(mine.values())).until for mine in kept), default=None)
+        if first is not None:
+            self._waiting = True
+            self._later(max(first - now, SWEEP_LEAST_S), self._sweep_on_time)
+
+    def _sweep_on_time(self) -> None:
+        self._waiting = False
+        now = self._clock()
+        self._sweep(now)
+        self._plan_sweep(now)
 
     def _sweep(self, now: float) -> None:
         for drawer in (self._users, self._undo):

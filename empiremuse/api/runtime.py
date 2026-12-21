@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -88,7 +89,7 @@ def start_external_api(
         session_clock=wall_clock,  # C3: o store (e as datas da API) no relógio de parede
         session_secret=SessionSecret(SIGNING_SECRET_KEY, settings.signing_secret),
     )
-    refs = RefStore(clock)
+    refs = RefStore(clock, lambda wait, call: asyncio.get_running_loop().call_later(wait, call))
     ctx = ApiContext(
         settings=settings,
         keys=ServiceKeys(settings.service_key, settings.previous_key, settings.previous_expires_at),

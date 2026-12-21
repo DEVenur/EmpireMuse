@@ -4,7 +4,7 @@ import asyncio
 import json
 import socket
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from tornado.httpclient import AsyncHTTPClient
@@ -77,6 +77,21 @@ def test_as_playlists_de_cada_pessoa_so_ligam_pela_configuracao(pool, config, li
     try:
         playlists = status.server.request_callback.settings["default_handler_args"]["ctx"].playlists
         assert (playlists and tuple(playlists.limits)) == limits
+    finally:
+        status.server.stop()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_o_que_a_pessoa_achou_sai_da_memoria_no_prazo_sem_novo_pedido(pool):
+    status, _ = start(pool)
+    try:
+        refs = status.server.request_callback.settings["default_handler_args"]["ctx"].player_refs
+        waits = []
+        with patch.object(asyncio.get_running_loop(), "call_later", lambda wait, call: waits.append(wait)):
+            refs.keep(1001, [SimpleNamespace()])
+
+        assert [round(wait) for wait in waits] == [15 * 60]
     finally:
         status.server.stop()
 
