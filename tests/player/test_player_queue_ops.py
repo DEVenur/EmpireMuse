@@ -1,5 +1,6 @@
 """A fila no serviço: quem muda a dos outros (só o DJ de verdade), as próprias músicas e o desfazer de 30 s."""
 
+from copy import copy
 import random
 from collections import deque
 
@@ -193,6 +194,25 @@ async def test_undo_of_a_suggestion_uses_the_room_of_the_suggestions(ceiling, ad
     result = await world.do.queue_undo(ME, undo_id)
     assert (result.fields["added"], result.fields["skipped"]) == (added, 1 - added)
     assert "".join(t.unique_id for t in world.player.queue_autoplay) == ("st" if added else "tu")
+
+
+async def replaced(world):
+    world.player.queue_undo = copy(world.player.queue_undo)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("meanwhile", [erased, erased_requester, radio_started, replaced])
+async def test_undo_checks_its_record_again_after_the_last_wait(meanwhile):
+    world, undo_id = await cleared()
+    world.bot.config["QUEUE_MAX_ENTRIES"] = 50
+
+    async def is_owner(_):
+        await meanwhile(world)
+        return False
+
+    world.bot.is_owner = is_owner
+    assert kind(await world.do.queue_undo(ME, undo_id)) == "refused:undo_expired"
+    assert not world.player.queue
 
 
 async def test_undo_with_nothing_playing_starts_the_queue_again():

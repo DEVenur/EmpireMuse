@@ -3,7 +3,8 @@
 O escopo é usuário + chave; a impressão guardada junto cobre método, caminho (servidor e rota) e o corpo. A mesma chave
 com outra impressão, ou ainda em andamento, é ``409``: nunca devolve a resposta de outro escopo. Só respostas de sucesso
 são guardadas; um erro (inclusive ``5xx``, que não diz se a escrita ocorreu) libera a chave para a nova tentativa, e a
-versão esperada (CAS) impede que ela grave duas vezes. No teto global saem primeiro as entradas fechadas.
+versão esperada (CAS) impede que ela grave duas vezes. Uma escrita sem essa versão que parou depois de poder ter gravado fica
+``unknown`` até vencer: a repetição é recusada em vez de gravar de novo. No teto global saem primeiro as entradas fechadas.
 """
 
 from __future__ import annotations
@@ -46,10 +47,15 @@ class IdempotencyConflict(Exception):
     """A chave já foi usada com outro pedido, ou o pedido original ainda está em andamento."""
 
 
-def request_fingerprint(method: str, path: str, body: Any) -> str:
-    """Método, caminho (que leva o servidor e a rota) e o corpo em JSON canônico: a ordem das chaves não importa."""
+class IdempotencyUnknown(IdempotencyConflict):
+    """O pedido original parou no meio e pode ter valido."""
+
+
+def request_fingerprint(method: str, path: str, body: Any, scope: str = "") -> str:
+    """Método, caminho (que leva o servidor e a rota) e o corpo em JSON canônico: a ordem das chaves não importa. ``scope``: o servidor,
+    nas rotas em que ele vem da sessão e não do caminho."""
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(f"{method}\n{path}\n{canonical}".encode()).hexdigest()
+    return hashlib.sha256(f"{method}\n{path}\n{scope}\n{canonical}".encode()).hexdigest()
 
 
 @dataclass
@@ -57,7 +63,8 @@ class _Entry:
     fingerprint: str
     expires_at: float
     serial: int
-    reply: Optional[Reply] = None  # ``None`` = em andamento
+    reply: Optional[Reply] = None  # ``None`` = em andamento ou ``unknown``
+    unknown: bool = False
 
 
 class IdempotencyStore:
@@ -72,6 +79,8 @@ class IdempotencyStore:
         self._sweep(now)
         entry = self._entries.get((user_id, key))
         if entry is not None:
+            if entry.fingerprint == fingerprint and entry.unknown:
+                raise IdempotencyUnknown
             if entry.fingerprint != fingerprint or entry.reply is None:
                 raise IdempotencyConflict
             return Claim(entry.reply, None)
@@ -81,13 +90,16 @@ class IdempotencyStore:
         self._user_keys.setdefault(user_id, deque()).append(key)
         return Claim(None, Ticket(user_id, key, self._serial))
 
-    def settle(self, ticket: Ticket, reply: Optional[Reply]) -> None:
-        """Fecha o pedido: guarda só o sucesso (e que caiba); qualquer outra coisa libera a chave."""
+    def settle(self, ticket: Ticket, reply: Optional[Reply], *, wrote: bool = False) -> None:
+        """Fecha o pedido: guarda só o sucesso (e que caiba); qualquer outra coisa libera a chave ou, se ele pode ter gravado
+        (``wrote``), a prende até vencer."""
         entry = self._entries.get((ticket.user_id, ticket.key))
         if entry is None or entry.serial != ticket.serial:
             return  # a vaga foi tomada (teto) ou venceu enquanto o pedido rodava
         if reply is None or reply.status >= SUCCESS_BELOW or _too_big(reply):
-            self._drop((ticket.user_id, ticket.key))
+            entry.unknown = wrote
+            if not wrote:
+                self._drop((ticket.user_id, ticket.key))
             return
         entry.reply = reply
 
@@ -120,7 +132,8 @@ class IdempotencyStore:
     def _oldest_closed(self) -> Optional[tuple[str, str]]:
         """A entrada fechada mais antiga: no teto global sai ela antes de qualquer pedido ainda em andamento (descartar um
         em andamento deixaria a mesma chave executar duas vezes)."""
-        return next((entry_key for entry_key, entry in self._entries.items() if entry.reply is not None), None)
+        closed = (entry_key for entry_key, entry in self._entries.items() if entry.reply is not None or entry.unknown)
+        return next(closed, None)
 
     def _drop(self, entry_key: tuple[str, str]) -> None:
         self._entries.pop(entry_key, None)

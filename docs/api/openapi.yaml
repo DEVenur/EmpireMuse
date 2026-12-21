@@ -2797,11 +2797,11 @@ paths:
       operationId: postPlayerQueue
       summary: Pede músicas para a fila da call
       description: |
-        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity. `items` são os `ref` que a própria pessoa recebeu de `/player/search` ou `/player/resolve`; um `ref` vencido ou de outra pessoa é `404`. Uma lista inteira vai num pedido só, com até 300: um lugar na fila e um desfazer. Sem player na call, o bot entra nela.
+        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity. `items` são os `ref` que a própria pessoa recebeu de `/player/search` ou `/player/resolve`; um `ref` vencido ou de outra pessoa é `404`. Uma lista inteira vai num pedido só, com até 300, e ocupa um lugar só na fila. O desfazer (`undo`) só vem com `replace`; as músicas de um pedido comum saem por `queue_remove`. Sem player na call, o bot entra nela.
 
-        `now` (com um item só) e `replace` são do DJ de verdade: para os outros o `now` entra no fim da fila (`placed: queue`) e o `replace` é recusado. `replace` exige `expected_queue`. Com uma rádio no ar a resposta é `radio_confirm_required`: repita com `leave_radio: true`; se isso abriu uma votação, `radio_active` com `reason: vote_opened`, e a música não fica guardada.
+        `now` (com um item só) e `replace` são do DJ de verdade: para os outros o `now` entra no fim da fila (`placed: queue`) e o `replace` é recusado. `replace` exige `expected_queue`. Com uma rádio no ar a resposta é `radio_confirm_required`: repita com `leave_radio: true` e, em `expected_queue`, o `details.queue_version` da recusa: assim a confirmação só vale para o player que perguntou, e se a pessoa trocou de call a resposta é `queue_changed`. Sem `expected_queue` ela vale para a call de agora. Se a repetição abriu uma votação, `radio_active` com `reason: vote_opened`, e a música não fica guardada.
 
-        `pending: true`: a música entrou e o player ainda a carrega, ou o bot falhou ao entrar na call com ela já na fila. Não peça de novo; o estado chega pelo `/player/stream`. Limite: 20 por minuto por pessoa.
+        `pending: true`: a música entrou e o player ainda a carrega. Não peça de novo; o estado chega pelo `/player/stream`. Se o bot não consegue entrar na call, a resposta é `503 bot_unavailable` com `reason: join_failed`: nada ficou na fila e a pessoa pode pedir de novo. Limite: 20 por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -2811,7 +2811,7 @@ paths:
         - name: Idempotency-Key
           in: header
           required: true
-          description: Obrigatória; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem pôr a música de novo.
+          description: 'Obrigatória; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem pôr a música de novo. `409 conflict` na repetição: o pedido ainda corre ou, com `reason: unknown`, parou depois de poder ter mudado a fila; o estado chega pelo `/player/stream`.'
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]{8,64}$"
@@ -3471,7 +3471,7 @@ paths:
       description: |
         Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Num pedido só, pela mesma porta de `/player/queue`, com as mesmas recusas; gasta também o limite dela, 20 por minuto. Sem `replace` as músicas entram no fim da fila. `replace` é só do DJ de verdade, exige `expected_queue`, troca a fila, mantém a música atual e traz `undo`; sem player na call, não mande `replace`.
 
-        Cada link guardado passa de novo pelas regras de um link digitado. O que não passa não entra e conta em `skipped`, junto das músicas que não couberam; se nenhum passa, `url_refused`. Uma playlist vazia é `no_results`. A conferência vem depois da call e das regras do pedido, um site por vez por pessoa, e leva até 8 s: o site não conferido nesse tempo também conta em `skipped`. Antes dela a espera pela vez pode levar até 10 s; se o prazo acaba sem nenhum link aceito, `409 busy` com `reason: timeout`, e é só tentar de novo.
+        Cada link guardado passa de novo pelas regras de um link digitado. O que não passa não entra e conta em `skipped`, junto das músicas que não couberam; se nenhum passa, `url_refused`. Uma playlist vazia é `no_results`. A conferência vem depois da call e das regras do pedido, um site por vez por pessoa, e leva até 8 s: o site não conferido nesse tempo também conta em `skipped`. Antes dela a espera pela vez pode levar até 6 s; se o prazo acaba sem nenhum link aceito, `409 busy` com `reason: timeout`, e é só tentar de novo.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3485,7 +3485,7 @@ paths:
         - name: Idempotency-Key
           in: header
           required: true
-          description: Obrigatória; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem pôr as músicas de novo.
+          description: 'Obrigatória; uma chave nova por pedido. A mesma chave com o mesmo corpo repete a resposta, sem pôr as músicas de novo. `409 conflict` na repetição: o pedido ainda corre ou, com `reason: unknown`, parou depois de poder ter mudado a fila; o estado chega pelo `/player/stream`.'
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]{8,64}$"
@@ -3582,7 +3582,7 @@ components:
       in: header
       required: false
       description: |
-        Torna a escrita repetível: a mesma chave com o mesmo pedido (usuário, servidor, rota e corpo) devolve a resposta de sucesso guardada, com `Idempotent-Replayed: true`, por 10 minutos (até 100 chaves por usuário). A mesma chave com outro pedido, ou com o original ainda em andamento, é `409 conflict`. Só sucesso é guardado: um erro libera a chave. Um `5xx` não diz se a escrita ocorreu; repita o MESMO pedido com a MESMA chave. Nas rotas versionadas, preserve também `expected_version` (a versão impede gravar duas vezes). As favoritas de rádio (`POST /account/radio-favorites` e `POST`/`DELETE /guilds/{guild_id}/radio-favorites/{server|mine}`, além do `DELETE` da conta) são por chave de item e NÃO levam `expected_version`: a mesma chave de idempotência identifica a repetição do clique; um novo clique usa uma chave nova. Fora do formato é `400` com `fields: ["idempotency_key"]`.
+        Torna a escrita repetível: a mesma chave com o mesmo pedido (usuário, servidor, rota e corpo) devolve a resposta de sucesso guardada, com `Idempotent-Replayed: true`, por 10 minutos (até 100 chaves por usuário). A mesma chave com outro pedido, ou com o original ainda em andamento, é `409 conflict`. Só sucesso é guardado: um erro libera a chave. Um `5xx` não diz se a escrita ocorreu; repita o MESMO pedido com a MESMA chave. Nas rotas do player, que não têm essa versão, um pedido que parou depois de poder ter valido prende a chave até ela vencer: a repetição é `409 conflict` com `details.reason: unknown` e nada é feito de novo. Nas rotas versionadas, preserve também `expected_version` (a versão impede gravar duas vezes). As favoritas de rádio (`POST /account/radio-favorites` e `POST`/`DELETE /guilds/{guild_id}/radio-favorites/{server|mine}`, além do `DELETE` da conta) são por chave de item e NÃO levam `expected_version`: a mesma chave de idempotência identifica a repetição do clique; um novo clique usa uma chave nova. Fora do formato é `400` com `fields: ["idempotency_key"]`.
       schema:
         type: string
         pattern: ^[A-Za-z0-9_-]{8,64}$
@@ -3896,7 +3896,7 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorConflict"
     PlayerRefused:
-      description: "A recusa do serviço do player: `code` diz qual, `details` o motivo e o estado de agora. `409 conflict` é a `Idempotency-Key` usada com outro pedido ou ainda em andamento. `busy` traz `Retry-After`, menos com `reason: vote_running` e `reason: replaced`, que ninguém repete sozinho."
+      description: "A recusa do serviço do player: `code` diz qual, `details` o motivo e o estado de agora. `409 conflict` é a `Idempotency-Key` usada com outro pedido, ainda em andamento ou, com `reason: unknown`, de um pedido que parou depois de poder ter valido. `busy` traz `Retry-After`, menos com `reason: vote_running` e `reason: replaced`, que ninguém repete sozinho."
       headers:
         Cache-Control:
           $ref: "#/components/headers/CacheControl"
@@ -6645,12 +6645,13 @@ components:
             expected_track: {$ref: "#/components/schemas/PlayerExpectedTrack"}
         - type: object
           additionalProperties: false
-          description: 'Com a rádio no ar, `radio_confirm_required` pede para repetir com `leave_radio`.'
+          description: 'Com a rádio no ar, `radio_confirm_required` pede para repetir com `leave_radio` e, em `expected_queue`, o `details.queue_version` da recusa: a confirmação só vale para o player que perguntou.'
           required: [op, expected_track]
           properties:
             op: {enum: [back]}
             expected_track: {$ref: "#/components/schemas/PlayerExpectedTrack"}
             leave_radio: {type: boolean}
+            expected_queue: {$ref: "#/components/schemas/PlayerQueueVersion"}
         - type: object
           additionalProperties: false
           required: [op, position_ms, expected_track]
@@ -7046,7 +7047,7 @@ components:
               properties:
                 reason: {type: string, description: "O motivo, por exemplo `not_dj`, `restricted`, `reconnecting`, `no_premium` ou `vote_opened`."}
                 track_id: {type: [string, "null"], description: "Em `track_changed`: a música de agora."}
-                queue_version: {type: string, description: "Em `queue_changed`: a versão de agora."}
+                queue_version: {type: string, description: "Em `queue_changed`: a versão de agora. Em `radio_confirm_required`: a do player que perguntou, para a repetição mandar em `expected_queue`."}
                 votes: {type: integer, minimum: 0}
                 needed: {type: integer, minimum: 1}
                 limit: {type: integer, minimum: 0, description: "Em `queue_full`: o teto da fila."}

@@ -304,6 +304,8 @@ class JukeboxStationMixin:
                     raise Refused("jukebox.radio.vote.expired")
                 await self._station_checks(player.guild.id, self._player_channel_id(player))
                 self._same_source(station, await self._station_of(player.guild.id, station.id))
+                if not self._passes(player, vote):
+                    raise Refused("jukebox.radio.vote.expired")  # quem votou saiu da call durante a carga
                 name = self.station_name(tr, station)
                 now = await self._start_station(player, station, loaded, name=name, starter_id=vote.author_id)
             text = jukebox_ui.vote_passed_station(tr, name, now=now)
@@ -341,7 +343,7 @@ class JukeboxStationMixin:
         discarded = len(player.queue)
         player.queue.clear()
         player.queue_autoplay.clear()
-        await self._drop_vote(player)
+        self._drop_vote(player)
         from_radio = player.radio_mode is not None
         if from_radio:
             await self._leave(player)  # R → S: a rádio acaba agora (revoga a ficha)
@@ -497,11 +499,11 @@ class JukeboxStationMixin:
 
     async def _drop_station(self: JukeboxRadio, player: Any, active: ActiveStation) -> bool:
         """Tira a estação, já sob o lock. S → M NÃO incrementa o epoch: nada é descartado, e um pedido de música em curso segue (T-J2B-FIX).
-        O voto aberto cai junto, com a mensagem fechada (sob o lock: nunca fica um botão de voto órfão)."""
+        O voto aberto cai junto, e a mensagem dele fecha (nunca fica um botão de voto órfão)."""
         if player.station is not active:
             return False
         player.station = None
-        await self._drop_vote(player)
+        self._drop_vote(player)
         self._changed(player)
         return True
 

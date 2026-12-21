@@ -41,6 +41,15 @@ class Preparing:
         self._requests: WeakKeyDictionary[Any, dict[Hashable, float]] = WeakKeyDictionary()
         self._made: WeakKeyDictionary[Any, Hashable] = WeakKeyDictionary()
         self._removals: set[asyncio.Task[None]] = set()
+        self._closed = False
+
+    async def aclose(self) -> None:
+        """No encerramento: cancela e espera as remoções em curso, e nenhuma outra começa (os bots fecham os players)."""
+        self._closed = True
+        removals = list(self._removals)
+        for removal in removals:
+            removal.cancel()
+        await asyncio.gather(*removals, return_exceptions=True)
 
     def _others(self, player: Any, request: Hashable) -> dict[Hashable, float]:
         now = self.now()
@@ -61,7 +70,7 @@ class Preparing:
             self._requests[player] = self._others(player, request)
         for player in [player for player, maker in self._made.items() if maker == request]:
             del self._made[player]
-            if refused:
+            if refused and not self._closed:
                 removal = asyncio.create_task(self._remove(player, request))
                 self._removals.add(removal)
                 removal.add_done_callback(self._removals.discard)

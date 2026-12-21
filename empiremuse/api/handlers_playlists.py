@@ -5,7 +5,7 @@ de uma que não existe. Só existem com ``USER_PLAYLISTS`` ligada.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, replace
 from itertools import islice
 from typing import Any, TypeVar
@@ -21,7 +21,7 @@ from empiremuse.api.errors import (
 )
 from empiremuse.api.handlers_player import PlayerWriteHandler
 from empiremuse.api.idempotency import Reply
-from empiremuse.api.player_results import enqueue_reply, refusal
+from empiremuse.api.player_results import refusal
 from empiremuse.api.session_kinds import PANEL_ONLY
 from empiremuse.api.writes_player import Placement, parse_play, parse_resolve
 from empiremuse.api.writes_playlists import AddRef, Asked, parse_change, parse_name, parse_rev
@@ -224,12 +224,9 @@ class PlaylistPlayHandler(PlaylistsHandler):
         self.require_idempotency_key()
         self._spend(self.ctx.limits.player_queue, self.session.user.id)
 
-        async def work() -> Reply:
-            return enqueue_reply(await self._play(playlist_id, placement))
+        await self.run_enqueue(body, lambda on_write: self._play(playlist_id, placement, on_write))
 
-        await self.run_write(body, work)
-
-    async def _play(self, playlist_id: str, placement: Placement) -> Result:
+    async def _play(self, playlist_id: str, placement: Placement, on_write: Callable[[], None]) -> Result:
         saved = (await self.ask(self.playlists.get(self.user_id, playlist_id))).items
         if not saved:
             return Refused("no_results")
@@ -245,7 +242,7 @@ class PlaylistPlayHandler(PlaylistsHandler):
         safe = [track for track in tracks if track.uri not in unsafe]
         if not safe:
             return Refused("url_refused")
-        result = await self.put_in_queue(self.actor(), safe, placement)
+        result = await self.put_in_queue(self.actor(), safe, placement, on_write)
         if isinstance(result, Done):
             skipped = result.fields["skipped"] + len(saved) - len(safe)
             return replace(result, fields={**result.fields, "skipped": skipped})

@@ -96,7 +96,7 @@ async def test_ten_people_need_half_of_the_call_only_over_a_song(monkeypatch, ov
         await by_service(world, OTHER)
         world.clock.t += 60
     asked = await world.pool.player_control.radio_play(ME, UUID)
-    assert asked == Voted("radio_play", 1, needed)
+    assert (asked.votes, asked.needed, asked.pending) == (1, needed, False)
     nonce = player.radio_vote.nonce
     for voter in range(11, 10 + needed):
         assert player.radio_mode is None or player.radio_mode.uuid == OTHER
@@ -167,15 +167,16 @@ async def test_songs_that_arrive_while_the_radio_is_checked_follow_the_rule_for_
 
 @pytest.mark.regression
 async def test_a_request_during_the_change_to_the_radio_finds_the_radio_on(monkeypatch):
-    """Entre o descarte da fila e o áudio há esperas (fechar a votação, parar a música): um pedido novo é recusado, não some depois."""
+    """Entre o descarte da fila e o áudio há esperas (parar a música, abrir o fluxo): um pedido novo é recusado, não some depois."""
     world, player = radio_world(monkeypatch)
     assert await by_service(world) == "vote"
     seen = []
 
-    async def edit(**_):
+    async def stop():
         seen.append((player.radio_mode is not None, len(player.queue)))
+        player.current = None
 
-    player.radio_vote.message.edit = edit
+    player.stop = stop
     player.queue.append("de outra pessoa")
     world.members[10].guild_permissions.administrator = True
     assert await by_service(world) == "done" and seen == [(True, 0)]
@@ -187,7 +188,8 @@ async def test_songs_that_arrive_after_the_vote_opened_need_half_of_the_call(mon
     """A votação abriu com o limite de 3 votos, sem músicas a tirar (só uma estação ligada); com músicas na fila ela precisa de metade."""
     world, player = radio_world(monkeypatch, 10, current=None)
     player.station = object()
-    assert await world.pool.player_control.radio_play(ME, UUID) == Voted("radio_play", 1, 3)
+    asked = await world.pool.player_control.radio_play(ME, UUID)
+    assert (asked.votes, asked.needed, asked.pending) == (1, 3, False)
     nonce, premium = player.radio_vote.nonce, world.hub.premium.fresh
 
     async def song_arrives(*args):
@@ -249,7 +251,57 @@ async def test_leaving_the_radio_follows_its_gate_and_leaves_the_player_idle(mon
     assert kind(left) == answer
     assert (player.radio_mode is None) is (answer == "done") and world.idle == ([player] if answer == "done" else [])
     if answer == "vote":
-        assert left == Voted("radio_leave", 1, 2)
+        assert (left.votes, left.needed, left.pending) == (1, 2, False)
+
+
+@pytest.mark.regression
+async def test_leaving_a_radio_that_another_action_already_ended_answers_with_the_song_that_plays():
+    world = CallWorld(radio_mode=object())
+    world.pool.radio.jukebox = NS(leave=AsyncMock())  # esperou o lock: quando a vez chegou, já tocava uma música
+    assert (await world.service.radio_leave(Actor(1, guild_id=1))).track_id == "atual"
+
+
+@pytest.mark.regression
+async def test_a_voter_who_leaves_during_the_checks_no_longer_counts(monkeypatch):
+    """A votação sobre músicas nasce sem limite de votos; ela também é contada de novo antes de a rádio começar."""
+    world, player = radio_world(monkeypatch, 4)
+    assert await by_service(world) == "vote"
+    found = world.hub.directory.fresh_for_play.side_effect
+
+    async def leaves(uuid):
+        world.channel.members.remove(world.members[11])
+        return found(uuid)
+
+    world.hub.directory.fresh_for_play = AsyncMock(side_effect=leaves)
+    await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
+    assert player.current == "música" and player.radio_mode is None and player.radio_vote is None
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", ["another_radio", "leave"])
+async def test_a_cancelled_change_still_ends_the_session_of_the_radio_before(monkeypatch, change):
+    world, player = radio_world(monkeypatch, current=None)
+    assert await by_service(world) == "done"
+    assert kind(await world.pool.player_control.radio_leave(ME)) == "vote"
+    stopping, player.radio_switched_at, player.current = asyncio.Event(), None, player.radio_mode.track
+
+    async def stop():
+        if not stopping.is_set():  # só a primeira espera: o cancelamento também para o player
+            stopping.set()
+            await asyncio.Event().wait()
+
+    player.stop = stop
+    staff = world.add(member(20, world.channel, admin=True))
+    change_radio = {
+        "another_radio": lambda: world.radio.play_live(staff, player, OTHER),
+        "leave": lambda: world.radio.leave(staff, player),
+    }
+    task = asyncio.ensure_future(change_radio[change]())
+    await stopping.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert world.relay.revoked == ["tok1"]
 
 
 async def test_every_refusal_of_the_radio_has_a_code():

@@ -300,6 +300,29 @@ class PlaylistPlayTest(PlaylistCase):
         assert (done.code, "undo" in body_of(done)) == (200, True)
         assert (self.queue(), self.world.player.current.unique_id) == ([video(1)], "atual")
 
+    @pytest.mark.regression
+    def test_o_pedido_que_parou_depois_de_mudar_a_fila_nao_e_feito_de_novo(self):
+        playlist, body = self.new(songs=(1, 2)), {"replace": True, "expected_queue": self.world.player.queue.version}
+        with patch("empiremuse.player.enqueue.remember_undo", side_effect=RuntimeError("falha")):
+            first = self.play(playlist, **body)
+        version = self.world.player.queue.version
+
+        again = self.play(playlist, **body)
+
+        assert (first.code, again.code, error_code(again)) == (500, 409, "conflict")
+        assert body_of(again)["error"]["details"] == {"reason": "unknown"}
+        assert (self.queue(), self.world.player.queue.version) == ([video(1), video(2)], version)
+
+    @pytest.mark.regression
+    def test_na_activity_a_chave_vale_so_para_o_servidor_da_sessao(self):
+        playlist = self.new(songs=(1,))
+        here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)
+
+        first, again, other = (self.play(playlist, session=session) for session in (here, here, there))
+
+        assert (first.code, again.headers["Idempotent-Replayed"]) == (200, "true")
+        assert (other.code, error_code(other)) == (409, "conflict")
+
     def test_o_link_trocado_no_banco_nao_toca(self):
         playlist, bad = self.new(songs=(1, 2, 3)), ("http://127.0.0.1:2333/v4/info", "https://10.0.0.1/a.mp3")
         for turn, url in enumerate((*bad, "ytsearch:algo", LIST, {"$ne": 1}, "")):
