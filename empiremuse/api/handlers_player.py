@@ -17,14 +17,17 @@ from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
 from empiremuse.api.writes_player import Enqueue, parse_action, parse_enqueue, parse_resolve, parse_search
-from empiremuse.player.call import look, others_in_queue, resolve_call
+from empiremuse.player.call import Call, look, others_in_queue, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
-from empiremuse.player.snapshot import clock_section, common_sections, me_section, queue_section, read_scene
+from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
 from empiremuse.rules.search_engines import LABELS
 from empiremuse.utils.db import DBModel
+from empiremuse.utils.music.player_covers import SIDES
 
 logger = logging.getLogger(__name__)
 
+COVER_SIZES = {str(side): side for side in SIDES}
+COVER_CACHE = "private, max-age=86400"
 _OFFSET = re.compile(r"[0-9]{1,5}", re.ASCII)
 
 
@@ -187,6 +190,42 @@ class PlayerResolveHandler(PlayerFindHandler):
         self.answer(await self.ctx.player_search.resolve(self.actor(), url))
 
 
+class PlayerCoverHandler(PlayerWriteHandler):
+    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa (``t``) ou de um ``ref`` dela (``r``). Todo o resto é o
+    mesmo ``404``, para ninguém descobrir por aqui o que toca em outra call."""
+
+    own_limit = "player_covers"
+
+    async def get(self, kind: str, ident: str) -> None:
+        sizes = self.get_query_arguments("s", strip=False)
+        if len(sizes) != 1 or sizes[0] not in COVER_SIZES:
+            raise validation_failed("s")
+        track = self._track(kind, ident)
+        link = cover_link(track) if track is not None else None
+        if link is None:
+            raise not_found()
+        cover = await self.ctx.player_covers.webp(link, COVER_SIZES[sizes[0]])
+        if not self.session_alive():
+            raise ApiError(401, SESSION_EXPIRED)
+        if cover.pending:
+            raise refusal(Refused("busy", {"reason": "loading"}))
+        if cover.webp is None:
+            raise not_found()
+        self.set_header("Content-Type", "image/webp")
+        self.set_header("Cache-Control", COVER_CACHE)
+        self.finish(cover.webp)
+
+    def _track(self, kind: str, ident: str) -> Any:
+        actor = self.actor()
+        if kind == "r":
+            return self.ctx.player_refs.get(actor.user_id, ident)
+        call = resolve_call(self.ctx.pool, actor.user_id, actor.guild_id) if kind == "t" else None
+        if not isinstance(call, Call):
+            return None
+        songs = (call.player.current, *call.player.queue)
+        return next((song for song in songs if song is not None and song.unique_id == ident), None)
+
+
 def player_routes() -> list[tuple[str, Any, str]]:
     """(caminho sob o prefixo, handler, caminho do OpenAPI)."""
     return [
@@ -197,4 +236,5 @@ def player_routes() -> list[tuple[str, Any, str]]:
         ("/player/engines", PlayerEnginesHandler, "/player/engines"),
         ("/player/search", PlayerSearchHandler, "/player/search"),
         ("/player/resolve", PlayerResolveHandler, "/player/resolve"),
+        ("/player/covers/([a-z])/([A-Za-z0-9_-]{1,64})", PlayerCoverHandler, "/player/covers/{kind}/{id}"),
     ]

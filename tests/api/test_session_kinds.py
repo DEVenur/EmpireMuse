@@ -29,11 +29,13 @@ BOTH = {
     "/player/engines",
     "/player/search",
     "/player/resolve",
+    "/player/covers/t/123456789012345678",
 }  # as rotas que aceitam as duas sessões: lista fixa, uma rota nova não entra sozinha
 WITHOUT_SESSION = {"/meta", "/health", "/status"}  # só a chave de serviço (ou nada): não identificam ninguém
 OPTIONAL_SESSION = {"/sessions"}
 METHODS = ("get", "post", "put", "patch", "delete")
-SAMPLES = ("123456789012345678", "general", "1:2", "a" * 24, "a" * 32)  # servidor, categoria, rádio, estação e tarefa
+# servidor, categoria, rádio, estação, tarefa e tipo de capa
+SAMPLES = ("123456789012345678", "general", "1:2", "a" * 24, "a" * 32, "t")
 PLACE = ActivityPlace(1, "i-1")
 
 

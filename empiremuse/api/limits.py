@@ -17,6 +17,7 @@ PLAYER_RADIO_PER_MINUTE = 10
 PLAYER_ENGINES_PER_MINUTE = 30
 PLAYER_SEARCH_PER_MINUTE = 15
 PLAYER_RESOLVE_PER_MINUTE = 15
+PLAYER_COVERS_PER_MINUTE = 240
 SESSIONS_PER_MINUTE = 120
 KEY_FAILURES_PER_MINUTE = 30
 WARN_WINDOW_SECONDS = 60
@@ -40,6 +41,7 @@ class ApiLimits:
         self.player_engines = RateLimiter(PLAYER_ENGINES_PER_MINUTE, clock=clock)
         self.player_search = RateLimiter(PLAYER_SEARCH_PER_MINUTE, clock=clock)
         self.player_resolve = RateLimiter(PLAYER_RESOLVE_PER_MINUTE, clock=clock)
+        self.player_covers = RateLimiter(PLAYER_COVERS_PER_MINUTE, clock=clock)
         self.sessions = RateLimiter(SESSIONS_PER_MINUTE, clock=clock)
         self.key_failures = RateLimiter(KEY_FAILURES_PER_MINUTE, clock=clock)
         self._clock = clock

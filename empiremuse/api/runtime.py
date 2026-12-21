@@ -33,6 +33,8 @@ from empiremuse.panel.settings import PanelConfigError, load_session_limits
 from empiremuse.panel.state import SessionSecret, ensure_panel_state
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
+from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, parse_cover_hosts
+from empiremuse.utils.music.player_covers import PlayerCovers
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -114,6 +116,7 @@ def start_external_api(
         member_authorizer=MemberAuthorizer(pool, clock=clock),
         player_refs=refs,
         player_search=PlayerSearch(pool, refs),
+        player_covers=PlayerCovers(parse_cover_hosts(config.get("COVER_HOSTS", DEFAULT_COVER_HOSTS))),
     )
     try:
         server = listen(ctx, settings)
@@ -129,6 +132,7 @@ def start_external_api(
     # a tela ao vivo vê cada ação sem esperar o próximo segundo
     pool.player_control.add_change_listener(ctx.live_links.poke)
     pool.panel_api_server = server
+    pool.player_covers = ctx.player_covers  # o encerramento do pool para as buscas em voo
     logger.info("API do painel externo ativa em %s:%d (/api/v1).", settings.bind, settings.port)
     return ExternalApiStatus(server=server, panel_url=settings.base_url)
 

@@ -763,6 +763,11 @@ class BotPool:
                 await playlist_covers.close()
         except Exception as exc:  # noqa: BLE001 - só o tipo (I-T10)
             logger.warning("Falha ao fechar o ícone de playlist no encerramento (%s)", type(exc).__name__)
+        try:  # as capas do player no painel e na Activity, que usam o mesmo processo isolado
+            if (player_covers := getattr(self, "player_covers", None)) is not None:
+                await player_covers.aclose()
+        except Exception as exc:  # noqa: BLE001 - só o tipo
+            logger.warning("Falha ao fechar as capas do player no encerramento (%s)", type(exc).__name__)
         try:  # as buscas de capa em voo: cada worker é morto e coletado
             from empiremuse.utils.music.covers import close_cover_service
 

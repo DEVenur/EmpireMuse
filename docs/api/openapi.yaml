@@ -3003,6 +3003,69 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/PlayerRefused"
+  /api/v1/player/covers/{kind}/{id}:
+    get:
+      tags:
+        - Player
+      operationId: getPlayerCover
+      summary: A capa de uma música do player
+      description: |
+        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity.
+
+        `t/<id>`: uma música da call em que a pessoa está agora (a atual ou uma da fila). `r/<ref>`: uma que ela achou pela busca ou por link. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
+
+        A imagem é quadrada, sai já convertida e tem até `s` pixels de lado: uma capa menor não é ampliada. Enquanto ela não fica pronta, `409 busy` com `Retry-After`. Limite: 240 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - name: kind
+          in: path
+          required: true
+          description: "`t` (id de uma música da call) ou `r` (um `ref`)."
+          schema: {type: string, pattern: "^[a-z]$"}
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+        - name: s
+          in: query
+          required: true
+          description: O maior lado da imagem, em pixels.
+          schema: {type: integer, enum: [96, 480]}
+      responses:
+        "200":
+          description: O WebP da capa.
+          headers:
+            Cache-Control:
+              required: true
+              description: Um dia, só no navegador da pessoa.
+              schema: {const: "private, max-age=86400"}
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            image/webp:
+              schema:
+                type: string
+                contentMediaType: image/webp
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/PlayerRefused"
+        "429":
+          $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
 components:
   securitySchemes:
     ServiceKey:

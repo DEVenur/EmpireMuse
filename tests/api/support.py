@@ -27,6 +27,8 @@ from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
+from empiremuse.rules.cover import parse_cover_hosts
+from empiremuse.utils.music.player_covers import PlayerCovers
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
 
 CLIENT_ID = "123456789012345678"
@@ -111,9 +113,16 @@ class ApiTestCase(AsyncHTTPTestCase):
 
     config_overrides: dict = {}
     networks: tuple = ()
+    cover_wait_s = 5.0
 
     async def short_link(self, url):
         raise AssertionError("nenhum teste abre um atalho de verdade")
+
+    async def cover_body(self, url):
+        raise AssertionError("nenhum teste busca uma capa de verdade")
+
+    async def cover_images(self, fmt, data):
+        raise AssertionError("nenhum teste abre o processo das capas pela API")
 
     async def guard_url(self, url):
         """No lugar do filtro que resolve o DNS."""
@@ -158,6 +167,14 @@ class ApiTestCase(AsyncHTTPTestCase):
             member_authorizer=MemberAuthorizer(self.pool, clock=self.clock),
             player_refs=refs,
             player_search=PlayerSearch(self.pool, refs, location=self.short_link, guard=self.guard_url),
+            player_covers=PlayerCovers(
+                parse_cover_hosts("i.ytimg.com"),
+                fetch=lambda url: self.cover_body(url),
+                convert=lambda fmt, data: self.cover_images(fmt, data),
+                clock=self.clock,
+                ready=lambda: True,
+                wait_s=self.cover_wait_s,
+            ),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)

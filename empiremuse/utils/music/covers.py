@@ -19,7 +19,7 @@ import hashlib
 import logging
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
@@ -66,17 +66,18 @@ class CoverResult(NamedTuple):
 # ---------------------------------------------------------------------- decodificação (processo filho)
 
 
-async def decode_in_worker(
-    fmt: str,
+async def run_worker(
+    args: Sequence[str],
     data: bytes,
     *,
+    max_out: int,
     spawn: Spawn = asyncio.create_subprocess_exec,
     timeout_s: float = COVER_WORKER_TIMEOUT_S,
     worker: Optional[Path] = None,
 ) -> bytes:
-    """Os pixels crus da capa, decodificada num processo filho isolado (sandbox dos decodificadores). ``CoverError`` em
-    qualquer falha (``sandbox`` sem o sandbox, nos dois lados); o filho que passa do prazo é morto com o grupo e o ``returncode``
-    dele é coletado."""
+    """O que o processo filho isolado (sandbox dos decodificadores) escreve para esta imagem, até ``max_out`` bytes. ``CoverError``
+    em qualquer falha (``sandbox`` sem o sandbox, nos dois lados); o filho que passa do prazo é morto com o grupo e o
+    ``returncode`` dele é coletado."""
     if not sandbox.may_spawn(logger):
         raise CoverError("sandbox")
     try:
@@ -84,7 +85,7 @@ async def decode_in_worker(
             sys.executable,
             "-I",
             str(worker or _WORKER),
-            fmt,
+            *args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -104,12 +105,12 @@ async def decode_in_worker(
                 process.stdin.close()
             except BrokenPipeError, ConnectionResetError:
                 pass  # o filho já saiu (formato quebrado): o código de saída conta a história
-            while len(out) <= COVER_RAW_BYTES:
+            while len(out) <= max_out:
                 chunk = await process.stdout.read(COVER_READ_CHUNK)
                 if not chunk:
                     break
                 out += chunk
-            if len(out) > COVER_RAW_BYTES:
+            if len(out) > max_out:
                 raise CoverError("decode")
             await process.wait()
     except TimeoutError as error:
@@ -120,9 +121,24 @@ async def decode_in_worker(
             await process.wait()
     if sandbox.refused(process.returncode, logger):
         raise CoverError("sandbox")
-    if process.returncode != 0 or len(out) != COVER_RAW_BYTES:
+    if process.returncode != 0:
         raise CoverError("decode")
     return bytes(out)
+
+
+async def decode_in_worker(
+    fmt: str,
+    data: bytes,
+    *,
+    spawn: Spawn = asyncio.create_subprocess_exec,
+    timeout_s: float = COVER_WORKER_TIMEOUT_S,
+    worker: Optional[Path] = None,
+) -> bytes:
+    """Os pixels crus da capa, decodificada no processo filho isolado; ``CoverError`` em qualquer falha."""
+    out = await run_worker((fmt,), data, max_out=COVER_RAW_BYTES, spawn=spawn, timeout_s=timeout_s, worker=worker)
+    if len(out) != COVER_RAW_BYTES:
+        raise CoverError("decode")
+    return out
 
 
 # ---------------------------------------------------------------------- o serviço
@@ -227,6 +243,11 @@ class CoverService:
             raise
         return CoverResult(pixels)
 
+    async def quiet(self) -> None:
+        """Volta quando nenhuma capa da Jukebox está em voo: as capas do player esperam por isto."""
+        while flying := [flight for flight in self._flights.values() if not flight.done()]:
+            await asyncio.wait(flying)
+
     async def aclose(self) -> None:
         """Cancela os voos em andamento e espera cada um terminar (o worker de cada um é morto e coletado). O dono chama ao
         descarregar; quem esperava um voo cancelado recebe o logo."""
@@ -285,6 +306,12 @@ def cover_service(cover_hosts: object) -> CoverService:
     if _SERVICE is None:
         _SERVICE = CoverService.from_config(cover_hosts)
     return _SERVICE
+
+
+async def jukebox_quiet() -> None:
+    """``CoverService.quiet`` da instância do processo, se ela já existe."""
+    if _SERVICE is not None:
+        await _SERVICE.quiet()
 
 
 async def close_cover_service() -> None:
