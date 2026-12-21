@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse.cogs import legacy_cmds
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_messages, player_controller
 from empiremuse.player.preparing import PREPARING_S
@@ -217,3 +218,21 @@ async def test_a_mark_nobody_ended_stops_counting():
     world.leave(1)
     assert kind(await world.do.enqueue(actor, new(), request=77, connect=AsyncMock())) == "refused:not_in_voice"
     assert world.player.done == ["destroy"]
+
+
+@pytest.mark.parametrize("joins", [True, False])
+async def test_the_player_of_summon_stays_only_if_it_enters_the_call(monkeypatch, joins):
+    world, _ = world_with_buttons(monkeypatch)
+    monkeypatch.setattr(legacy_cmds, "can_connect", lambda **_: None)
+    world.bot.music.get_best_node, world.bot.loop = lambda: NS(), asyncio.get_running_loop()
+    ctx = world.inter(1, message=NS(id=77, add_reaction=AsyncMock()))
+    if not joins:
+        monkeypatch.setattr(Player, "connect", AsyncMock(side_effect=ConnectionError))
+    summon = legacy_cmds.Owner.summon.callback(NS(bot=world.bot), ctx)
+    if joins:
+        await summon
+        assert world.player.done == [("connect", 50), "next"] and world.bot.music.players == {1: world.player}
+    else:
+        with pytest.raises(ConnectionError):
+            await summon
+        assert world.player.done == ["destroy"] and world.bot.music.players == {}

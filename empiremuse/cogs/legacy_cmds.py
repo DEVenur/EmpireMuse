@@ -18,6 +18,7 @@ import empiremuse.wavelink as wavelink
 from empiremuse.utils.owner_gate import admin_owner_only, is_admin_owner
 from empiremuse import paths
 from empiremuse.config_loader import load_config
+from empiremuse.player.preparing import request_of
 from empiremuse.rules.erasure import OWNER_COMMAND_NAME, owner_target_id, parse_owner_request
 from empiremuse.rules.errors import RuleError
 from empiremuse.rules.git_remote import sanitized_repo_url
@@ -1187,11 +1188,15 @@ class Owner(commands.Cog):
         if not node:
             raise GenericError("**Não há servidores de música disponível!**")
 
-        player: LavalinkPlayer = await bot.get_cog("Music").create_player(
-            inter=ctx, bot=bot, guild=guild, channel=channel
-        )
-
-        await player.connect(ctx.author.voice.channel.id)
+        refused = True
+        try:
+            player: LavalinkPlayer = await bot.get_cog("Music").create_player(
+                inter=ctx, bot=bot, guild=guild, channel=channel
+            )
+            await player.connect(ctx.author.voice.channel.id)
+            refused = False
+        finally:  # sem conseguir entrar na call, o player criado aqui não fica
+            await self.bot.pool.player_control.preparing.finish(request_of(ctx), refused=refused)
 
         if msg:
             await msg.edit(
