@@ -375,7 +375,7 @@
   "radio.owner.resumed_all_already": "As rádios não estavam pausadas.",
   "radio.owner.unavailable": "O banco de dados não respondeu. Tente de novo em instantes.",
   "radio.panel.call_only": "Só quem está na call da rádio pode usar este controle.",
-  "radio.panel.custom.credit": "Powered by Last.fm e Deezer",
+  "radio.panel.custom.credit": "Powered by",
   "radio.panel.custom.footer": "Os botões pedem a permissão Gerenciar Servidor",
   "radio.panel.custom.intro": "A playlist do servidor tocando como uma rádio, 24 horas.",
   "radio.panel.custom.intro_station": "Uma estação do servidor tocando como uma rádio, 24 horas, em ordem aleatória.",

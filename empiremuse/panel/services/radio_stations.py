@@ -6,7 +6,7 @@ Os dados vêm de ``pool.radio.stations`` (Turbine): ``list_for_guild``, ``get``,
 fonte, até 10 artistas, até 5 playlists existentes, 10 estações por servidor) roda DENTRO da store, que levanta
 ``RadioInvalid`` com o ``RuleError`` apontando o campo. Aqui: o formulário vira o documento cru ``{name, kind, source}``
 (só strings; nada vai ao log além dos ids), compare-and-set em ``rev``, estação de outro servidor é 404 e apagar uma
-estação em uso é recusado com o canal que a usa. Os gêneros vêm do Deezer e os artistas, do Last.fm ("Powered by Last.fm").
+estação em uso é recusado com o canal que a usa. Os gêneros vêm do Deezer e os artistas, do Last.fm ("Powered by Last.fm / Deezer", um link para cada).
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ REV = re.compile(r"[0-9]{1,12}", re.ASCII)
 ACTION_SAVE, ACTION_DELETE = "salvar", "apagar"
 RAW_LIMIT = 4096  # o que se lê de cada campo antes da regra (ela corta nos limites reais)
 LASTFM_URL = "https://www.last.fm"
+DEEZER_URL = "https://www.deezer.com"
 
 
 class StationRow(NamedTuple):
@@ -73,6 +74,7 @@ class StationsView(NamedTuple):
     maximo: int
     form: Formulario  # criar
     lastfm_url: str = LASTFM_URL
+    deezer_url: str = DEEZER_URL
     builtin_groups: tuple = ()
 
 

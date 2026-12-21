@@ -102,14 +102,18 @@ class CustomRadioPorts(DiscordRadioPorts):
         loaded = await load_pool(hub, station, self._playlist_tracks)
         self.station = station
         self.session = CustomSession(loaded.pool, hub.resolved, random.Random(), weights=loaded.weights)
+        self.unknown = station.unknown
         await self._note_unknown(station, loaded)
         self.renew_at = self.now() + (FRESH_S if loaded.complete else RETRY_AFTER_S)
         self.no_tracks = False
 
     async def _note_unknown(self, station: CustomStation, loaded: Loaded) -> None:
-        """Os artistas que ninguém conhece (os ⚠️). Com uma fonte fora não se sabe de todos: vale o que já estava gravado."""
-        self.unknown = loaded.unknown if loaded.complete else station.unknown
-        if self.unknown != station.unknown and station.kind == KIND_ARTISTS:
+        """Os artistas que ninguém conhece (os ⚠️). Com uma fonte fora não se sabe de todos: vale a última leitura completa. ``set_unknown`` compara com
+        o banco de agora (não com a estação lida em ``prepare``) e só grava se mudou."""
+        if not loaded.complete:
+            return
+        self.unknown = loaded.unknown
+        if station.kind == KIND_ARTISTS:
             await self.pool.radio.stations.set_unknown(station.guild_id, station.id, self.unknown)
 
     async def _playlist_tracks(self, names: Sequence[str]) -> list[Track]:
@@ -339,6 +343,10 @@ class CustomRadioPorts(DiscordRadioPorts):
         entrarem. Numa tarefa à parte: são ~20 requisições a 1/s, e o passo do runner segura o das outras rádios."""
         session, station = self.session, self.station
         if session is None or station is None or station.kind == KIND_PLAYLISTS or self.now() < self.renew_at:
+            return
+        if self._panel_closed:  # a rádio parou durante o passo (``_stock``): nada de releitura nova
+            return
+        if self._renew_task is not None and not self._renew_task.done():  # a anterior ainda lê: segue a referência dela
             return
         self.renew_at = self.now() + RETRY_AFTER_S
         self._renew_task = asyncio.get_running_loop().create_task(self._renew_hits(session, station))
