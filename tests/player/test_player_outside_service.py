@@ -82,23 +82,24 @@ async def test_the_queue_list_does_not_restart_a_song_that_took_the_place_of_the
 # ---------------------------------------------------------------------- os botões do player
 
 
-async def press(world, control, meanwhile=lambda: None):
-    """O clique num botão do player; ``meanwhile`` roda enquanto o bot lê a configuração do painel. Devolve o erro mostrado."""
+async def press(world, control, meanwhile=lambda: None, *, panel=False):
+    """O clique num botão do player; ``meanwhile`` roda enquanto o bot lê a configuração do painel. ``panel``: o botão é o da mensagem do
+    painel da Jukebox, que não é a do player. Devolve o erro mostrado."""
     cog, inter, errors = world.cog(Music), click(world, 1), []
 
     async def panel_config(_):
         meanwhile()
-        return NS(message_id=None)
+        return NS(message_id=6 if panel else None)
 
     commands = {name: copy(getattr(Music, name)) for name in ("skip", "pause", "back", "stop")}
     for command in commands.values():
         command.cog = cog
-    world.pool.servers = NS(jukebox=NS(get=panel_config))
-    world.player.message = inter.message = NS(id=5)
+    world.pool.servers = NS(jukebox=NS(get=panel_config, is_panel_bot=AsyncMock(return_value=True)))
+    world.player.message = NS(id=5)
+    inter.message = NS(id=6) if panel else world.player.message
     world.player.interaction_cooldown = False
-    vars(cog.bot).update(
-        bot_ready=True, is_ready=lambda: True, get_slash_command=commands.get, get_guild=world.bot.get_guild
-    )
+    cog.bot = world.bot
+    vars(cog.bot).update(is_ready=lambda: True, get_slash_command=commands.get)
     cog.bot.dispatch = lambda event, inter, error: errors.append(error)
     cog.player_interaction_concurrency = NS(acquire=AsyncMock(), release=AsyncMock())
     await cog.player_controller(inter, control)
@@ -114,6 +115,7 @@ async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control
     assert "A música mudou" in str(error) and world.player.done == []
 
 
+@pytest.mark.parametrize("panel", [False, True], ids=["player_message", "jukebox_panel"])
 @pytest.mark.parametrize(
     ("control", "state", "error", "done"),
     [
@@ -124,25 +126,32 @@ async def test_a_button_acts_on_the_song_that_played_when_it_was_pressed(control
         ("musicplayer_queue", {}, GenericError, []),
     ],
 )
-async def test_a_button_pressed_while_the_bot_is_out_of_the_call(control, state, error, done):
+async def test_a_button_pressed_while_the_bot_is_out_of_the_call(control, state, error, done, panel):
     """Só o parar age, com a regra do ``/stop``; os outros botões respondem que o bot está voltando e o player continua."""
     world = World(people=2, requester=2, restrict_mode=state.get("restrict_mode", False))
     world.player.paused = False
     if not state.get("in_call", True):
         world.leave(1)
     world.guild.me.voice = None
-    answer = await press(world, control)
+    answer = await press(world, control, panel=panel)
+    if panel and error is NoVoice:
+        error = None  # o painel avisa antes: sem call não há player a escolher
     assert (type(answer) if answer else None) is error and world.player.done == done
     assert ("reconectando" in str(answer)) is (control != "musicplayer_stop")
     assert world.player.dj == set()
 
 
-async def test_a_button_reads_the_call_of_the_server_the_bot_sees_now():
-    """Depois de uma reconexão o player guarda o servidor antigo, sem a voz do bot: o clique vale para a call de agora."""
+@pytest.mark.parametrize("panel", [False, True], ids=["player_message", "jukebox_panel"])
+async def test_a_button_reads_the_call_of_the_server_the_bot_sees_now(panel):
+    """Um READY novo troca o objeto do servidor: o clique vale para a call de agora, e o servidor antigo não conta."""
     world = build("real_dj")
     world.player.paused = False
-    world.player.guild = NS(id=1, me=NS(voice=None))
-    assert await press(world, "musicplayer_pause") is None
+    old = world.guild
+    world.new_guild()
+    for uid in (1, 2):
+        world.join(uid)
+    old.me.voice = None
+    assert await press(world, "musicplayer_pause", panel=panel) is None
     assert world.player.done == [("pause", True)]
 
 

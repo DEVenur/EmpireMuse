@@ -57,7 +57,7 @@ class LavalinkPlayer(
         super().__init__(*args, **kwargs)
         self.version = 1.1
         self.volume = 100
-        self.guild: disnake.Guild = kwargs.pop("guild")
+        self._last_guild: disnake.Guild = kwargs.pop("guild")  # lido por ``guild``
         # O tradutor do servidor (``player_lifecycle``/``player_resume`` o acertam pelo idioma gravado; ``apply_language`` o refaz).
         self.tr = self.bot.pool.i18n.for_locale(
             self.bot.pool.i18n.resolve(None, getattr(self.guild, "preferred_locale", None))
@@ -195,6 +195,15 @@ class LavalinkPlayer(
         self.setup_hints()
 
         self.bot.dispatch("player_create", player=self)
+
+    @property
+    def guild(self) -> disnake.Guild:
+        """O servidor que o bot vê agora: um READY novo troca os objetos ``Guild``, e um guardado ficaria com a call, os cargos e as
+        pessoas de antes. Fora do cache (o bot saiu do servidor), o último visto só serve para encerrar o player."""
+        guild = self.bot.get_guild(self.guild_id)
+        if guild is not None:
+            self._last_guild = guild
+        return self._last_guild
 
     @property
     def initial_hints(self) -> list[str]:

@@ -18,7 +18,7 @@ from empiremuse.rules.radio_stations import Station
 from empiremuse.utils.music import jukebox_ui
 from empiremuse.utils.music.checks import can_act_as_dj
 from empiremuse.utils.music.models import playback_steps
-from empiremuse.utils.radio.jukebox_radio import JukeboxRadio, Refused
+from empiremuse.utils.radio.jukebox_radio import JukeboxRadio, Refused, eligible_humans, voter_ok
 
 UUID = "8f2a1c3e-0000-4000-8000-000000000001"
 OTHER = "8f2a1c3e-0000-4000-8000-000000000002"
@@ -123,7 +123,7 @@ def member(mid, channel, *, admin=False, deaf=False, bot=False):
 
 class Player:
     def __init__(self, world, *, current=None, queue=(), creator=None, restrict=False):
-        self.bot, self.guild = world.bot, world.guild
+        self.bot, self.guild_id = world.bot, world.guild.id
         self.queue = deque(queue)
         self.queue_autoplay = deque(["recomendação"])
         self.loop = "queue"
@@ -144,6 +144,10 @@ class Player:
         self.messages = []
         self.tr = tr
         self.stopped = 0
+
+    @property
+    def guild(self):
+        return self.bot.get_guild(self.guild_id)
 
     async def _sent(self, *args, **kwargs):
         message = NS(edit=AsyncMock(), args=args, kwargs=kwargs)
@@ -177,6 +181,7 @@ class World:
             user=NS(id=900),
             identifier="TOKEN",
             bot_ready=True,
+            gateway_up=lambda guild_id: True,
             music=NS(players={}, nodes={"LOCAL": self.node}),
             get_guild=lambda gid: self.guild,
             get_data=AsyncMock(return_value={"djroles": []}),
@@ -653,3 +658,22 @@ async def test_a_free_bot_gets_a_new_player_on_the_local_node_and_the_requester_
     assert key == "jukebox.radio.started"
     cog.do_connect.assert_awaited_once()
     assert world.bot.music.players[world.guild.id].player_creator == 10
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_radio_vote_counts_the_people_of_the_server_the_bot_sees_now(monkeypatch):
+    """Um READY novo troca os objetos do servidor: quem conta é quem está na call de agora, e ninguém com o shard fora."""
+    world = World(monkeypatch, humans=4)
+    player = world.player(current="música", queue=["fila"])
+    old = world.members[10]
+    assert len(eligible_humans(player)) == 4
+    fresh = NS(id=50, members=[])
+    fresh.members.append(member(10, fresh))
+    people = {10: fresh.members[0]}
+    world.guild = NS(id=1, me=NS(voice=NS(channel=fresh)), get_member=people.get)
+    assert [m.id for m in eligible_humans(player)] == [10]
+    assert voter_ok(old, player) and not voter_ok(world.members[11], player)
+    world.bot.gateway_up = lambda guild_id: False
+    assert eligible_humans(player) == []

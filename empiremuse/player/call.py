@@ -1,7 +1,7 @@
 """Achar a call de quem controla o player e conferir que a pessoa ainda está nela (núcleo 2, PT-02, PT-04, PT-05).
 
 Servidor, membro, canal e quem vota vêm sempre de ``bot.get_guild`` do bot que toca, lidos de novo a cada vez: um READY novo troca os
-objetos ``Guild`` e o ``player.guild`` guardado fica velho. Com o shard do servidor fora (``gateway_up``) o cache pode estar velho: nada
+objetos ``Guild``, e um guardado ficaria velho. Com o shard do servidor fora (``gateway_up``) o cache pode estar velho: nada
 é lido como estado e toda ação é recusada.
 """
 
@@ -77,6 +77,19 @@ def _away(bots: list[Any], user_id: int, guild_id: Optional[int]) -> Optional[Ca
             if bot.gateway_up(gid) and bot_channel(bot, gid) is None and _voice_channel(bot, gid, user_id) is not None:
                 return Call(bot, gid, player, None)
     return None
+
+
+def away_player(pool: BotPool, guild_id: int, user_id: int) -> Optional[Call]:
+    """O player vivo com o bot fora da call, para o clique no painel da Jukebox, que não diz de que bot é: o da última call do player em
+    que a pessoa está; senão o único que perdeu a call, se ela está em alguma call do servidor."""
+    away = []
+    for bot in sorted(pool.get_all_bots(), key=lambda b: b.identifier):
+        if bot.user and (call := _away([bot], user_id, guild_id)) is not None:
+            away.append((call, _voice_channel(bot, guild_id, user_id).id))
+    for call, voice_id in away:
+        if getattr(getattr(call.player, "last_channel", None), "id", None) == voice_id:
+            return call
+    return away[0][0] if len(away) == 1 else None
 
 
 def resolve_call(

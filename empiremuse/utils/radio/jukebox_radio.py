@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 import disnake
 
+from empiremuse.player.call import bot_channel
 from empiremuse.rules.icy import TITLE_LIMIT as ICY_TITLE_LIMIT
 from empiremuse.rules.radio_mode import (
     LIVE_RETRY_S,
@@ -121,21 +122,29 @@ class RadioView(NamedTuple):
     vote: Optional[VoteView]
 
 
-def voter_ok(member: Any, player: Any) -> bool:
-    """O ÚNICO predicado de elegível [m5]: humano, na call do bot agora, sem ``self_deaf`` nem ``deaf``. Vale para votar e para o quórum."""
-    if member is None or getattr(member, "bot", False):
-        return False
+def _hears(member: Any) -> bool:
     voice = getattr(member, "voice", None)
-    bot_voice = getattr(getattr(getattr(player, "guild", None), "me", None), "voice", None)
-    channel = getattr(bot_voice, "channel", None)
-    if voice is None or channel is None or getattr(voice.channel, "id", None) != channel.id:
-        return False
-    return not (getattr(voice, "self_deaf", False) or getattr(voice, "deaf", False))
+    return voice is not None and not (getattr(voice, "self_deaf", False) or getattr(voice, "deaf", False))
 
 
 def eligible_humans(player: Any) -> list[Any]:
-    channel = getattr(getattr(getattr(player.guild, "me", None), "voice", None), "channel", None)
-    return [m for m in getattr(channel, "members", ()) if voter_ok(m, player)]
+    """Quem conta na votação da rádio [m5]: as pessoas na call do bot agora, sem ``self_deaf`` nem ``deaf``, lidas do cache do bot que toca.
+    Ninguém enquanto o shard do servidor está fora (o cache pode estar velho: nada passa nem é recusado por ele)."""
+    if not player.bot.gateway_up(player.guild_id):
+        return []
+    channel = bot_channel(player.bot, player.guild_id)
+    return [m for m in getattr(channel, "members", ()) if not getattr(m, "bot", False) and _hears(m)]
+
+
+def voter_ok(member: Any, player: Any) -> bool:
+    """O ÚNICO predicado de elegível: vale para votar e para o quórum. ``member`` só diz quem é; a voz é a de agora."""
+    return member is not None and any(m.id == member.id for m in eligible_humans(player))
+
+
+def live_member(player: Any, user_id: int) -> Any:
+    """A pessoa como o bot que toca a vê agora (``None``: ele não a vê)."""
+    guild = player.bot.get_guild(player.guild_id)
+    return guild.get_member(user_id) if guild is not None else None
 
 
 def _changed(player: Any) -> None:
@@ -265,8 +274,9 @@ class JukeboxRadio(JukeboxStationMixin):
         return int(channel_id) if channel_id else None
 
     def _requester_channel(self, member: Any, player: Any) -> int:
-        """A call do player, se quem pediu está nela agora; senão ``Refused`` (dois pedidos de calls diferentes no mesmo bot livre)."""
-        voice = getattr(getattr(member, "voice", None), "channel", None)
+        """A call do player, se quem pediu está nela agora (lido do bot que toca); senão ``Refused`` (dois pedidos de calls diferentes no
+        mesmo bot livre)."""
+        voice = getattr(getattr(live_member(player, member.id), "voice", None), "channel", None)
         if voice is None:
             raise Refused("player.you_must_join_a_voice_2")
         if self._player_channel_id(player) != voice.id:

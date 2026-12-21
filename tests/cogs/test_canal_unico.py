@@ -49,6 +49,7 @@ def make_bot(bot_id, identifier, *, call=None, ready=True, in_guild=True, static
         identifier=identifier,
         user=SimpleNamespace(id=bot_id, display_name=identifier),
         bot_ready=ready,
+        gateway_up=lambda guild_id: ready,
         music=SimpleNamespace(players={GID: player} if player else {}),
         get_guild=lambda gid: guild if in_guild and gid == GID else None,
         get_cog=lambda name: cog,

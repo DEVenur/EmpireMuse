@@ -15,6 +15,7 @@ from empiremuse.player.control_lock import ControlLock
 from empiremuse.player.service import PlayerControlService, track_id_of
 from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.skip_vote import SongVotes
+from empiremuse.utils.music.models import LavalinkPlayer
 
 BOT_ID = 900
 
@@ -37,7 +38,7 @@ def song(uid: str, requester: int = 1, *, duration: int = 200_000, autoplay: boo
 class Player:
     def __init__(self, world: "World", current, queue, **state):
         self.world, self.bot, self.guild_id, self.last_channel = world, world.bot, 1, world.channel
-        self.guild, self.current, self.last_track = world.guild, current, current
+        self._last_guild, self.current, self.last_track = world.guild, current, current
         self.queue, self.played, self.queue_autoplay = TrackQueue(queue, epoch=1), deque(), deque()
         self.votes, self.loop, self.locked, self.is_closing, self.paused = SongVotes(), False, False, False, False
         self.dj, self.named_dj, self.player_creator, self.restrict_mode = set(), set(), None, False
@@ -49,6 +50,8 @@ class Player:
         self.update_stage_topic, self.process_rpc, self.update_message = AsyncMock(), AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)
+
+    guild = LavalinkPlayer.guild
 
     def set_command_log(self, text="", emoji="", controller=False):
         self.logs.append(text)
