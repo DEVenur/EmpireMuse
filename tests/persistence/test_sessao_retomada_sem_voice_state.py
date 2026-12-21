@@ -62,6 +62,12 @@ class JogadorRetomado:
     def process_hint(self):
         self.chamadas.append("process_hint")
 
+    def rebuild_taste(self, tracks):
+        self.chamadas.append("rebuild_taste")
+
+    def song_resumed(self, track):
+        self.chamadas.append("song_resumed")
+
     async def apply_permanent_voice_status(self, cfg, *, jitter=False):
         self.chamadas.append(("apply_permanent_voice_status", cfg, jitter))
 

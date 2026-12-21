@@ -341,6 +341,8 @@ async def test_hardreset_esquece_as_sessoes_do_painel():
     forgotten: list[bool] = []
     pool = SimpleNamespace(
         radio=SimpleNamespace(forget_all=lambda: None),
+        similar_songs=SimpleNamespace(forget_all=lambda: None),
+        deezer_songs=SimpleNamespace(forget_all=lambda: None),
         servers=SimpleNamespace(forget_all=lambda: None),
         user_prefix_cache={},
         guild_prefix_cache={},

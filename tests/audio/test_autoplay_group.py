@@ -1,0 +1,99 @@
+"""A próxima do autoplay pelo gosto da call (I8c): de nome a música, a reserva quando o Last.fm ou o Deezer não ajudam, e o que nunca sai daqui."""
+
+import logging
+import random
+
+import pytest
+
+from empiremuse.utils.music.deezer_song import DeezerDown
+from empiremuse.utils.music.models.next_song import choose_song
+from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
+from tests.support.taste_world import TasteWorld, artist_of, track
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
+
+
+async def chosen(world, now=None):
+    return (await choose_song(world.player, now or world.player.current, random.Random(1))).track
+
+
+async def test_the_choice_is_a_deezer_song_with_cover_length_and_where_it_came_from():
+    found = await chosen(TasteWorld(similar={"Agora": ["Parecida"]}))
+
+    assert (found.info["title"], found.author, found.duration) == ("Parecida", artist_of("Parecida"), 200_000)
+    assert found.info["sourceName"] == "deezer" and found.thumb == "https://cover/x.jpg"
+    assert found.info["extra"]["related"]["title"] == "Agora" and found.autoplay and found.requester == 900
+
+
+async def test_the_song_deezer_does_not_have_gives_way_three_times_then_the_reserve():
+    names = ["A", "B", "C", "D"]
+
+    second = TasteWorld(similar={"Agora": names[:2]}, missing=["A"])
+    assert (await chosen(second)).info["title"] == "B"
+
+    none = TasteWorld(similar={"Agora": names}, missing=names, node=["Reserva"])
+    assert (await chosen(none)).title == "Reserva" and len(none.searched) == 4  # três nomes e a busca da reserva
+
+
+async def test_with_deezer_down_the_song_goes_by_name():
+    world = TasteWorld(similar={"Agora": ["Parecida"]})
+    world.deezer = DeezerDown()
+
+    found = await chosen(world)
+
+    assert (found.info["title"], found.info["sourceName"]) == ("Parecida", "last.fm") and len(world.searched) == 1
+
+
+@pytest.mark.parametrize("state", ["unknown", "down", "without_key", "broken"])
+async def test_without_lastfm_the_reserve_starts_from_the_song_now(state, caplog):
+    world = TasteWorld(node=["Reserva"])
+    world.feed.configured = state != "without_key"
+    world.lastfm = {
+        "down": LastFmUnavailable(),
+        "broken": RuntimeError("https://ws.audioscrobbler.com/?api_key=SEGREDO&track=Agora"),
+    }.get(state)
+
+    with caplog.at_level(logging.DEBUG):
+        found = await chosen(world)
+
+    assert found.title == "Reserva" and world.searched == ["dzrec:Agora"]
+    assert world.asked == ([] if state == "without_key" else ["Agora"])
+    assert "SEGREDO" not in caplog.text and "Agora" not in caplog.text
+
+
+async def test_the_reserve_keeps_the_windows_the_refusals_and_the_kind_of_recording():
+    world = TasteWorld(node=["Tocou", "Recusada", "Outra (Ao Vivo)", "Na fila", "Livre", "Livre 2"])
+    world.player.queue.append(track("Na fila"))
+    world.player.song_started(track("Tocou"))
+    world.player.refuse_suggestions([track("Recusada")])
+
+    assert (await chosen(world)).title == "Livre"
+
+
+async def test_a_source_of_the_reserve_that_fails_leaves_its_error_for_the_notice():
+    world = TasteWorld()
+
+    async def broken(query, **_):
+        raise RuntimeError("fora")
+
+    world.player.node.get_tracks = broken
+    choice = await choose_song(world.player, world.player.current, random.Random(1))
+
+    assert choice.track is None and isinstance(choice.error, RuntimeError)
+
+
+@pytest.mark.parametrize(
+    ("source", "uri"),
+    [
+        ("http", "https://cdn.example.com/minha-gravacao.mp3"),
+        ("soundcloud", "https://soundcloud.com/eu/demo/s-AbCdEf1"),
+    ],
+)
+async def test_what_is_private_is_never_told_to_lastfm(source, uri):
+    world = TasteWorld(node=["Reserva"])
+    private = track("Segredo", uri=uri, source=source)
+    world.player.current = world.player.last_track = private
+    world.player.song_started(private)
+    await world.settle()
+
+    assert world.asked == [] and world.player.taste.asked == ()

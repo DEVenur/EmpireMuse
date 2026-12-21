@@ -204,11 +204,12 @@ importável como antes. O núcleo (`__init__`, propriedades, `connect`, `set_pau
 | `player_voice.py` | `PlayerVoiceMixin`: reconexão de voz, `members_timeout`, tópico do palco, `_wait_for_new_node` |
 | `player_events.py` | `PlayerEventsMixin`: `hook`, `hook_events`, `track_end` |
 | `player_autoqueue.py` | `PlayerAutoqueueMixin`: `get_autoqueue_tracks`, `resolve_track` |
+| `player_taste.py`, `next_song.py` | `PlayerTasteMixin` (a memória do gosto da call e a próxima do autoplay, uma por vez) e `choose_song` (a escolha, com a reserva) |
 | `player_playback.py` | `PlayerPlaybackMixin`: `process_next`, `_process_next`, `play`, modo ocioso |
 | `tracks.py` | `PartialTrack`, `PartialPlaylist`, `LavalinkTrack`, `LavalinkPlaylist` |
-| `np_steps.py`, `autoqueue_steps.py`, `playback_steps.py` | etapas `_np_*` de `invoke_np`, `_aq_*` de `get_autoqueue_tracks`, `_rt_*` de `resolve_track` e `_pn_*` de `_process_next` |
+| `np_steps.py`, `autoqueue_steps.py`, `playback_steps.py` | etapas `_np_*` de `invoke_np`, `_aq_report_failure` (aviso do autoplay sem música), `_rt_*` de `resolve_track` e `_pn_*` de `_process_next` |
 | `event_steps.py`, `state_steps.py` | etapas `_he_*` de `hook_events` (um tratador por evento do Lavalink) e `_cu_*` de `cleanup` (encerramento da mensagem do player) |
-| `step_state.py` | `NpState`, `AutoqueueState`, `ProcessNextState` e `ResolveTrackState`: as variáveis que passam de uma etapa para outra |
+| `step_state.py` | `NpState`, `ProcessNextState` e `ResolveTrackState`: as variáveis que passam de uma etapa para outra |
 | `helpers.py` | `CustomYTDL`, `music_mode`, `lavalink_text`, `exclude_tags`, `logger`, … |
 
 Os métodos mais longos do player (KI-29b) seguem o mesmo padrão do `/play`: `invoke_np`, `get_autoqueue_tracks`, `_process_next`, `hook_events`, `cleanup` e `resolve_track` ficam como orquestradores (até 60 linhas) e chamam etapas, que são funções de módulo (`(self, req)` ou `(self, ...)`) em `np_steps.py`, `autoqueue_steps.py`, `playback_steps.py`, `event_steps.py` e `state_steps.py`; o estado compartilhado mora em `step_state.py`. Testes chamam esses métodos com um `self` falso, por isso as etapas não são métodos.
@@ -216,6 +217,13 @@ Os métodos mais longos do player (KI-29b) seguem o mesmo padrão do `/play`: `i
 `PartialTrack` (`empiremuse/utils/music/models/tracks.py`) é a faixa de outra plataforma resolvida só ao tocar. `music_mode(bot)` apenas devolve
 `wavelink.Client(bot=bot)` (`music_mode` em `empiremuse/utils/music/models/helpers.py`). O logger do pacote continua chamado
 `empiremuse.utils.music.models` (`logging.getLogger(__package__)` nos módulos-folha).
+
+- **Autoplay pelo gosto da call** (`rules/group_taste.py`, regra pura): quem ouve é a call, nunca uma pessoa. Os pontos de partida são a música de
+  agora e a última pedida por cada pessoa que ainda está na call (até 4, com o mesmo peso no total); o Last.fm dá as parecidas de cada um
+  (`utils/music/similar_songs.py`) e o Deezer acha a música pelo nome (`utils/music/deezer_song.py`). Sem Last.fm (sem chave, fora do ar ou música que ele não
+  conhece) valem as recomendações da própria fonte da música. A memória (pedidos, últimas 50, recusas) vive só no player; uma sessão retomada a
+  refaz com `played`, sem campo novo. `queue_autoplay` guarda no máximo uma música. O balde do Last.fm é um só para o bot, na ordem de `utils/turns.py`:
+  autoplay, telas, listas das rádios. O log leva só o tipo da falha.
 
 - **Faixas parciais** (Spotify/Deezer): o player busca equivalentes nas `partial_providers` do node
   (`ytsearch`, `scsearch`, `dzsearch`, …) e filtra por duração/título (`LavalinkPlayer._process_next` em `empiremuse/utils/music/models/player_playback.py` e `LavalinkPlayer.resolve_track` em `empiremuse/utils/music/models/player_autoqueue.py`).
@@ -470,7 +478,7 @@ Outros arquivos locais: `.app_commands_sync_data/<id>.json` (hash e hora da últ
 | **App de RPC (Rich Presence)** | `empiremuse/web_app.py`, `empiremuse/utils/music/models/player_state.py` | Aplicativo desktop [EmpireCommunity/EmpireMuse-RPC-app](https://github.com/EmpireCommunity/EmpireMuse-RPC-app) (origem: upstream, GPL-3.0); URLs em `empiremuse/utils/branding.py`. |
 | **Spotify** | `empiremuse/utils/music/audio_sources/spotify.py` | API oficial por *client credentials* (`SPOTIFY_CLIENT_ID/SECRET`); só metadados, o áudio vem de outra fonte. Veja `known-issues.md`. O perfil (`/user/…`) não usa a API: `audio_sources/spotify_profile.py` lê até 10 playlists da página pública, que pode mudar sem aviso. Os links são lidos só por `rules/spotify_links.py`. |
 | **Deezer** | `empiremuse/utils/music/audio_sources/deezer.py` | API pública sem credenciais; metadados. |
-| **Last.fm** | `empiremuse/utils/music/lastfm_tools.py`, `empiremuse/utils/music/lastfm_view.py`, `empiremuse/cogs/lastfm.py` | Scrobble e perfil; exige `LASTFM_KEY/SECRET`. |
+| **Last.fm** | `empiremuse/utils/music/lastfm_tools.py`, `empiremuse/utils/music/lastfm_view.py`, `empiremuse/cogs/lastfm.py` | Scrobble e perfil; exige `LASTFM_KEY/SECRET`. As parecidas do autoplay e as estações de artistas dependem do mesmo cliente. |
 | **YouTube / SoundCloud (yt-dlp)** | `CustomYTDL` (`empiremuse/utils/music/models/helpers.py`), `BotPool.__init__` em `empiremuse/utils/client.py` | `allowed_extractors` restrito a YouTube/SoundCloud no pool; extração sem download. |
 | **YouTube OAuth** | `empiremuse/cogs/ll_yt_oauth.py` | Autenticação do plugin `youtube-plugin` do Lavalink. A geração de `poToken` (`nodriver`, `Node.refresh_potoken`) foi removida. |
 | **Discord** | `disnake` (2.12.2 do PyPI, `requirements.txt:1`) | Slash/prefix/menus de contexto; `AutoShardedBot`. |
