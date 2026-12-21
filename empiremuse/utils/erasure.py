@@ -238,6 +238,7 @@ class ErasureService:
             late = await self._close_connections(
                 user_id
             )  # RPC e sessões do painel de novo (uma criada durante a execução)
+            self._forget_in_players(user_id)  # um pedido feito no Discord durante a execução
             results[MEMORY_KEY] = StoreResult(memory.count + late.count, memory.ok and late.ok)
             return snapshot, build_report(results)
         except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log; ``erase_user`` nunca levanta por erro inesperado
@@ -266,10 +267,14 @@ class ErasureService:
             int(cache.pop(user_id, None) is not None)
             for cache in (self.pool.lastfm_sessions, self.pool.user_prefix_cache)
         )
-        if (control := getattr(self.pool, "player_control", None)) is not None:
-            control.forget_user(user_id)  # o desfazer da fila guarda músicas pedidas por ele
+        self._forget_in_players(user_id)
         closed = await self._close_connections(user_id)
         return StoreResult(popped + closed.count, closed.ok)
+
+    def _forget_in_players(self, user_id: int) -> None:
+        """Os pedidos que esperam o DJ e o desfazer da fila, que guarda músicas pedidas por ele."""
+        if (control := getattr(self.pool, "player_control", None)) is not None:
+            control.forget_user(user_id)
 
     async def _close_connections(self, user_id: int) -> StoreResult:
         """Fecha a conexão RPC e revoga as sessões do painel do membro (memória e banco, C2). Nunca levanta; uma falha vira

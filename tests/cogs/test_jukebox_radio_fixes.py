@@ -17,12 +17,16 @@ import empiremuse.wavelink as wavelink
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_steps, radio_guard
 from empiremuse.music_cog.nodes import NodesMixin
+from empiremuse.music_cog.radio_guard import RadioPass
+from empiremuse.player.results import Done
+from empiremuse.player.results import Refused as ServiceRefused
+from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.radio_mode import LIVE_RETRY_S, SWITCH_COOLDOWN_S, VOTE_TTL_S, Decision
 from empiremuse.rules.skip_vote import Action, Ballot, SongVotes
 from empiremuse.rules.voice_status import voice_status_value
 from empiremuse.utils.jukebox_panel import entry_for
 from empiremuse.utils.music.converters import md_link
-from empiremuse.utils.music.errors import GenericError
+from empiremuse.utils.music.errors import GenericError, NoPlayer
 from empiremuse.utils.music.live_mark import is_live, mark_live
 from empiremuse.utils.music.models import event_steps, playback_steps
 from empiremuse.utils.music.models.player import LavalinkPlayer
@@ -42,6 +46,7 @@ from tests.cogs.test_jukebox_radio_mode import (
 )
 from tests.support.formato_sessao import gravar
 from tests.support.formatos_reais import cog_de_sessoes, faixa_youtube, jogador_falso
+from tests.support.player_world import Player as CallPlayer
 from tests.support.player_world import World as PlayerWorld
 
 RELAY_URL = "http://127.0.0.1:9/r/tok1"
@@ -61,6 +66,28 @@ def live_track(n=0):
     track.info["uri"] = RELAY_URL  # o que importa: nada disto pode ser gravado nem reenviado
     mark_live(track)
     return track
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_song_that_starts_while_the_last_one_stops_does_not_play_until_the_live_opens(world):
+    player = world.player(current="música")
+    stop, opened_over = player.stop, []
+
+    async def another_starts():
+        player.stop = stop
+        await stop()
+        player.current = "outra"
+
+    async def get_tracks(url, **kwargs):
+        opened_over.append(player.current)
+        return await type(world.node).get_tracks(world.node, url, **kwargs)
+
+    player.stop, world.node.get_tracks = another_starts, get_tracks
+    await world.radio.request_live(world.inter(world.members[10]), UUID)
+
+    assert player.radio_mode is not None and opened_over == [None]
 
 
 # ---------------------------------------------------------------------- MA1 / Minor 2: a marca sobrevive a ``radio_mode = None``
@@ -446,6 +473,9 @@ async def test_a_hostile_station_and_title_stay_inert_in_skins_voice_status_and_
 # ---------------------------------------------------------------------- o passo de confirmação do pedido em R (Bússola §2, desvio 4)
 
 
+NO_APPROVAL = NS(needs_approval=AsyncMock(return_value=False))
+
+
 def confirm_world(preview, *, radio=True):
     jukebox = NS(
         leave_preview=(
@@ -464,7 +494,7 @@ def confirm_world(preview, *, radio=True):
     player.bot = NS(user=NS(id=900), music=NS(players={1: player}))  # o player vivo da guild
     sent = NS(edit=AsyncMock())
     inter = NS(id=555, author=NS(id=10), message=NS(reply=AsyncMock(return_value=sent)))  # prefixo: resposta à mensagem
-    return NS(radio=NS(jukebox=jukebox), player_control=NS(admit=AsyncMock(return_value=None))), player, inter, sent
+    return NS(radio=NS(jukebox=jukebox), player_control=NO_APPROVAL), player, inter, sent
 
 
 def click(choice, author=10):
@@ -491,27 +521,64 @@ def answered(answer):
 @pytest.mark.critical
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("preview", "choice", "goes_on", "leaves", "closing"),
+    ("preview", "choice", "closing"),
     [
-        (Decision.DIRECT, "go", True, True, "jukebox.radio.leave.stopped"),
-        (Decision.VOTE, "vote", False, True, "jukebox.radio.vote.opened"),
-        (Decision.DIRECT, "cancel", False, False, "jukebox.radio.leave.cancelled"),
-        (Decision.DIRECT, None, False, False, "jukebox.radio.leave.timeout"),
+        (Decision.DIRECT, "go", None),
+        (Decision.VOTE, "vote", None),
+        (Decision.DIRECT, "cancel", "jukebox.radio.leave.cancelled"),
+        (Decision.DIRECT, None, "jukebox.radio.leave.timeout"),
     ],
 )
-async def test_the_confirmation_step_redoes_the_gate_on_the_click(preview, choice, goes_on, leaves, closing):
+async def test_the_confirmation_step_only_asks_and_the_radio_goes_on(preview, choice, closing):
     pool, player, inter, sent = confirm_world(preview)
-    if preview is Decision.VOTE:
-        pool.radio.jukebox.leave_for_music.side_effect = Refused("jukebox.radio.vote.opened")
     answer = click(choice) if choice else None
     result = await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=answered(answer))
-    assert result is goes_on
-    assert pool.radio.jukebox.leave_for_music.await_count == int(leaves)
+    assert result == (RadioPass(1, answer) if closing is None else None)
+    pool.radio.jukebox.leave_for_music.assert_not_awaited()
     buttons = inter.message.reply.await_args.kwargs["components"]
     assert [b.custom_id.rsplit(":", 1)[-1] for b in buttons] == ["vote" if preview is Decision.VOTE else "go", "cancel"]
     assert all(UUID not in b.custom_id for b in buttons)  # o alvo nunca vai no botão
     edit = sent.edit if answer is None else answer.edit_original_message
-    assert edit.await_args.kwargs == {"content": closing, "components": []}
+    assert [call.kwargs for call in edit.await_args_list] == (
+        [{"content": closing, "components": []}] if closing else []  # confirmado: o passo espera o que o pedido fizer
+    )
+
+
+@pytest.mark.critical
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "after", "accepted", "closing"),
+    [
+        (Done("x", "1.1", fields={"placed": "queue"}), {"radio_mode": None}, True, "jukebox.radio.leave.stopped"),
+        (ServiceRefused("radio_active", {"reason": "vote_opened"}), {}, False, "jukebox.radio.vote.opened"),
+        (ServiceRefused("busy"), {}, None, "jukebox.radio.leave.cancelled"),
+        (ServiceRefused("no_player"), {"radio_mode": None, "is_closing": True}, None, "jukebox.radio.player_closed"),
+        (RuntimeError("nó fora"), {}, None, "jukebox.radio.leave.cancelled"),
+    ],
+    ids=["entered", "vote", "refused", "player_closed", "failed"],
+)
+async def test_the_confirmation_step_closes_with_what_the_request_did(result, after, accepted, closing):
+    _, player, inter, _ = confirm_world(Decision.DIRECT)
+    player.text_channel, answer = NS(id=60), click("go")
+
+    async def enqueue(actor, tracks, *, leave_radio, radio_epoch, radio_player, request, announce):
+        assert (leave_radio, radio_epoch, request) == (True, 1, 555)
+        for name, value in after.items():
+            setattr(player, name, value)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    asked = radio_guard.enqueue_songs(
+        NS(enqueue=enqueue), None, inter, player, RadioPass(1, answer), [], announce=AsyncMock()
+    )
+    if accepted is None:
+        inter.author.mention = "<@10>"
+        with pytest.raises((GenericError, NoPlayer, RuntimeError)):
+            await asked
+    else:
+        assert await asked is accepted
+    assert answer.edit_original_message.await_args.kwargs == {"content": closing, "components": []}
 
 
 @pytest.mark.critical
@@ -531,7 +598,7 @@ async def test_direct_refusals_skip_the_confirmation(refusal):
 @pytest.mark.asyncio
 async def test_outside_radio_mode_the_request_goes_on_untouched():
     pool, player, inter, _ = confirm_world(Decision.DIRECT, radio=False)
-    assert await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=answered(None)) is True
+    assert await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=answered(None)) == RadioPass(1)
     inter.message.reply.assert_not_awaited()
 
 
@@ -547,7 +614,7 @@ async def test_the_radio_already_off_at_the_click_lets_the_request_go_on():
         player.radio_mode = None  # a rádio caiu enquanto o autor decidia
         return answer
 
-    assert await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=wait_for) is True
+    assert await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=wait_for) == RadioPass(1)
     pool.radio.jukebox.leave_for_music.assert_not_awaited()
     assert answer.edit_original_message.await_args.kwargs["content"] == "jukebox.radio.leave.already_off"
 
@@ -612,7 +679,7 @@ async def test_a_jukebox_channel_request_in_radio_mode_stops_at_the_gate_after_t
         text_channel=NS(id=9),
         destroy_message=None,
         stopped=False,
-        radio_epoch=None,
+        radio_pass=None,
         reader=None,
     )
     monkeypatch.setattr(jukebox_steps, "can_connect", lambda **kw: None)
@@ -620,7 +687,6 @@ async def test_a_jukebox_channel_request_in_radio_mode_stops_at_the_gate_after_t
 
     async def gate(*args, **kwargs):
         order.append("gate")
-        return False
 
     monkeypatch.setattr(jukebox_steps, "confirm_leave_radio", gate)
     await jukebox_steps._pr_checks(cog, req)
@@ -639,11 +705,10 @@ async def test_the_jukebox_channel_confirmation_waits_on_the_bot_that_read_the_m
 
     async def gate(pool, bot, message, p):
         seen.append(bot)
-        return False
 
     monkeypatch.setattr(jukebox_steps, "confirm_leave_radio", gate)
     cog = NS(bot=executor)
-    req = NS(message=NS(), reader=reading if reader else None, stopped=False, radio_epoch=None)
+    req = NS(message=NS(), reader=reading if reader else None, stopped=False, radio_pass=None)
     await jukebox_steps._pr_gate(cog, req, player)
     assert seen == [reading if reader else executor] and req.stopped is True
 
@@ -657,11 +722,12 @@ async def test_a_radio_transition_after_the_jukebox_gate_drops_the_song_with_the
     call = PlayerWorld(people=2, radio_mode=object(), radio_epoch=2)
     track = faixa_youtube(1)
     req = NS(
+        cleanup=False,
         message=NS(guild=call.guild, channel=NS(), author=call.people[1]),
         player=call.player,
         tracks=[track] if step == "single" else NS(tracks=[track]),
         attachment=None,
-        radio_epoch=1,  # lido logo depois da porta; agora é 2
+        radio_pass=RadioPass(1),  # o epoch de quando ela respondeu; agora é 2
     )
     with pytest.raises(GenericError) as error:
         await jukebox_steps._pr_enqueue(call.cog(Music), req)
@@ -734,7 +800,6 @@ async def test_readd_and_embed_requests_in_radio_mode_stop_at_the_gate(monkeypat
 
     async def gate(*args, **kwargs):
         order.append("gate")
-        return False
 
     inter = NS(music_bot=bot, guild_id=1, guild=NS(id=1), author=NS(id=10, mention="<@10>"))
     cog = NS(bot=bot)
@@ -787,10 +852,13 @@ async def test_readd_and_embed_requests_in_radio_mode_stop_at_the_gate(monkeypat
 async def test_the_confirmation_waits_on_the_client_that_received_the_request_not_on_the_player_bot():
     """Crivo MA-N1: no pool, o bot do player não recebe o clique; esperar nele fazia o passo sempre expirar."""
     pool, player, inter, _ = confirm_world(Decision.DIRECT)
-    receiving = NS(wait_for=AsyncMock(return_value=click("go")))
+    click_seen = click("go")
+    receiving = NS(wait_for=AsyncMock(return_value=click_seen))
     player_bot = NS(wait_for=AsyncMock(side_effect=AssertionError("o bot do player nunca recebe o clique")))
     inter.bot = receiving
-    assert await radio_guard.confirm_leave_radio(pool, player_bot, inter, player) is True  # sem ``wait_for`` injetado
+    assert await radio_guard.confirm_leave_radio(pool, player_bot, inter, player) == RadioPass(
+        1, click_seen
+    )  # sem ``wait_for`` injetado
     receiving.wait_for.assert_awaited_once()
     player_bot.wait_for.assert_not_awaited()
 
@@ -800,7 +868,7 @@ async def test_the_confirmation_waits_on_the_client_that_received_the_request_no
 async def test_a_jukebox_channel_message_waits_on_the_cog_bot():
     pool, player, inter, _ = confirm_world(Decision.DIRECT)  # a mensagem do canal não tem ``.bot``
     cog_bot = NS(wait_for=AsyncMock(return_value=click("cancel")))
-    assert await radio_guard.confirm_leave_radio(pool, cog_bot, inter, player) is False
+    assert await radio_guard.confirm_leave_radio(pool, cog_bot, inter, player) is None
     cog_bot.wait_for.assert_awaited_once()
 
 
@@ -865,13 +933,13 @@ async def test_the_radio_gone_with_the_player_destroyed_during_the_wait_does_not
         player.radio_mode = None
         return answer
 
-    assert await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=wait_for) is False
+    assert await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=wait_for) is None
     assert answer.edit_original_message.await_args.kwargs["content"] == "jukebox.radio.player_closed"
 
 
 def real_confirm(world):
     """O passo de confirmação com o controlador de verdade (prévia, porta e lock reais)."""
-    return NS(radio=NS(jukebox=world.radio), player_control=NS(admit=AsyncMock(return_value=None)))
+    return NS(radio=NS(jukebox=world.radio), player_control=NO_APPROVAL)
 
 
 def prefix_request(world, someone, request_id=555):
@@ -883,7 +951,7 @@ def prefix_request(world, someone, request_id=555):
 @pytest.mark.regression
 @pytest.mark.asyncio
 async def test_a_dj_who_left_the_call_before_clicking_cannot_stop_the_radio(world):
-    """Sentinela N1 + N4: a prévia diz DIRECT; o DJ sai da call nos 45 s; o clique refaz a porta e recusa, e a rádio segue."""
+    """Sentinela N1 + N4: a prévia diz DIRECT; o DJ sai da call nos 45 s; a porta é refeita no pedido e recusa, e a rádio segue."""
     player = await on_air(world)
     dj = world.members[10]  # criador do player: DJ
     answer = click("go")
@@ -892,14 +960,13 @@ async def test_a_dj_who_left_the_call_before_clicking_cannot_stop_the_radio(worl
         dj.voice = None  # saiu da call antes de clicar
         return answer
 
-    assert (
-        await radio_guard.confirm_leave_radio(
-            real_confirm(world), None, prefix_request(world, dj), player, wait_for=wait_for
-        )
-        is False
+    await radio_guard.confirm_leave_radio(
+        real_confirm(world), None, prefix_request(world, dj), player, wait_for=wait_for
     )
+    with pytest.raises(Refused) as refused:
+        await world.radio.leave_for_music(dj, player)
+    assert refused.value.key == "player.you_must_join_a_voice_2"
     assert player.radio_mode is not None and world.relay.revoked == []
-    assert answer.edit_original_message.await_args.kwargs["content"] == "player.you_must_join_a_voice_2"
 
 
 @pytest.mark.critical
@@ -920,10 +987,10 @@ async def test_a_vote_preview_that_passes_at_the_click_stops_the_radio_and_the_r
             world.channel.members.remove(world.members[i])
         return answer
 
-    assert await radio_guard.confirm_leave_radio(real_confirm(world), None, request, player, wait_for=wait_for) is True
+    assert await radio_guard.confirm_leave_radio(real_confirm(world), None, request, player, wait_for=wait_for)
+    await world.radio.leave_for_music(world.members[10], player)
     assert request.message.reply.await_args.kwargs["components"][0].custom_id.endswith(":vote")  # variante B
     assert player.radio_mode is None and world.relay.revoked == ["tok1"]
-    assert answer.edit_original_message.await_args.kwargs["content"] == "jukebox.radio.leave.stopped"
 
 
 @pytest.mark.critical
@@ -992,6 +1059,25 @@ async def test_back_in_radio_mode_stops_the_radio_only_after_the_dj_confirms(mon
     assert world.player.done == (["radio_off", "next"] if confirmed else [])
     assert world.player.current is (previous if confirmed else live)
     assert not any(is_live(t) for t in world.player.queue)
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_confirmation_of_back_does_not_stop_the_radio_of_another_player(monkeypatch):
+    world = radio_call()
+    asked = world.player
+
+    async def ask(*_, **__):
+        other = world.player = world.bot.music.players[1] = CallPlayer(world, asked.current, [], radio_mode=object())
+        other.queue = TrackQueue(epoch=2)
+        other.played.append(asked.played[-1])
+        return True
+
+    with pytest.raises(GenericError) as error:
+        await press_back(world, monkeypatch, ask)
+    assert error.value.text == asked.tr("player.control.queue_changed")
+    assert world.player is not asked and world.player.done == [] and world.player.radio_mode is not None
 
 
 @pytest.mark.critical
@@ -1159,7 +1245,9 @@ async def test_an_embed_track_found_in_the_history_leaves_it_only_after_the_gate
     call = PlayerWorld(people=2, dj_role={1})
     player, inter = call.player, call.inter(1)
     player.played.append(old)
-    monkeypatch.setattr(controller_embed, "confirm_leave_radio", AsyncMock(return_value=passes))
+    monkeypatch.setattr(
+        controller_embed, "confirm_leave_radio", AsyncMock(return_value=RadioPass() if passes else None)
+    )
     cog = call.cog(Music)
     cog.check_player_queue = AsyncMock()
     cog.get_tracks = AsyncMock(side_effect=AssertionError("a faixa veio do histórico, sem busca"))
@@ -1178,35 +1266,18 @@ async def test_an_embed_track_found_in_the_history_leaves_it_only_after_the_gate
     assert list(player.played) == [old]  # só procurou
     await controller_embed._pc_embed_track(cog, req)
     assert list(player.played) == ([] if passes else [old])
-    assert (old in player.queue or old is player.current) is passes
+    placed = [track.unique_id for track in (player.current, *player.queue) if track is not None]
+    assert (old.unique_id in placed) is passes
 
 
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
-async def test_entering_radio_mode_while_the_gate_closes_drops_the_request_with_the_notice():
-    """Crivo MI-D2 (11.4): outro membro põe o player em R durante a edição final da porta; o pedido é descartado com o aviso."""
-    pool, player, inter, _ = confirm_world(Decision.DIRECT)
-    answer = click("go")
-
-    async def back_on_air(**kwargs):
-        player.radio_epoch += 1  # ``_start`` de outra pessoa: ``_bump`` + ``queue.clear()``
-
-    answer.edit_original_message.side_effect = back_on_air
-    with pytest.raises(GenericError) as error:
-        await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=answered(answer))
-    assert error.value.text == "jukebox.radio.discarded"
-
-
-@pytest.mark.critical
-@pytest.mark.asyncio
-async def test_a_player_destroyed_while_the_click_waited_for_the_lock_does_not_let_the_request_go_on():
-    """Crivo S-2: ``forget`` zera o modo e ``leave_for_music`` volta sem erro; a porta confere o player de novo."""
-    pool, player, inter, _ = confirm_world(Decision.DIRECT)
-    answer = click("go")
-    pool.radio.jukebox.leave_for_music.side_effect = lambda *a: setattr(player, "is_closing", True)
-    assert await radio_guard.confirm_leave_radio(pool, None, inter, player, wait_for=answered(answer)) is False
-    assert answer.edit_original_message.await_args.kwargs["content"] == "jukebox.radio.player_closed"
+async def test_a_radio_that_replaced_the_confirmed_one_goes_on(world):
+    """Crivo MI-D2 (11.4): outra rádio começou enquanto o pedido esperava o lock; ela não para por quem confirmou a anterior."""
+    player = await on_air(world)
+    await world.radio.leave_for_music(world.members[10], player, still_valid=lambda: False)
+    assert player.radio_mode is not None and world.relay.revoked == []
 
 
 # ---------------------------------------------------------------------- tópicos do CodeRabbit no PR 270 (T-J2A-CR)
@@ -1455,7 +1526,7 @@ async def test_readd_with_nothing_to_play_refuses_before_stopping_the_radio(monk
 async def test_a_radio_opened_during_go_idle_gets_no_idle_timer():
     """CodeRabbit (playback_steps.py:103): ``release`` solta o lock antes de ``go_idle``; uma rádio que abre durante o ``stop`` não pode
     herdar o temporizador de ociosidade."""
-    player = NS(is_closing=False, radio_mode=None, idle_task=None)
+    player = NS(is_closing=False, radio_mode=None, idle_task=None, current=object())
 
     async def stop():
         player.radio_mode = object()  # outra pessoa abriu uma rádio enquanto o player parava
@@ -1516,3 +1587,37 @@ async def test_a_vote_given_while_the_radio_changes_does_not_stay_for_the_new_on
     world.clock.t += 60
     await world.radio.request_live(world.inter(world.members[10]), OTHER)
     assert player.radio_mode.uuid == OTHER and player.votes == SongVotes()
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["leave", "stop"])
+async def test_a_song_added_while_the_radio_ends_plays_instead_of_being_lost(world, monkeypatch, during):
+    """A saída da rádio espera o relay e o Lavalink; a música que entra nesse meio não some com a fila nem deixa o player ocioso."""
+    player = await on_air(world)
+    player.queue.append("sobra")
+    where = (world.relay, "revoke") if during == "leave" else (player, "stop")
+    works = getattr(*where)
+
+    async def with_a_song(*args):
+        monkeypatch.setattr(*where, works)
+        player.queue.append("pedida")
+        await works(*args)
+
+    monkeypatch.setattr(*where, with_a_song)
+    await world.radio.leave(world.members[10], player)
+
+    assert (player.radio_mode, player.current, list(player.queue)) == (None, "pedida", [])
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_song_that_is_still_loading_counts_as_a_song_for_the_radio(world):
+    for uid in (11, 12):
+        world.add(member(uid, world.channel))
+    player = world.player(creator=99)
+    player.locked = True
+    await world.radio.request_live(world.inter(world.members[10]), UUID)
+    assert player.radio_mode is None and player.radio_vote is not None

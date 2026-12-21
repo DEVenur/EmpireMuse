@@ -41,6 +41,8 @@ FEATURES = [
     "status",
     "member-favorites",
     "player",
+    "player-actions",
+    "player-approval",
 ]
 STATUS_NAME_MAX = 80  # ``str(bot.user)`` aparado: o nome é texto externo para quem consome
 STATUS_COMMIT_LENGTH = 12

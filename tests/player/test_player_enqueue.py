@@ -2,6 +2,7 @@
 As mesmas regras valem por cada porta das pessoas (``/play``, botões do embed, canal da Jukebox e ``/readd``)."""
 
 import asyncio
+from contextlib import suppress
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -11,12 +12,15 @@ from disnake.ext import commands
 
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import controller_embed, jukebox_steps, radio_guard
+from empiremuse.music_cog.jukebox_state import JukeboxParseState
 from empiremuse.music_cog.play_state import PlayState
+from empiremuse.music_cog.radio_guard import RadioPass
 from empiremuse.player import bring
 from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, arrange
 from empiremuse.player.results import Actor, Done
 from empiremuse.rules.radio_mode import Decision
-from empiremuse.utils.music.errors import GenericError, NoVoice
+from empiremuse.player.track_queue import TrackQueue
+from empiremuse.utils.music.errors import DiffVoiceChannel, GenericError, NoVoice
 from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.others import PlayerControls
 from empiremuse.utils.radio.jukebox_radio import Refused as RadioRefused
@@ -252,7 +256,7 @@ def play(world, *, force="no", position=0):
         manual_bot_choice="no",
     )
     req.guild, req.bot, req.player, req.tracks = world.guild, world.bot, world.player, song("x")
-    req.embed, req.embed_description, req.radio_epoch = disnake.Embed(), "", world.player.radio_epoch
+    req.embed, req.embed_description, req.radio_pass = disnake.Embed(), "", RadioPass()
     return cog._play_enqueue(req)
 
 
@@ -279,6 +283,7 @@ async def test_a_request_answers_for_the_player_that_received_it():
     )
     req.guild, req.bot, req.player, req.tracks = world.guild, world.bot, old, NS(tracks=new())
     req.embed, req.embed_description, req.log_text, connected = disnake.Embed(), "", "", []
+    req.radio_pass = RadioPass()
     world.pool.erasure_tombstones, cog._play_playlist_artwork = NS(now=lambda: 1.0), artwork
     cog._play_embed, cog._play_reply, cog.log_request = Mock(), AsyncMock(), Mock()
     cog._play_connect = AsyncMock(side_effect=lambda req: connected.append(req.player))
@@ -300,8 +305,8 @@ async def embed(world, control):
 
 def typed(world):
     message = NS(id=77, guild=world.guild, channel=NS(), author=world.people[1])
-    req = NS(message=message, player=world.player, tracks=new(), attachment=None, radio_epoch=0, response=None)
-    req.components, req.embed, req.destroy_message = [], None, False
+    req = NS(message=message, player=world.player, tracks=new(), attachment=None, radio_pass=RadioPass(), response=None)
+    req.components, req.embed, req.destroy_message, req.cleanup = [], None, False, False
     return jukebox_steps._pr_enqueue(world.cog(Music), req)
 
 
@@ -372,6 +377,18 @@ async def test_playing_now_a_song_of_a_full_queue_is_not_refused_by_the_ceiling(
 
 
 @pytest.mark.regression
+async def test_a_song_of_the_history_asked_by_the_embed_belongs_to_who_clicked():
+    world = queue_world()
+    old = song("velha", 2)
+    old.info["extra"]["requester"] = 2
+    world.player.played.append(old)
+    await embed_button(world, PlayerControls.embed_enqueue_track, "velha")
+    asked = world.player.queue[-1]
+    assert (asked.unique_id, asked.info["extra"]["requester"]) == ("velha", 1) and not world.player.played
+    assert old.info["extra"]["requester"] == 2
+
+
+@pytest.mark.regression
 async def test_the_embed_restarts_the_song_of_the_bot_that_plays_it(monkeypatch):
     """O clique pode chegar a outro bot do pool que não o que toca."""
     monkeypatch.setattr(controller_embed, "asyncio", NS(sleep=AsyncMock()))
@@ -400,8 +417,8 @@ async def test_a_radio_that_started_after_the_request_drops_it():
 async def test_over_a_live_radio_the_request_waits_for_the_confirmation(answer):
     world = World(people=3, current=None, radio_mode=object())
 
-    async def leave(member, player):
-        assert member.id == 1
+    async def leave(member, player, *, still_valid):
+        assert member.id == 1 and still_valid()
         if answer == "vote":
             raise RadioRefused("jukebox.radio.vote.opened")
         player.radio_mode, player.radio_epoch = None, 1
@@ -418,11 +435,38 @@ async def test_over_a_live_radio_the_request_waits_for_the_confirmation(answer):
 
 
 @pytest.mark.regression
+@pytest.mark.parametrize("door", ["enqueue", "back"])
+async def test_the_confirmation_to_leave_a_radio_is_only_for_the_player_that_asked(door):
+    def in_radio(epoch):
+        world = World(people=3, current=None, radio_mode=object(), dj_role={1})
+        world.player.queue, world.stopped = TrackQueue(epoch=epoch), []
+        world.player.played.append(song("antes"))
+
+        async def leave(*args, **_):
+            world.stopped.append(door)
+            world.player.radio_mode = None
+
+        world.pool.radio.jukebox = NS(leave_for_music=leave, leave_for_back=leave)
+        return world
+
+    async def ask(world, **confirmed):
+        return await (world.do.enqueue(ME, new(), **confirmed) if door == "enqueue" else world.do.back(ME, **confirmed))
+
+    here, there = in_radio(1), in_radio(2)
+    asked = await ask(here)
+    confirmed = {"leave_radio": True, "expected_queue": asked.fields["queue_version"]}
+    assert kind(asked) == "refused:radio_confirm_required"
+    assert kind(await ask(there, **confirmed)) == "refused:queue_changed" and there.stopped == []
+    assert kind(await ask(here, **confirmed)) == "done" and here.stopped == [door]
+    assert kind(await ask(there, leave_radio=True)) == "done"  # quem não manda a versão segue como antes
+
+
+@pytest.mark.regression
 async def test_who_leaves_the_call_while_the_radio_stops_puts_no_song(monkeypatch):
     world, idle = World(people=3, current=None, radio_mode=object()), AsyncMock()
     monkeypatch.setattr(playback_steps, "go_idle", idle)
 
-    async def leave(member, player):
+    async def leave(member, player, *, still_valid):
         player.radio_mode, player.radio_epoch = None, 1
         world.leave(1)
 
@@ -436,7 +480,9 @@ def confirmed_radio(world, monkeypatch):
     """A rádio toca e quem pede confirma que ela pare; ``left`` conta as vezes em que ela parou."""
     left, player = [], world.player
 
-    async def leave(member, _):
+    async def leave(member, _, *, still_valid):
+        if not still_valid():
+            return
         left.append(member.id)
         player.radio_mode, player.radio_epoch = None, player.radio_epoch + 1
 
@@ -447,7 +493,115 @@ def confirmed_radio(world, monkeypatch):
     return left
 
 
-ASKED_IN_RADIO = {"embed": lambda w: embed(w, PlayerControls.embed_enqueue_track), "readd": readd}
+async def play_over_radio(world):
+    """O ``/play`` inteiro depois da busca: a porta da rádio e a fila."""
+    cog, inter = world.cog(Music), world.inter(1)
+    cog._play_reply = AsyncMock()
+    world.pool.erasure_tombstones = NS(now=lambda: 1.0)
+    req = PlayState(
+        inter=inter,
+        query="x",
+        position=0,
+        force_play="no",
+        mix=False,
+        manual_selection=False,
+        options=False,
+        server=None,
+        manual_bot_choice="no",
+    )
+    req.guild, req.bot, req.player, req.tracks = world.guild, world.bot, world.player, song("x")
+    req.author, req.voice_channel, req.guild_data = inter.author, world.channel, world.bot.get_data.return_value
+    req.embed, req.embed_description = disnake.Embed(), ""
+    if not await cog._play_ensure_player(req):
+        await cog._play_enqueue(req)
+
+
+async def typed_over_radio(world):
+    message = NS(id=77, guild=world.guild, channel=NS(), author=world.people[1])
+    req = JukeboxParseState(message=message, text_channel=None, data={}, response=None, attachment=None, source=None)
+    req.player, req.tracks, req.components = world.player, new(), []
+    cog = world.cog(Music)
+    await jukebox_steps._pr_gate(cog, req, world.player)
+    if not req.stopped:
+        await jukebox_steps._pr_enqueue(cog, req)
+
+
+ASKED_IN_RADIO = {
+    "play": play_over_radio,
+    "embed": lambda w: embed(w, PlayerControls.embed_enqueue_track),
+    "jukebox_channel": typed_over_radio,
+    "readd": readd,
+}
+
+
+def leaves_the_call(world):
+    world.leave(1)
+
+
+def asks_twice(world):
+    world.service._in_flight.add((1, 1))
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", [leaves_the_call, asks_twice])
+@pytest.mark.parametrize("door", list(ASKED_IN_RADIO))
+async def test_the_radio_stops_only_for_a_song_that_enters(monkeypatch, door, change):
+    """O que muda enquanto o passo de confirmação é redesenhado não deixa a call sem a rádio e sem a música."""
+    world = World(people=3, current=None)
+    left = confirmed_radio(world, monkeypatch)
+    monkeypatch.setattr(radio_guard, "_close", AsyncMock(side_effect=lambda *_, **__: change(world)))
+    with suppress(Exception):
+        await ASKED_IN_RADIO[door](world)
+    assert left == [1] and world.player.current.unique_id == "x"
+
+
+def another_radio(world):
+    world.player.radio_epoch += 1
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", [leaves_the_call, asks_twice, another_radio])
+@pytest.mark.parametrize("door", list(ASKED_IN_RADIO))
+async def test_a_request_refused_after_the_click_leaves_the_radio_playing(monkeypatch, door, change):
+    world = World(people=3, current=None)
+    left, settings = confirmed_radio(world, monkeypatch), world.bot.get_data.return_value
+    if change is asks_twice:
+        change(world)
+    else:
+        answer = AsyncMock(return_value=settings, side_effect=lambda *_, **__: change(world) or settings)
+        world.bot.get_data = answer  # muda enquanto o banco responde
+    with pytest.raises((GenericError, DiffVoiceChannel, NoVoice, commands.MaxConcurrencyReached)):
+        await ASKED_IN_RADIO[door](world)
+    assert left == [] and world.player.radio_mode is not None and not world.player.queue
+
+
+@pytest.mark.regression
+async def test_the_confirmation_does_not_stop_the_radio_of_the_player_that_took_the_place(monkeypatch):
+    """O ``radio_epoch`` conta as rádios de um player: o do novo pode ser igual ao do que perguntou."""
+    world = World(people=3, current=None)
+    left, asked = confirmed_radio(world, monkeypatch), world.player
+    passed = await radio_guard.confirm_leave_radio(world.pool, world.bot, world.inter(1), asked)
+    other = world.bot.music.players[1] = Player(world, None, [], radio_mode=object())
+    with pytest.raises(GenericError) as error:
+        await radio_guard.enqueue_songs(world.service, ME, world.inter(1), asked, passed, new(), announce=AsyncMock())
+    assert error.value.text == asked.tr("jukebox.radio.discarded") and passed.epoch == other.radio_epoch
+    assert left == [] and other.radio_mode is not None and not other.queue
+
+
+@pytest.mark.regression
+async def test_a_confirmed_request_goes_on_when_the_radio_ended_by_itself_after_the_click(monkeypatch):
+    world = World(people=3, current=None)
+    left, settings, reads = confirmed_radio(world, monkeypatch), world.bot.get_data.return_value, []
+
+    async def ended(*_, **__):
+        reads.append(1)
+        if len(reads) == 2:  # a primeira leitura é a da porta, antes do clique
+            world.player.radio_mode, world.player.radio_epoch = None, world.player.radio_epoch + 1
+        return settings
+
+    world.bot.get_data = ended
+    await readd(world)
+    assert left == [] and world.player.current.unique_id == "x"
 
 
 @pytest.mark.regression
@@ -556,8 +710,111 @@ async def test_after_a_connection_that_failed_the_next_request_connects_again():
     with pytest.raises(ConnectionError):
         await world.do.enqueue(actor, new("x"), connect=fails)
     world.now += 60
+    assert not world.player.queue  # a música do pedido que falhou não fica à espera do bot
     assert isinstance(await world.do.enqueue(ME, new("y")), Done)
-    assert world.player.done == [("connect", 50), "next"] and world.player.current.unique_id == "x"
+    assert world.player.done == [("connect", 50), "next"] and world.player.current.unique_id == "y"
+
+
+@pytest.mark.regression
+async def test_a_bot_that_does_not_enter_takes_out_only_the_songs_of_that_request(monkeypatch):
+    world = World(people=2, current=None, queue=[song("deles", 2)], dj_role={1})
+    world.guild.me.voice = world.player.channel_id = None
+    monkeypatch.setattr(Player, "connect", AsyncMock(side_effect=ConnectionError("detalhe")))
+    asked = [
+        await world.do.enqueue(ME, new("x")),
+        await world.do.enqueue(ME, [*new("z"), song("deles", 2)], position=1),  # a dela, pedida de novo pelo DJ
+        await world.do.enqueue(ME, new("y"), replace=True),
+    ]
+    assert [kind(result) for result in asked] == ["refused:bot_unavailable:join_failed"] * 3
+    assert [track.unique_id for track in world.player.queue] == ["deles"] and world.player.queue_undo is None
+
+
+@pytest.mark.regression
+async def test_songs_of_the_history_go_back_to_it_when_the_bot_does_not_enter(monkeypatch):
+    world = World(people=2, current=None, queue=[])
+    world.guild.me.voice = world.player.channel_id = None
+    played, failed = [song(uid, 2) for uid in "abc"], [song("d", 2), song("e", 1)]
+    world.player.played.extend(played)
+    world.player.failed_tracks.extend(failed)
+    monkeypatch.setattr(Player, "connect", AsyncMock(side_effect=ConnectionError("detalhe")))
+    asked = await world.do.enqueue(ME, [played[0], played[1], failed[0], *new("x")])
+    assert kind(asked) == "refused:bot_unavailable:join_failed" and not world.player.queue
+    assert (list(world.player.played), list(world.player.failed_tracks)) == (played, failed)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change, left", [("clear", (None, "")), ("undo", ("deles", "b"))])
+async def test_a_change_of_the_queue_while_the_bot_enters_stays(monkeypatch, change, left):
+    world = World(people=2, current=None, queue=[song("deles", 2), song("b", 2)], dj_role={1, 2})
+    world.guild.me.voice = world.player.channel_id = None
+
+    async def appears_and_falls(*_, **__):
+        world.guild.me.voice = NS(channel=world.channel)
+        if change == "clear":
+            changed = await world.do.queue_clear(OTHER, expected_queue=world.player.queue.version)
+        else:
+            changed = await world.do.queue_undo(ME, world.player.queue_undo.id)
+        assert isinstance(changed, Done)
+        world.guild.me.voice = None
+        raise ConnectionError
+
+    monkeypatch.setattr(Player, "connect", appears_and_falls)
+    assert kind(await world.do.enqueue(ME, new("b", "x"), replace=True)) == "refused:bot_unavailable:join_failed"
+    playing = getattr(world.player.current, "unique_id", None)
+    assert (playing, "".join(track.unique_id for track in world.player.queue)) == left
+    assert (world.player.queue_undo is not None) is (change == "clear")
+
+
+@pytest.mark.regression
+async def test_only_the_songs_still_in_the_queue_go_back_to_their_place_in_the_history(monkeypatch):
+    world = World(people=2, current=None, queue=[])
+    world.guild.me.voice = world.player.channel_id = None
+    world.player.played.extend(played := [song(uid, 1) for uid in "abc"])
+
+    async def appears_and_falls(*_, **__):
+        world.guild.me.voice = NS(channel=world.channel)
+        assert isinstance(await world.do.queue_remove(ME, ["a"]), Done)
+        world.guild.me.voice = None
+        raise ConnectionError
+
+    monkeypatch.setattr(Player, "connect", appears_and_falls)
+    assert kind(await world.do.enqueue(ME, played[:2])) == "refused:bot_unavailable:join_failed"
+    assert list(world.player.played) == played[1:]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", [None, "plays", "clear"])
+async def test_a_request_that_left_something_behind_still_counts_as_written(monkeypatch, change):
+    world, wrote = World(people=2, current=None, queue=[], dj_role={2}), []
+    world.guild.me.voice = world.player.channel_id = None
+
+    async def appears_and_falls(*_, **__):
+        world.guild.me.voice = NS(channel=world.channel)
+        if change == "plays":
+            await world.player.process_next()
+        elif change == "clear":  # a volta da limpeza guarda as músicas do pedido
+            assert isinstance(await world.do.queue_clear(OTHER, expected_queue=world.player.queue.version), Done)
+        world.guild.me.voice = None
+        raise ConnectionError
+
+    monkeypatch.setattr(Player, "connect", appears_and_falls)
+    await world.do.enqueue(ME, new("x", "y"), on_write=wrote.append)
+    assert not world.player.queue and wrote == ([True] if change else [True, False])
+
+
+@pytest.mark.regression
+async def test_a_bot_that_enters_and_fails_after_still_plays(monkeypatch):
+    world = World(people=2)
+    world.without_player()
+
+    async def enters_and_fails(player, *_, **__):
+        player.channel_id, player.guild.me.voice = 50, NS(channel=world.channel)
+        raise ConnectionError
+
+    monkeypatch.setattr(Player, "connect", enters_and_fails)
+    with pytest.raises(ConnectionError):
+        await world.do.enqueue(ME, new("x"))
+    assert world.player.done == ["next"] and world.player.current.unique_id == "x"
 
 
 async def test_a_player_that_lost_the_call_takes_no_request():

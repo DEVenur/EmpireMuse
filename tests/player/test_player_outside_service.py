@@ -262,7 +262,8 @@ async def test_a_request_dropped_at_the_radio_confirmation_promotes_nobody(confi
         patch.object(radio_guard, "_ask", AsyncMock(return_value=NS(author=inter.author) if confirmed else None)),
         patch.object(radio_guard, "_close", AsyncMock()),
     ):
-        assert await radio_guard.confirm_leave_radio(world.pool, world.bot, inter, world.player) is confirmed
+        passed = await radio_guard.confirm_leave_radio(world.pool, world.bot, inter, world.player)
+        assert (passed is not None) is confirmed
     await checks.accept_dj(inter)
     assert world.player.dj == ({1} if confirmed else set())
 

@@ -13,6 +13,7 @@ from typing import Any, Optional, Union
 
 from empiremuse.player.bring import bring_player, join, join_voice
 from empiremuse.player.call import Call, look, resolve_call, voice_guild
+from empiremuse.player.next_state import state_of
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 
@@ -26,6 +27,7 @@ CODES: dict[str, tuple[str, Optional[str]]] = {
     "jukebox.radio.player_closed": ("no_player", None),
     "jukebox.radio.no_local_node": ("node_unavailable", None),
     "jukebox.radio.restricted": ("forbidden", "restricted"),
+    "jukebox.radio.dj_only": ("forbidden", "not_dj"),
     "jukebox.radio.vote.not_eligible": ("forbidden", "not_eligible"),
     "jukebox.radio.vote.running": ("busy", "vote_running"),
     "jukebox.radio.vote.cooldown": ("cooldown", "vote"),
@@ -95,6 +97,7 @@ class RadioOps:
 
     async def _bring_and_play(self, actor: Actor, station: str, request: Hashable) -> Result:
         """Um player só nasce ou entra depois de a estação ser achada."""
+        from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
         from empiremuse.utils.radio.live_play import local_node
 
         jukebox = self.pool.radio.jukebox
@@ -103,9 +106,15 @@ class RadioOps:
 
         found = False
 
-        async def check(bot: Any, channel_id: int) -> None:
+        async def check(bot: Any, channel_id: int, player: Any = None) -> None:
             nonlocal found
             await jukebox.check_live(guild_id, channel_id, bot, station)
+            guild = bot.get_guild(guild_id)
+            if guild is None:
+                raise RadioRefused("player.control.bot_unavailable")
+            if (member := guild.get_member(actor.user_id)) is None:  # saiu do servidor durante a leitura
+                raise RadioRefused("player.you_must_join_a_voice_2")
+            await jukebox.check_dj(member, bot, guild_id, player)
             if not found:
                 await jukebox.find_station(actor.user_id, station)
                 found = True
@@ -122,7 +131,7 @@ class RadioOps:
                 if isinstance(call, Refused):
                     return call
                 if not call.player.is_connected:
-                    await check(call.bot, call.channel_id)
+                    await check(call.bot, call.channel_id, call.player)
                     voice = call.bot.get_guild(guild_id).get_channel(call.channel_id)
                     await join(call.player, join_voice(call.player, voice), self.now())
         else:
@@ -164,6 +173,8 @@ class RadioOps:
         return None
 
     def _radio_vote(self, player: Any, action: str) -> Voted:
-        """A votação que acabou de abrir; quem pediu já é o primeiro voto."""
+        """A votação que acabou de abrir; quem pediu já é o primeiro voto. Se ela já acabou, a troca pode estar a caminho: ``pending``."""
         vote = self.pool.radio.jukebox.vote_view(player)
-        return Voted(action, vote.votes, vote.needed) if vote is not None else Voted(action, 1, 1)
+        if vote is None:
+            return Voted(action, 1, 1, pending=True)
+        return Voted(action, vote.votes, vote.needed, **state_of(player))

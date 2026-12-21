@@ -528,6 +528,7 @@ async def test_play_command_captura_read_at_antes_da_primeira_espera_do_comando(
 async def test_play_enqueue_repassa_o_read_at_do_play_as_recentes(mundo):
     from empiremuse.cogs.music import Music
     from empiremuse.music_cog.play_state import PlayState
+    from empiremuse.music_cog.radio_guard import RadioPass
     from empiremuse.player.results import Done
 
     cog = Music.__new__(Music)
@@ -550,6 +551,7 @@ async def test_play_enqueue_repassa_o_read_at_do_play_as_recentes(mundo):
     req.guild, req.bot = SimpleNamespace(id=1), SimpleNamespace(user=SimpleNamespace(id=900))
     req.tracks, req.player = faixa, SimpleNamespace(tr=None)
     req.user_data, req.user_read_at, req.reg_query = {"x": 1}, 123.5, {"name": "n", "url": "u"}
+    req.radio_pass = RadioPass()
 
     await cog._play_enqueue(req)
 

@@ -69,9 +69,20 @@ _GLUED = "<>(),.;!*"  # a pontuação do texto em volta, que o ``URL_REG`` leva 
 _BAD_LINK_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
 
 
-def split_link(raw: object, schemes: Collection[str], hosts: Collection[str]) -> Optional[SplitResult]:
+_SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _known_host(host: str, hosts: Collection[str], suffixes: Collection[str]) -> bool:
+    if host in hosts:
+        return True
+    return any(host.endswith(suffix) and _SUBDOMAIN.fullmatch(host[: -len(suffix)]) for suffix in suffixes)
+
+
+def split_link(
+    raw: object, schemes: Collection[str], hosts: Collection[str], suffixes: Collection[str] = ()
+) -> Optional[SplitResult]:
     """As partes do link (até o primeiro espaço, sem a pontuação colada no fim) se o esquema é um de ``schemes`` e a autoridade é
-    exatamente um de ``hosts``: sem porta nem usuário."""
+    exatamente um de ``hosts``, ou um subdomínio só de um de ``suffixes`` (escrito com o ponto): sem porta nem usuário."""
     if not isinstance(raw, str) or not (words := raw.split(None, 1)):
         return None
     link = words[0].rstrip(_GLUED)
@@ -81,7 +92,9 @@ def split_link(raw: object, schemes: Collection[str], hosts: Collection[str]) ->
         parts = urlsplit(link)
     except ValueError:
         return None
-    if parts.scheme not in schemes or not parts.netloc.isascii() or parts.netloc.lower() not in hosts:
+    if parts.scheme not in schemes or not parts.netloc.isascii():
+        return None
+    if not _known_host(parts.netloc.lower(), hosts, suffixes):
         return None
     return parts
 

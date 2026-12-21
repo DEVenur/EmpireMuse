@@ -42,6 +42,18 @@ class PlayerWriteTest(HttpBase):
         assert form.value("default_player_volume") == "45"
 
 
+class ApprovalSettingTest(HttpBase):
+    def test_the_switch_goes_on_and_off_and_an_older_panel_keeps_it(self):
+        browser, seen = self.logged_in(), []
+        for sent in (["off", "on"], None, ["off"]):  # marcado, um formulário sem o campo, desmarcado
+            url, form, _ = self.open_form(browser, 800, "player", "default_player_volume")
+            pairs = [pair for pair in form.pairs() if pair[0] != "queue_approval"]
+            pairs += [("queue_approval", value) for value in sent or ()]
+            assert self.submit(browser, url, form, pairs=pairs).code == 200
+            seen.append(self.world.server_settings(800)["queue_approval"])
+        assert seen == [True, True, False]
+
+
 class PlayerEffectsTest(HttpBase):
     def test_failed_writes_have_no_side_effects(self):
         browser = self.logged_in()

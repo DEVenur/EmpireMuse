@@ -4,7 +4,9 @@ com ``python -I``, sem ambiente (``env={}``), em ``/`` e com a saída de erro de
 Roda dentro do sandbox dos decodificadores (``utils/sandbox.py``), com limites de memória, CPU, arquivos, processos e core, tudo
 ANTES de ler a entrada e de importar o Pillow; sem o sandbox, sai sem decodificar. Lê o corpo na entrada padrão (até 2 MiB)
 e o formato já detectado pelo pai no argumento (só JPEG, PNG e WEBP); devolve na saída padrão exatamente 240 × 240 pixels RGB
-crus (172.800 bytes), com o recorte central e a redução já feitos. O pai nunca roda decodificador sobre bytes de fora.
+crus (172.800 bytes), com o recorte central e a redução já feitos. Com o segundo argumento ``web`` (capas do player,
+``player_covers.py``), devolve no lugar deles dois WebP, de até 96 e até 480 pixels de lado (nunca ampliados), cada um com o tamanho em 4
+bytes na frente. O pai nunca roda decodificador sobre bytes de fora.
 
 - o Pillow abre SÓ o formato detectado (``formats=``);
 - ``MAX_IMAGE_PIXELS`` (2048²) conferido antes e depois do ``load()``; aviso de bomba vira erro;
@@ -28,6 +30,9 @@ from empiremuse.utils.sandbox import enter_sandbox  # noqa: E402
 MAX_INPUT = 2 * 1024 * 1024
 MAX_PIXELS = 2048 * 2048
 SIDE = 240
+WEB = "web"
+WEB_SIDES = (96, 480)
+WEB_QUALITY = 80
 ADDRESS_SPACE = 768 * 1024 * 1024
 CPU_SECONDS = 3
 FORMATS = ("JPEG", "PNG", "WEBP")
@@ -84,11 +89,25 @@ def _trim_box(image_module, rgb) -> tuple[int, int, int, int]:
     return left, top, width - right, height - bottom
 
 
+def _web_images(image_module, square) -> bytes:
+    """Os WebP de ``WEB_SIDES``, um atrás do outro, cada um com o tamanho em 4 bytes na frente."""
+    import io
+
+    out = bytearray()
+    for wanted in WEB_SIDES:
+        side = min(wanted, square.width)
+        body = io.BytesIO()
+        square.resize((side, side), image_module.Resampling.LANCZOS).save(body, "WEBP", quality=WEB_QUALITY)
+        out += len(body.getvalue()).to_bytes(4, "big") + body.getvalue()
+    return bytes(out)
+
+
 def main() -> int:
     enter_sandbox()  # primeiro de tudo; sem sandbox o processo sai aqui
     _limit()  # antes de importar o Pillow (o decodificador é a parte arriscada)
-    if len(sys.argv) != 2 or sys.argv[1] not in FORMATS:
+    if len(sys.argv) not in (2, 3) or sys.argv[1] not in FORMATS or sys.argv[2:] not in ([], [WEB]):
         return 2
+    web = len(sys.argv) == 3
     data = sys.stdin.buffer.read(MAX_INPUT + 1)
     if not data or len(data) > MAX_INPUT:
         return 3
@@ -110,7 +129,8 @@ def main() -> int:
             return 4
         image.seek(0)  # só o quadro 0
         # JPEG (e MPO) decodifica já reduzido (1/2, 1/4 ou 1/8, nunca abaixo do alvo); nos outros formatos não faz nada
-        image.draft("RGB", (SIDE, SIDE))
+        target = max(WEB_SIDES) if web else SIDE
+        image.draft("RGB", (target, target))
         image.load()
         width, height = image.size
         if width < 1 or height < 1 or width * height > MAX_PIXELS:
@@ -120,11 +140,14 @@ def main() -> int:
     width, height = right - left, bottom - top
     side = min(width, height)
     left, top = left + (width - side) // 2, top + (height - side) // 2
-    square = rgb.crop((left, top, left + side, top + side)).resize((SIDE, SIDE), Image.Resampling.LANCZOS)
-    pixels = square.tobytes()
-    if len(pixels) != SIDE * SIDE * 3:
-        return 5
-    sys.stdout.buffer.write(pixels)
+    square = rgb.crop((left, top, left + side, top + side))
+    if web:
+        out = _web_images(Image, square)
+    else:
+        out = square.resize((SIDE, SIDE), Image.Resampling.LANCZOS).tobytes()
+        if len(out) != SIDE * SIDE * 3:
+            return 5
+    sys.stdout.buffer.write(out)
     sys.stdout.buffer.flush()
     return 0
 

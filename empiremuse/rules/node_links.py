@@ -65,30 +65,47 @@ def _segments(parts: SplitResult) -> list[str]:
     return parts.path.rstrip("/").split("/")[1:]
 
 
-def _youtube(parts: SplitResult) -> Optional[NodeLink]:
+def _youtube_site(parts: SplitResult) -> str:
+    return YOUTUBE_MUSIC_HOST if parts.netloc.lower() == YOUTUBE_MUSIC_HOST else "www.youtube.com"
+
+
+def _youtube_values(parts: SplitResult, wanted: str) -> list[str]:
     if ";" in parts.query:
-        return None
-    pairs = parse_qsl(parts.query, keep_blank_values=True)
-    lists = [value for name, value in pairs if name == "list"]
-    videos = [value for name, value in pairs if name == "v"]
-    if len(lists) != 1 or not _YOUTUBE_LIST.fullmatch(lists[0]):
-        return None
+        return []
+    return [value for name, value in parse_qsl(parts.query, keep_blank_values=True) if name == wanted]
 
-    host, segments = parts.netloc.lower(), _segments(parts)
-    playlist, site = lists[0], YOUTUBE_MUSIC_HOST if host == YOUTUBE_MUSIC_HOST else "www.youtube.com"
-    key = None if playlist.startswith("RD") else f"youtube:{playlist}"  # RD: o mix muda a cada pedido
 
-    if host in YOUTUBE_SHORT_HOSTS:
+def _youtube_video(parts: SplitResult) -> str:
+    """O id do vídeo de um link do YouTube, em qualquer um dos formatos dele, ou ``""``."""
+    segments = _segments(parts)
+    if parts.netloc.lower() in YOUTUBE_SHORT_HOSTS:
         videos = segments
     elif len(segments) == 2 and segments[0] in _YOUTUBE_VIDEO_PATHS and segments[1] != "videoseries":
         videos = segments[1:]
-    elif segments in (["playlist"], ["embed", "videoseries"]):
+    else:
+        videos = _youtube_values(parts, "v") if segments == ["watch"] else []
+    return videos[0] if len(videos) == 1 and _YOUTUBE_VIDEO.fullmatch(videos[0]) else ""
+
+
+def youtube_video_url(parts: SplitResult) -> str:
+    """O link só do vídeo, ou ``""``. ``parts``: de um link cujo site já foi conferido."""
+    video = _youtube_video(parts)
+    return f"https://{_youtube_site(parts)}/watch?v={video}" if video else ""
+
+
+def _youtube(parts: SplitResult) -> Optional[NodeLink]:
+    lists = _youtube_values(parts, "list")
+    if len(lists) != 1 or not _YOUTUBE_LIST.fullmatch(lists[0]):
+        return None
+
+    segments, playlist, site = _segments(parts), lists[0], _youtube_site(parts)
+    key = None if playlist.startswith("RD") else f"youtube:{playlist}"  # RD: o mix muda a cada pedido
+
+    if parts.netloc.lower() not in YOUTUBE_SHORT_HOSTS and segments in (["playlist"], ["embed", "videoseries"]):
         return NodeLink(YOUTUBE, youtube_playlist_url(playlist, site), key, playlist)
-    elif segments != ["watch"]:
+    if not (video := _youtube_video(parts)):
         return None
-    if len(videos) != 1 or not _YOUTUBE_VIDEO.fullmatch(videos[0]):
-        return None
-    return NodeLink(YOUTUBE, f"https://{site}/watch?v={videos[0]}&list={playlist}", key, playlist, videos[0])
+    return NodeLink(YOUTUBE, f"https://{site}/watch?v={video}&list={playlist}", key, playlist, video)
 
 
 def _deezer(parts: SplitResult) -> Optional[NodeLink]:

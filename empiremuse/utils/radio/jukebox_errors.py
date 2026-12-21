@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+DJ_ONLY = "jukebox.radio.dj_only"  # com a aprovação do DJ ligada, rádio e estação são só dele
+
 Reply = tuple[str, dict[str, Any]]  # a chave do texto e os campos dela: quem responde traduz
 
 
