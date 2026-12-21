@@ -204,6 +204,7 @@ class QueueInteraction(disnake.ui.View):
 
                 from empiremuse.music_cog.player_control import actor_of, finish  # os cogs importam este pacote
 
+                await inter.response.defer()  # antes das leituras do servidor
                 inter.music_bot, inter.music_guild = self.bot, self.user.guild
                 result = await self.bot.pool.player_control.queue_move(
                     actor_of(inter),
@@ -220,10 +221,7 @@ class QueueInteraction(disnake.ui.View):
 
                 self.update_embed()
 
-                if self.message:
-                    await inter.response.edit_message(embed=self.embed, view=self)
-                else:
-                    await inter.edit_original_message(embed=self.embed, view=self)
+                await inter.edit_original_message(embed=self.embed, view=self)
 
             else:
                 await inter.send(tr("views.queue.not_implemented", custom_id=str(inter.data.custom_id)), ephemeral=True)
@@ -311,22 +309,18 @@ class QueueInteraction(disnake.ui.View):
     async def restart(self, interaction: disnake.MessageInteraction, player, track_id: str):
         """O "tocar" sobre a música que já toca: recomeça pela mesma porta dos outros controles, só se ela ainda é a escolhida."""
         # aqui dentro: o módulo dos cogs importa este pacote
-        from empiremuse.music_cog.player_control import Reply, actor_of, finish
+        from empiremuse.music_cog.player_control import actor_of, finish
 
         interaction.music_bot = self.bot
         interaction.music_guild = self.user.guild
+        await interaction.response.defer()  # antes das leituras do servidor e do aviso de DJ
         await check_cmd(self.bot.get_slash_command("seek"), interaction)
-        reply = Reply(self.bot.get_cog("Music"), interaction)
-        result = await self.bot.pool.player_control.seek(
-            actor_of(interaction), 0, expected_track=track_id, on_wait=reply.wait
-        )
+        result = await self.bot.pool.player_control.seek(actor_of(interaction), 0, expected_track=track_id)
         await finish(interaction, player, result)
         player.set_command_log(
             emoji="⏪", text=player.tr("views.queue.log.restart", mention=str(interaction.author.mention))
         )
         player.update = True
-        if not reply.deferred:
-            await interaction.response.defer()
 
     async def invoke_command(self, interaction: disnake.MessageInteraction):
         tr = await guild_translator(self.bot, self.user.guild)

@@ -39,6 +39,7 @@ UNCHANGED = {
     "queue_empty": "legacy.queue.empty",
     "queue_shuffle_min": "legacy.queue.shuffle_min",
     "queue_reverse_min": "legacy.queue.reverse_min",
+    "dj_limit": "player.control.dj_limit",
 }
 SIMPLE = {
     "not_seekable": "playback.seek.livestream",
@@ -172,7 +173,9 @@ def refusal(tr: Translate, refused: Refused, *, action: str = "skip", op: str = 
     if code == "already_voted":
         return GenericError(tr(VOTE_PASSED[action] if reason == "closed" else ALREADY_VOTED[action]))
     if code == "unchanged" and reason in UNCHANGED:
-        return GenericError(tr(UNCHANGED[reason]))
+        return GenericError(tr(UNCHANGED[reason], limit=fields.get("limit", 0)))
+    if code == "queue_changed" and reason == "vote_needed":
+        return GenericError(tr("player.control.stop_needs_vote"))
     if code in SIMPLE:
         return GenericError(tr(SIMPLE[code]))
     return GenericError(tr("player.control.refused"))

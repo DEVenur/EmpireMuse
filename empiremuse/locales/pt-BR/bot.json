@@ -1523,6 +1523,8 @@
   "skin.custom_rejected_many": "{count} skins personalizadas do servidor estão num formato incompatível e foram ignoradas.",
   "skin.command_log": "{mention} alterou a skin do player.",
   "player.control.busy": "**Outra ação no player está em andamento.** Tente de novo em instantes.",
+  "player.control.dj_limit": "**A lista de DJs deste player está cheia** (`{limit}` pessoas). Tire alguém com `/remove_dj` antes.",
+  "player.control.stop_needs_vote": "**O player não parou:** outra pessoa acabou de adicionar uma música, então agora parar é por votação. Use `/stop` de novo para votar.",
   "player.control.track_changed": "**A música mudou antes do seu pedido.** Confira o player e tente de novo.",
   "player.control.queue_changed": "**A fila mudou antes do seu pedido.** Confira a fila e tente de novo.",
   "player.control.undo_expired": "**Não dá mais para desfazer.**",

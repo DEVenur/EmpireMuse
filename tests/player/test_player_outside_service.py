@@ -265,7 +265,7 @@ async def test_a_request_dropped_at_the_radio_confirmation_promotes_nobody(confi
     assert world.player.dj == ({1} if confirmed else set())
 
 
-async def move_by_modal(world, position):
+async def move_by_modal(world, position, *, defer=None):
     """O número escrito na janela "mover" da lista de fila, com a música ``a`` escolhida; devolve o erro que o tratador recebe."""
     view = QueueInteraction.__new__(QueueInteraction)
     view.bot, view.user, view.current_track = world.bot, NS(guild=world.guild), world.player.queue[0]
@@ -276,6 +276,7 @@ async def move_by_modal(world, position):
     world.bot.dispatch = lambda event, inter, error: errors.append(error)
     inter = click(world, 1, disnake.ModalInteraction, text_values={"queue_move_position": str(position)})
     inter.data = NS(custom_id="queue_move_modal")
+    inter.response.defer, inter.edit_original_message = defer or AsyncMock(), AsyncMock()
     await view.modal_handler(inter)
     return errors[0] if errors else None
 
