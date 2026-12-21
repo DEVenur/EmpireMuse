@@ -193,6 +193,8 @@
   "cmd.play_music_file.opt.select_bot.name": "selecionar_bot",
   "cmd.play_music_file.opt.server.description": "Usar um servidor de música específico na busca.",
   "cmd.play_music_file.opt.server.name": "server",
+  "cmd.player.description": "Abrir o player do EmpireMuse aqui no Discord.",
+  "cmd.player.name": "player",
   "cmd.player_settings.aliases": "ps, settings",
   "cmd.player_settings.description": "Alterar algumas configurações padrões do player.",
   "cmd.player_settings.name": "config_player",

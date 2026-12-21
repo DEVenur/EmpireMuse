@@ -546,6 +546,8 @@
   "most_played.hidden": "✅ Música escondida das mais tocadas (`{key}`). Ela só volta com `maistocadas mostrar`.",
   "most_played.shown": "✅ A música pode aparecer de novo nas mais tocadas (`{key}`).",
   "most_played.not_hidden": "Esta música não estava escondida (`{key}`).",
+  "activity.failed": "❌ Não consegui abrir o player aqui no Discord. Use o painel: <{url}>",
+  "activity.failed_no_panel": "❌ Não consegui abrir o player aqui no Discord. Tente de novo daqui a pouco.",
   "most_played.bad_target": "Informe o link da música (YouTube, SoundCloud, Spotify, Deezer ou outro site aceito) ou a chave dela.",
   "most_played.failed": "❌ O banco não respondeu. Nada foi confirmado; tente de novo.",
   "playlists.scope.jukebox": "Jukebox",

@@ -116,6 +116,10 @@ DEFAULT_CONFIG = {
     # O gosto da call no autoplay: o pedido de cada pessoa pesa na próxima música. Desligado, o autoplay parte só das músicas que tocaram e não guarda
     # quem pediu. Desligado até a Política de Privacidade que fala dele estar publicada.
     "GROUP_TASTE": False,
+    # O player dentro do Discord (Activity do bot principal): a rota que abre a sessão de cada pessoa.
+    "ACTIVITY_ENABLED": False,
+    # Os servidores em que o /player aparece (IDs separados por vírgula). Vazio: em nenhum; "all": em todos.
+    "ACTIVITY_COMMAND_GUILDS": "",
     "EXTRA_HINTS": "",
     "HINT_RATE": 4,
     "IGNORE_SKINS": "",
@@ -425,6 +429,7 @@ def load_config():
         "LINKED_ACCOUNTS",
         "PLAYER_DISCOVER",
         "GROUP_TASTE",
+        "ACTIVITY_ENABLED",
     ]:
         if isinstance(
             CONFIG[i], bool

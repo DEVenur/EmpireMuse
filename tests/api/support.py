@@ -6,10 +6,12 @@ from types import SimpleNamespace
 
 from tornado.testing import AsyncHTTPTestCase
 
+from empiremuse.api.activity_instances import ActivityInstances
 from empiremuse.api.context import ApiContext
 from empiremuse.api.idempotency import IdempotencyStore
 from empiremuse.api.keys import ServiceKeys, key_fingerprint
 from empiremuse.api.limits import ApiLimits
+from empiremuse.api.live import LiveLinks
 from empiremuse.api.linked_accounts import Consents, LinkedAccounts
 from empiremuse.api.runtime import register_user_listeners
 from empiremuse.api.server import API_PREFIX, ApiHTTPServer, build_api_app
@@ -99,6 +101,9 @@ class FakeOAuth(DiscordOAuthClient):
         self.issued[token] = self.identities.pop(code)  # o código é de uso único
         return token
 
+    async def exchange_activity_code(self, code):
+        return await self.exchange_code(code, VERIFIER)
+
     async def fetch_user(self, access_token):
         self.calls.append("user")
         if self.fail_at == "user":
@@ -148,11 +153,12 @@ class ApiTestCase(AsyncHTTPTestCase):
         refs = RefStore(self.clock)
         search = PlayerSearch(self.pool, refs, location=self.short_link, guard=self.guard_url)
         self.counts = TrackCounts(self.pool, enabled=True, clock=self.clock, wall_clock=self.wall)
+        activity_store, live_links = ActivitySessionStore(self.store.now), LiveLinks()
         self.ctx = ApiContext(
             settings=self.settings,
             keys=ServiceKeys(self.settings.service_key, self.settings.previous_key, self.settings.previous_expires_at),
             store=self.store,
-            activity_store=ActivitySessionStore(self.store.now),
+            activity_store=activity_store,
             limits=ApiLimits(self.clock),
             oauth_provider=lambda: self.oauth,
             pool=self.pool,
@@ -191,6 +197,8 @@ class ApiTestCase(AsyncHTTPTestCase):
             discover=Discover(self.pool, self.counts, refs, search.unsafe_links, clock=self.clock),
             similar=SimilarHome(self.pool),
             mixes=Mixes(self.pool, wall_clock=self.wall),
+            activity=self.make_activity(activity_store, live_links),
+            live_links=live_links,
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)
@@ -198,6 +206,10 @@ class ApiTestCase(AsyncHTTPTestCase):
     def make_playlists(self):
         """As playlists de cada pessoa, ligadas aqui; no padrão da configuração são ``None`` e as rotas não existem."""
         return UserPlaylists(self.pool, Limits(), wall_clock=self.wall)
+
+    def make_activity(self, store, live_links):
+        """A Activity, ligada aqui; a tarefa de fundo dela não roda."""
+        return ActivityInstances(self.pool, store, self.clock, on_end=live_links.poke)
 
     def make_linked_accounts(self):
         """As contas ligadas, ligadas aqui como as playlists."""
@@ -249,7 +261,7 @@ class ApiTestCase(AsyncHTTPTestCase):
         return json.loads(response.body)["session_token"]
 
     def new_activity_session(self, user_id="1001", *, guild_id=1, key=SERVICE_KEY):
-        """O token de uma sessão da Activity (a rota que a cria ainda não existe)."""
+        """O token de uma sessão da Activity direto na loja; ``tests/api/test_activity.py`` a abre pela rota."""
         user = PanelUser(user_id, f"u{user_id}", None, None)
         return self.ctx.activity_store.create(user, ActivityPlace(guild_id, "i-1"), key_fingerprint(key))
 

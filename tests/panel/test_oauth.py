@@ -184,6 +184,14 @@ def test_exchange_code_posts_form_with_pkce_and_returns_access_token():
     assert OAUTH_SECRET not in url and CODE not in url, "segredo/código não podem ir na query string"
 
 
+def test_the_activity_code_is_exchanged_without_redirect_uri_or_verifier():
+    client, session = _real_client(lambda m, u, k: (200, {"access_token": ACCESS_TOKEN}))
+    assert _run(client.exchange_activity_code(CODE)) == ACCESS_TOKEN
+    form = _form(session.requests[0][2])
+    assert set(form) == {"client_id", "client_secret", "grant_type", "code"}
+    assert (form["client_id"], form["code"]) == (CLIENT_ID, CODE)
+
+
 @pytest.mark.parametrize(
     "outcome",
     [

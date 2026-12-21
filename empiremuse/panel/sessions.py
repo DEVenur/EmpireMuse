@@ -53,6 +53,7 @@ ACTIVITY_SESSIONS_PER_USER = 3
 ACTIVITY_SESSIONS_TOTAL = 2_000
 ACTIVITY_IDLE_SECONDS = 60 * 60
 ACTIVITY_TTL_SECONDS = 4 * 60 * 60
+ACTIVITY_UNCONFIRMED_SECONDS = 10 * 60  # com o Discord fora, a sessão da Activity vive isto desde a última conferência
 
 Clock = Callable[[], float]
 
@@ -95,6 +96,7 @@ class Session:
     member_guild_ids: frozenset[str] = field(default=frozenset(), repr=False)
     kind: str = SESSION_PANEL
     place: Optional[ActivityPlace] = None  # só nas da Activity
+    confirmed_at: float = 0.0  # só nas da Activity: quando o Discord disse por último que a pessoa está na instância
 
 
 def _ms(seconds: float) -> int:
@@ -566,6 +568,7 @@ def _expired(session: Session, now: float, ttl: float, idle: float) -> bool:
 
 class ActivitySessionStore:
     """Sessões da Activity (PT-01): só na memória, nunca gravadas, 3 por pessoa e 2.000 no total, então nunca tiram uma sessão do painel.
+    Sem conferência da instância há mais de 10 min (``api/activity_instances.py``) a sessão acaba, com o Discord fora ou não.
     Mesmo relógio e mesmos ouvintes de apagamento, banimento e ``hardreset`` do ``SessionStore`` (ligados em ``api/runtime.py``)."""
 
     def __init__(self, clock: Clock = time.time) -> None:
@@ -590,6 +593,7 @@ class ActivitySessionStore:
             key_fingerprint=key_fingerprint,
             kind=SESSION_ACTIVITY,
             place=place,
+            confirmed_at=now,
         )
         return token
 
@@ -617,6 +621,21 @@ class ActivitySessionStore:
         if token:
             self._sessions.pop(_api_id(token), None)
 
+    def sessions(self) -> list[tuple[str, Session]]:
+        """As sessões guardadas, cada uma com o hash do token."""
+        return list(self._sessions.items())
+
+    def discard(self, id_hash: str) -> None:
+        self._sessions.pop(id_hash, None)
+
+    def confirm(self, session: Session) -> None:
+        """O Discord disse agora que a pessoa está na instância. Não conta como uso."""
+        session.confirmed_at = self._clock()
+
+    def unconfirmed_for(self, session: Session) -> float:
+        """Há quantos segundos foi a última conferência."""
+        return self._clock() - session.confirmed_at
+
     def destroy_user(self, user_id: str) -> None:
         """Apagamento de dados e banimento: saem as sessões da pessoa, e só as dela."""
         uid = str(user_id)
@@ -628,7 +647,8 @@ class ActivitySessionStore:
 
     @staticmethod
     def _is_expired(session: Session, now: float) -> bool:
-        return _expired(session, now, ACTIVITY_TTL_SECONDS, ACTIVITY_IDLE_SECONDS)
+        unconfirmed = now - session.confirmed_at > ACTIVITY_UNCONFIRMED_SECONDS
+        return unconfirmed or _expired(session, now, ACTIVITY_TTL_SECONDS, ACTIVITY_IDLE_SECONDS)
 
 
 def sessions_available(store: Any, bans: Any) -> bool:

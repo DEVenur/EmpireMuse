@@ -47,6 +47,7 @@ PLAYLISTS_FEATURE = "player-playlists"  # só com ``USER_PLAYLISTS`` ligada
 LINKED_ACCOUNTS_FEATURE = "linked-accounts"  # só com ``LINKED_ACCOUNTS`` ligada
 DISCOVER_FEATURE = "player-discover"  # só com ``PLAYER_DISCOVER`` ligada
 SIMILAR_FEATURE, MIXES_FEATURE = "player-similar", "player-mixes"
+ACTIVITY_FEATURE = "activity"  # só com ``ACTIVITY_ENABLED`` e o login no aplicativo do bot principal
 STATUS_NAME_MAX = 80  # ``str(bot.user)`` aparado: o nome é texto externo para quem consome
 STATUS_COMMIT_LENGTH = 12
 _COMMIT = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
@@ -139,19 +140,21 @@ class MetaHandler(ApiHandler):
                 "bot_version": self.ctx.bot_version(),
                 "client_id": client_id,
                 "redirect_uri": settings.redirect_uri,
-                "features": [*FEATURES, *self._switched()],
+                "features": [*FEATURES, *self._switched(client_id)],
             }
         )
 
-    def _switched(self) -> list[str]:
+    def _switched(self, client_id: str) -> list[str]:
         """As que dependem de uma variável do bot."""
         playlists, linked, discover = self.ctx.playlists, self.ctx.linked_accounts, self.ctx.discover
+        activity = self.ctx.activity
         return [
             *([PLAYLISTS_FEATURE] if playlists is not None else ()),
             *([LINKED_ACCOUNTS_FEATURE] if linked is not None else ()),
             *([DISCOVER_FEATURE] if discover is not None else ()),
             *([SIMILAR_FEATURE] if self.ctx.similar is not None else ()),
             *([MIXES_FEATURE] if self.ctx.mixes is not None else ()),
+            *([ACTIVITY_FEATURE] if activity is not None and activity.is_ours(client_id) else ()),
         ]
 
 
