@@ -199,6 +199,12 @@ async def _he_custom_radio_failure(self, event) -> bool:
     return True
 
 
+def _he_failed_count(self, event, counts) -> None:
+    """A faixa falhou ou travou no nó atual: o tempo ouvido das mais tocadas acaba aqui, e a espera da recuperação não conta."""
+    if counts and _he_same_node(self, event):
+        counts.playback_ended(self.bot, self)
+
+
 async def _he_dispatch(self, event) -> None:
     """Despacha o evento do Lavalink com o contexto de log (bot e servidor) e as métricas do pool."""
     with log_context(bot=getattr(self.bot, "identifier", None), guild=self.guild.id):
@@ -230,12 +236,14 @@ async def _he_dispatch(self, event) -> None:
             if (ports := _he_custom_ports(self)) is not None:
                 ports.track_started()  # uma faixa da rádio começou: a sequência de falhas zera
         elif isinstance(event, wavelink.TrackException):
+            _he_failed_count(self, event, counts)
             if _he_live_radio(self, event) or _he_jukebox_radio(self, event):
                 if metrics:
                     metrics.error("track_exception")
             elif not await _he_custom_radio_failure(self, event):
                 await _he_track_exception(self, event)
         elif isinstance(event, wavelink.TrackStuck):
+            _he_failed_count(self, event, counts)
             if metrics:
                 metrics.error("track_stuck")
             # Sem o título (D4): servidor (contexto), canal, duração, origem e a posição de quando travou.

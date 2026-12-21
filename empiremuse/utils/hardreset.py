@@ -84,10 +84,18 @@ async def hard_reset(pool: BotPool, *, author_id: int, now: datetime | None = No
     databases = ["global", session_store.NEW_COLLECTION, *bot_ids]
     if local is pool.database:  # sem MongoDB: os scrobbles estão no mesmo motor
         databases.append(SCROBBLES_DB)
-    dropped = await pool.database.wipe(databases, KEEP)
-    if local is not None and local is not pool.database:
-        dropped.update(await local.wipe([SCROBBLES_DB], frozenset()))
-    files = _remove_session_files(bot_ids)
+    counts = getattr(pool, "track_counts", None)
+    if counts is not None:  # uma contagem que ainda grava recriaria o que o apagamento leva
+        await counts.hold()
+    try:
+        dropped = await pool.database.wipe(databases, KEEP)
+        if local is not None and local is not pool.database:
+            dropped.update(await local.wipe([SCROBBLES_DB], frozenset()))
+        files = _remove_session_files(bot_ids)
+    except BaseException:
+        if counts is not None:  # parte pode ter sido apagada: a memória da contagem sai, e ela volta a contar
+            counts.forget_all()
+        raise
     _forget_memory(pool)
     await _stop_radios(pool)
     report = HardResetReport(tables=len(dropped), documents=sum(dropped.values()), session_files=files)

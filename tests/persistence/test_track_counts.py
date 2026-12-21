@@ -9,8 +9,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse import wavelink
 from empiremuse.i18n import get_i18n
+from empiremuse.utils import track_counts as counts_module
 from empiremuse.utils.hardreset import hard_reset
+from empiremuse.utils.music.models import event_steps
 from empiremuse.utils.track_counts import CountsUnavailable, Hidden, TrackCounts, hidden_target
 from tests.support.counts_stage import DAY, NOON, URL, stages, video
 from tests.support.live_world import tune
@@ -163,6 +166,18 @@ async def bot_muted_for_a_moment(stage, world):
     voice.mute = False
 
 
+async def bot_muted_and_back_before_the_event(stage, world):
+    """Quando o evento é visto, o cache já mostra o bot desmutado: só ``after`` diz que ele ficou mudo."""
+    member, call = NS(id=world.bot.user.id, guild=world.guild), world.channel
+    await stage.fire("on_voice_state_update", member, NS(channel=call, mute=False), NS(channel=call, mute=True))
+
+
+async def the_only_listener_left_and_came_back_before_the_event(stage, world):
+    for uid in (2, 3):
+        world.leave(uid)
+    await stage.fire("on_voice_state_update", NS(id=1, guild=world.guild), NS(channel=world.channel), NS(channel=None))
+
+
 async def node_dropped(stage, world):
     """O fim da faixa não chega: o nó volta e a faixa recomeça de onde parou."""
     await stage.fire("on_wavelink_node_connection_closed", world.player.node)
@@ -182,6 +197,8 @@ async def guild_dropped(stage, world):
         guild_dropped,
         nobody_heard_for_a_moment,
         bot_muted_for_a_moment,
+        bot_muted_and_back_before_the_event,
+        the_only_listener_left_and_came_back_before_the_event,
         node_dropped,
     ],
 )
@@ -371,6 +388,79 @@ async def test_the_indexes_are_created_again_after_a_hardreset(stage, monkeypatc
         assert created.await_count == 2
         created.reset_mock()
         world.counts.forget_all()
+
+
+async def heard_to_the_end(world):
+    """Uma música ouvida inteira; a gravação fica rodando."""
+    server = world.worlds[0]
+    server.player.current = tune("m", url=URL, requester=1)
+    await world.event(server, wavelink.TrackStart, track=server.player.current)
+    world.now += 200
+    await world.event(server, wavelink.TrackEnd, track=server.player.current, reason="FINISHED")
+
+
+def ready_for_a_hardreset(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
+    world.pool.radio = NS(manager=NS(known_radios=lambda: [], stop_radios=AsyncMock()), forget_all=lambda: None)
+    world.pool.user_prefix_cache, world.pool.guild_prefix_cache = {}, {}
+
+
+async def test_a_count_still_writing_when_the_hardreset_starts_leaves_nothing_after_it(stage, tmp_path, monkeypatch):
+    world = stage()
+    ready_for_a_hardreset(world, tmp_path, monkeypatch)
+    gate, make = asyncio.Event(), world.pool.database.ensure_ttl_index
+
+    async def slow(*args, **kwargs):
+        await gate.wait()
+        return await make(*args, **kwargs)
+
+    monkeypatch.setattr(world.pool.database, "ensure_ttl_index", slow)
+    await heard_to_the_end(world)
+    reset = asyncio.ensure_future(hard_reset(world.pool, author_id=1))
+    while not world.counts._held and not reset.done():
+        await asyncio.sleep(0)
+    gate.set()
+    await reset
+    await world.saved()
+    assert world.docs() == []
+
+    await world.play()
+    assert world.total() == 1
+
+
+async def test_the_close_cancels_the_writes_that_pass_the_wait(stage, monkeypatch):
+    world = stage()
+    monkeypatch.setattr(counts_module, "CLOSE_WAIT_S", 0)
+
+    async def never(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(world.pool.database, "ensure_ttl_index", never)
+    await heard_to_the_end(world)
+    writing = set(world.counts._tasks)
+
+    await world.counts.aclose()
+    assert writing and all(task.done() for task in writing)
+
+
+@pytest.mark.parametrize("failure", [wavelink.TrackException, wavelink.TrackStuck])
+async def test_the_wait_to_recover_from_a_failure_is_not_heard(stage, monkeypatch, failure):
+    world = stage()
+    server = world.worlds[0]
+
+    async def recovering(player, event):
+        world.now += 10
+
+    for name in ("_he_track_exception", "_he_track_stuck"):
+        monkeypatch.setattr(event_steps, name, recovering)
+    server.player.current = tune("m", url=URL, requester=1)
+    await world.event(server, wavelink.TrackStart, track=server.player.current)
+    world.now += 95
+    await world.event(server, failure, track=server.player.current)
+    await world.event(server, wavelink.TrackEnd, track=server.player.current, reason="LOAD_FAILED")
+    await world.saved()
+
+    assert world.docs() == []
 
 
 async def test_a_hidden_song_leaves_at_once_and_stays_out_after_a_restart_and_a_hardreset(stage, tmp_path, monkeypatch):

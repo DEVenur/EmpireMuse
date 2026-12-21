@@ -84,9 +84,22 @@ class ErasureTombstones:
         self._ttl = ttl_s
         self._clock = clock
         self._erased_at: dict[int, float] = {}
+        self._ended_ms: dict[
+            int, int
+        ] = {}  # a hora de parede do fim do apagamento, a que a passada 2 compara com ``created_at``
 
     def now(self) -> float:
         return self._clock()
+
+    def ended(self, user_id: int, wall_ms: int) -> None:
+        """O apagamento terminou nesta hora de parede (ainda com o lock do usuário)."""
+        self._ended_ms[int(user_id)] = wall_ms
+
+    def not_before(self, user_id: int, wall_ms: int) -> int:
+        """A hora de uma gravação nova: depois do fim do último apagamento, mesmo que o relógio de parede tenha voltado. Só o que é novo
+        passa do fim; o que voltou de antes guarda a hora antiga e a passada 2 ainda o leva."""
+        ended = self._ended_ms.get(int(user_id))
+        return wall_ms if ended is None else max(wall_ms, ended + 1)
 
     def mark(self, user_id: int) -> None:
         self.prune()
@@ -108,6 +121,8 @@ class ErasureTombstones:
         now = self._clock()
         for user_id in [uid for uid, at in self._erased_at.items() if now - at >= self._ttl]:
             del self._erased_at[user_id]
+        for user_id in [uid for uid in self._ended_ms if uid not in self._erased_at]:
+            del self._ended_ms[user_id]
 
 
 @dataclass(frozen=True)
@@ -464,6 +479,9 @@ class ErasureService:
 
     def _schedule_recheck(self, user_id: int, snapshot: _Snapshot) -> None:
         erased_ms = int(self._wall_clock() * 1000)  # ainda com o lock: nada novo do membro foi gravado antes disto
+        self.tombstones.ended(
+            user_id, erased_ms
+        )  # o que for gravado depois fica acima desta hora, mesmo com o relógio de volta
         task = asyncio.get_running_loop().create_task(self._recheck(user_id, snapshot, erased_ms))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
