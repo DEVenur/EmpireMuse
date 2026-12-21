@@ -26,6 +26,7 @@ from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.music_cog.player_control import actor_of, control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.player.bring import join_voice
+from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.user_limits import quota_for, track_fav_error_text
 from empiremuse.utils.music.interactions import (
@@ -104,6 +105,8 @@ async def _pc_embed_resolve(self, req):
 
     await check_player_perm(inter=interaction, bot=bot, channel=interaction.channel)
     drop_dj(interaction)  # quem promove é o ``enqueue``, quando a música entra
+    if player:
+        control_of(self).preparing.mark(player, request_of(interaction))
 
     vc_id: int = author.voice.channel.id
 
@@ -133,6 +136,7 @@ async def _pc_embed_enqueue(self, req, player, tracks, announce, *, now: bool = 
         now=now,
         radio_epoch=player.radio_epoch,
         connect=connect,
+        request=request_of(req.interaction),
         announce=announce,
     )
     await finish(req.interaction, player, result)

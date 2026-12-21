@@ -178,6 +178,7 @@ class JukeboxRadio(JukeboxStationMixin):
         self.pool, self.hub = pool, hub
         self.now, self.wall, self.sleep = clock, wall, sleep
         self._tasks: set[asyncio.Task] = set()
+        self._lookup_refused: dict[int, float] = {}  # pessoa -> quando o diretório recusou a estação que ela pediu
 
     _changed = staticmethod(_changed)
 
@@ -270,7 +271,8 @@ class JukeboxRadio(JukeboxStationMixin):
                 raise Refused("jukebox.radio.player_closed")
             # dentro do lock, de novo: quem pediu está AGORA na call deste player (Minor 3); a P12 olha essa call
             channel_id = self._requester_channel(member, player)
-            if (wait := switch_wait(player.radio_switched_at, self.now())) > 0:
+            wait = max(switch_wait(player.radio_switched_at, self.now()), self._lookup_wait(member.id))
+            if wait > 0:
                 raise Refused(
                     "jukebox.radio.switch_wait", retry_after=wait
                 )  # [s1, S3]: vale também para começos seguidos
@@ -279,7 +281,7 @@ class JukeboxRadio(JukeboxStationMixin):
                 raise Refused(decision.reason)
             if decision.decision is Decision.VOTE:
                 self._may_open_vote(player, member)  # antes do diretório: não gasta consulta num pedido recusado (S2)
-                station = await self._station_for_vote(uuid)
+                station = await self._look_up(member.id, uuid, self.hub.directory.by_uuid_strict)
                 vote = self._new_vote(player, member, Target.LIVE, uuid, station.name, place_node=place_node)
                 vote.uncapped = songs
                 if not self._passes(player, vote):
@@ -321,14 +323,26 @@ class JukeboxRadio(JukeboxStationMixin):
             raise Refused("jukebox.radio.other_call")
         return voice.id
 
-    async def _station_for_vote(self, uuid: str) -> Station:
+    def _lookup_wait(self, user_id: int) -> float:
+        """Uma busca recusada conta como uma troca, só para quem pediu: não há player em que guardar, e os outros não esperam por ela."""
+        return switch_wait(self._lookup_refused.get(user_id), self.now())
+
+    async def find_station(self, user_id: int, uuid: str) -> Station:
+        """A estação existe e o diretório responde: conferido antes de criar um player para ela."""
+        if (wait := self._lookup_wait(user_id)) > 0:
+            raise Refused("jukebox.radio.switch_wait", retry_after=wait)
+        return await self._look_up(user_id, uuid, self.hub.directory.by_uuid_strict)
+
+    async def _look_up(self, user_id: int, uuid: str, read: Callable[[str], Awaitable[Optional[Station]]]) -> Station:
+        refused = "radio.live.not_found"
         try:
-            station = await self.hub.directory.by_uuid_strict(uuid)
+            if (station := await read(uuid)) is not None:
+                return station
         except DirectoryError:
-            raise Refused("radio.owner.unavailable") from None
-        if station is None:
-            raise Refused("radio.live.not_found")
-        return station
+            refused = "radio.owner.unavailable"  # o diretório não respondeu: não é culpa da estação
+        waiting = {user: at for user, at in self._lookup_refused.items() if self._lookup_wait(user) > 0}
+        self._lookup_refused = waiting | {user_id: self.now()}
+        raise Refused(refused)
 
     async def _create_player(self, inter: Any, bot: Any, voice: Any, *, local: bool = True) -> Any:
         """O player novo da Jukebox conectado na call de quem pediu; no nó local para o ao vivo (o relay só atende o Lavalink deste host),
@@ -363,12 +377,7 @@ class JukeboxRadio(JukeboxStationMixin):
 
     async def _start(self, player: Any, uuid: str, *, starter_id: int, place_node: Optional[str] = None) -> Station:
         """M → R ou R → R, já sob o lock e com as pré-condições conferidas. Descarta fila, autoplay e repetir (G1) e abre o fluxo."""
-        try:
-            station = await self.hub.directory.fresh_for_play(uuid)
-        except DirectoryError:
-            raise Refused("radio.owner.unavailable") from None  # o diretório não respondeu: não é culpa da estação
-        if station is None:
-            raise Refused("radio.live.not_found")
+        station = await self._look_up(starter_id, uuid, self.hub.directory.fresh_for_play)
         previous = player.radio_mode
         self._bump(player)
         await self._drop_vote(player)  # uma transição real anula o voto aberto e fecha a mensagem dele (m2, MI1)
@@ -438,6 +447,7 @@ class JukeboxRadio(JukeboxStationMixin):
         """Para o que toca e leva o player ao nó LOCAL (o relay só atende o Lavalink deste host, R-8)."""
         if player.current is not None:
             await player.stop()  # o fim (STOPPED) é consumido pelo modo rádio: nada de próxima música
+            player.votes = SongVotes()  # os que chegaram durante a parada eram do que tocava
         if player.node is None or player.node.identifier != LOCAL_NODE:
             local_node(player.bot)
             await player.change_node(LOCAL_NODE)
@@ -503,8 +513,7 @@ class JukeboxRadio(JukeboxStationMixin):
     @staticmethod
     def _bump(player: Any) -> None:
         player.radio_epoch += 1
-        if player.current is None:
-            player.votes = SongVotes()  # sem música carregada, só isto separa os votos desta rádio dos da próxima
+        player.votes = SongVotes()  # os votos de uma rádio não valem para o que toca depois dela
 
     @staticmethod
     def _cancel_tasks(mode: RadioMode) -> None:
@@ -607,6 +616,7 @@ class JukeboxRadio(JukeboxStationMixin):
         player.last_track = None  # o fim (STOPPED) do ao vivo não leva a faixa ao histórico (m1)
         with suppress(Exception):
             await player.stop()  # o pedido segue e toca no lugar do ao vivo
+        player.votes = SongVotes()  # os que chegaram durante a parada eram da rádio
 
     async def leave_for_back(self, player: Any, still_valid: Callable[[], bool] = lambda: True) -> None:
         """O ``back`` já decidido pelo ``PlayerControlService`` (DJ ou votação que passou), que segura o ``control_lock``: sai de R sem outra

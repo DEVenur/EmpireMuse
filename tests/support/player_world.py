@@ -5,6 +5,7 @@ para comparar comando e serviço."""
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections import deque
 from types import SimpleNamespace as NS
@@ -49,16 +50,17 @@ class Player:
         self.dj, self.named_dj, self.player_creator, self.restrict_mode = set(), set(), None, False
         self.control_lock, self.position, self.keep_connected, self.autoplay = ControlLock(), 0, False, False
         self.radio_mode = self.station = self.radio_id = self.queue_undo = None
-        self.radio_epoch, self.failed_tracks, self.is_connected, self.update = 0, deque(), True, False
+        self.radio_epoch, self.failed_tracks, self.update = 0, deque(), False
         self.channel_id, self.joined_at = world.channel.id, None
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
-        self.controller_link, self.static, self.text_channel = "", False, None
+        self.controller_link, self.static, self.text_channel, self.has_thread = "", False, None, False
         self.update_stage_topic, self.process_rpc, self.update_message = AsyncMock(), AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)
 
     guild = LavalinkPlayer.guild
+    is_connected = LavalinkPlayer.is_connected
 
     def set_command_log(self, text="", emoji="", controller=False):
         self.logs.append(text)
@@ -78,7 +80,7 @@ class Player:
 
     async def connect(self, channel_id, self_deaf=False):
         self.done.append(("connect", channel_id))
-        self.is_connected, self.guild.me.voice = True, NS(channel=self.world.channel)
+        self.channel_id, self.guild.me.voice = channel_id, NS(channel=self.world.channel)
 
     async def seek(self, position):
         self.done.append(("seek", position))
@@ -208,9 +210,16 @@ class World:
         """O bot fora da call e sem player; ``created`` conta os que nascem (sem música, ainda sem conectar)."""
         self.guild.me.voice, self.created = None, []
         self.bot.music.players.clear()
+        self.guild_data = self.bot.get_data.return_value
+
+        async def read(*_, **__):
+            await asyncio.sleep(0)  # como o banco: outro pedido anda enquanto este lê
+            return self.guild_data
+
+        self.bot.get_data = AsyncMock(side_effect=read)
 
         async def build_player(member, bot, guild, channel, *, guild_data, node):
-            player = Player(self, None, [], is_connected=False, player_creator=member.id, text_channel=channel)
+            player = Player(self, None, [], channel_id=None, player_creator=member.id, text_channel=channel)
             self.created.append(player)
             self.player = bot.music.players[1] = player
             return player
@@ -222,7 +231,7 @@ class World:
     def inter(self, uid, **extra):
         """O comando da pessoa ``uid`` neste servidor, visto pelo bot que toca."""
         response = NS(is_done=lambda: False, defer=AsyncMock(), edit_message=AsyncMock())
-        fields = dict(author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
+        fields = dict(id=77, author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
         fields.update(music_guild=self.guild, channel=NS(id=3), channel_id=3, send=AsyncMock(), response=response)
         fields.update(data=NS(custom_id=""))
         return NS(**(fields | extra))

@@ -274,7 +274,9 @@ def _jogador(original: LavalinkTrack, resultados: list[LavalinkTrack]) -> Lavali
         get_tracks=AsyncMock(return_value=list(resultados)),
         is_available=True,
     )
+    servidor = SimpleNamespace(me=SimpleNamespace(voice=object()), id=1)
     jogador.bot = SimpleNamespace(
+        get_guild=lambda _: servidor,
         wait_until_ready=AsyncMock(),
         pool=SimpleNamespace(partial_track_cache={}, config={}),
         spotify=None,
@@ -282,7 +284,7 @@ def _jogador(original: LavalinkTrack, resultados: list[LavalinkTrack]) -> Lavali
         user=SimpleNamespace(id=1),
         get_color=lambda: 0,
     )
-    jogador.guild = SimpleNamespace(me=SimpleNamespace(voice=object()), id=1)
+    jogador.guild_id = 1
     jogador.channel_id = 1
     jogador.channel_purged = True
     jogador.static = False

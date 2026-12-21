@@ -12,6 +12,7 @@ from empiremuse.player.service import PlayerControlService
 from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.radio_mode import PlayerState, Target, over_songs, quorum
 from empiremuse.utils.radio import live_play
+from empiremuse.utils.radio.directory import DirectoryError
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 from tests.cogs.test_jukebox_radio_mode import OTHER, UUID, World, member
 from tests.player.test_player_service import kind
@@ -186,7 +187,7 @@ def empty_call(monkeypatch, *, refuses=None):
     monkeypatch.setattr(live_play, "local_node", lambda bot: "LOCAL")
     check = AsyncMock(side_effect=RadioRefused(refuses) if refuses else None)
     play = AsyncMock(return_value=("jukebox.radio.started", {"station": "Rádio Boa"}))
-    world.pool.radio.jukebox = NS(check_live=check, play_live=play)
+    world.pool.radio.jukebox = NS(check_live=check, play_live=play, find_station=AsyncMock())
     return world, play
 
 
@@ -210,6 +211,59 @@ async def test_a_refused_radio_creates_no_player(monkeypatch):
     result = await world.service.radio_play(Actor(1, guild_id=1), UUID)
     assert kind(result) == "refused:radio_unavailable:no_premium" and world.created == []
     play.assert_not_awaited()
+
+
+@pytest.mark.regression
+async def test_a_station_that_does_not_exist_creates_no_player(monkeypatch):
+    world, play = empty_call(monkeypatch)
+    world.pool.radio.jukebox.find_station.side_effect = RadioRefused("radio.live.not_found")
+    result = await world.service.radio_play(Actor(1, guild_id=1), UUID)
+    assert kind(result) == "refused:radio_unavailable:not_found" and world.created == []
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("when", ["before_joining", "in_the_call"])
+async def test_a_refused_radio_removes_the_player_it_brought(monkeypatch, when, shared):
+    """Parado e só dele: outro pedido que ainda prepara o mesmo player o mantém."""
+    world, play = empty_call(monkeypatch)
+    jukebox, refused = world.pool.radio.jukebox, RadioRefused("radio.refused.no_premium")
+
+    async def refuse(*_):
+        if shared:
+            world.service.preparing.mark(world.player, "outro")
+        raise refused
+
+    async def check(*_):
+        if world.created and when == "before_joining":
+            await refuse()
+
+    jukebox.check_live, play.side_effect = check, refuse
+    assert kind(await world.service.radio_play(Actor(1, guild_id=1), UUID)) == "refused:radio_unavailable:no_premium"
+    joined = [("connect", 50)] if when == "in_the_call" else []
+    assert world.player.done == joined + ([] if shared else ["destroy"])
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("down", [False, True], ids=["not_found", "directory_down"])
+@pytest.mark.parametrize("door", ["direct", "vote", "no_player"])
+async def test_a_refused_lookup_counts_for_the_wait_of_who_asked(monkeypatch, door, down):
+    world, player = radio_world(monkeypatch, who="staff" if door == "direct" else "nobody")
+    lookup = AsyncMock(return_value=None, side_effect=DirectoryError("network") if down else None)
+    world.hub.directory.by_uuid_strict = world.hub.directory.fresh_for_play = lookup
+
+    async def ask(uid=10):
+        if door != "no_player":
+            return kind(await world.pool.player_control.radio_play(Actor(uid, guild_id=1), UUID))
+        with pytest.raises(RadioRefused) as refused:
+            await world.radio.find_station(uid, UUID)
+        return kind(radio_refusal(refused.value))
+
+    answer = f"refused:radio_unavailable:{'unavailable' if down else 'not_found'}"
+    assert [await ask(), await ask()] == [answer, "refused:cooldown:switch"] and lookup.await_count == 1
+    assert await ask(11) == answer  # a espera é de quem pediu
+    world.clock.t += 5
+    assert await ask() == answer and lookup.await_count == 3
 
 
 async def test_a_deafened_person_opens_no_vote(monkeypatch):

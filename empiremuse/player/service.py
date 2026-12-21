@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Optional
+from weakref import WeakValueDictionary
 
 import disnake
 from disnake.ext import commands
@@ -39,6 +40,7 @@ from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_que
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
 from empiremuse.player.next_state import loading_task, state_after
+from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import QueueOps
 from empiremuse.player.radio_ops import RadioOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
@@ -156,12 +158,18 @@ def in_radio(player: Any) -> bool:
     return getattr(player, "radio_mode", None) is not None
 
 
+def nothing_on(player: Any) -> bool:
+    """Sem música, sem fila e fora do modo rádio (a rádio que ainda abre já conta como tocando): parar não tira nada de ninguém."""
+    return player.current is None and not player.queue and not in_radio(player)
+
+
 class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
     def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
         self.pool = pool
         self.now = now
         self._in_flight: set[tuple[int, int]] = set()
-        self._creating: dict[int, asyncio.Lock] = {}
+        self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
+        self.preparing = Preparing(now)
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
         self._listeners: list[Callable[[], Any]] = []
@@ -639,7 +647,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         async def body(ctx: Ctx) -> Result:
             player = ctx.player
             away = ctx.call.channel_id is None  # o bot fora da call: regra de DJ, sem voto e sem promoção
-            if away or (player.current is None and not player.queue):
+            if away or nothing_on(player):
                 ctx.on_song = not (away or real_dj(ctx.standing))
                 return await self._dj_rule(
                     ctx, announce, lambda: self._end_for(ctx, EndAction.STOP, ui), may_promote=not away

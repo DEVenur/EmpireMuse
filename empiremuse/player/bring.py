@@ -57,11 +57,12 @@ async def bring_player(
     *,
     checked: bool,
     now: float,
+    mark: Callable[[Any], None],
     ready: Optional[Callable[[Any, Any], Awaitable[Any]]] = None,
 ) -> Union[Call, Refused]:
     """O player que vai entrar na call de ``actor``: o do bot que ele já escolheu ou o do primeiro livre, criado aqui se não existe.
     Chamado com a vaga de criação do servidor. ``checked``: quem chama confere sozinho se o bot pode entrar.
-    ``ready(bot, call)``: o que falta conferir antes de criar o player; devolve o nó dele (sem isso, o melhor nó).
+    ``mark(player)``: este pedido conta com o player, dito antes de qualquer espera. ``ready(bot, call)``: o que falta conferir antes de criar o player; devolve o nó dele (sem isso, o melhor nó).
     Um player que perdeu a call não recebe pedido (núcleo 2): só conta como entrando o que acabou de conectar na mesma call."""
     from empiremuse.utils.music.checks import is_radio_only, pick_request_bot
 
@@ -80,7 +81,13 @@ async def bring_player(
     guild, player = bot.get_guild(guild_id), bot.music.players.get(guild_id)
     if player is not None and (player.is_closing or getattr(player, "radio_id", None) is not None):
         return Refused("no_free_bot")
+    if player is not None:
+        mark(player)
     if player is not None and player.is_connected:
+        if (
+            getattr(bot_channel(bot, guild_id), "id", voice.id) != voice.id
+        ):  # a pessoa trocou de call; o bot continua na dele
+            return Refused("other_call" if bot.user.id == actor.bot_id else "no_free_bot")
         if player.joined_at is None or now - player.joined_at >= JOIN_GRACE_S:
             return Refused("no_player", {"reason": "reconnecting"})
         if int(player.channel_id) != voice.id:
@@ -103,9 +110,21 @@ async def bring_player(
             if (member := guild.get_member(actor.user_id)) is None or member.voice is None:
                 return Refused("not_in_voice")  # saiu durante as leituras
             player = await cog.build_player(member, bot, guild, text, guild_data=guild_data, node=node)
+            mark(player)
     if player is None:
         return Refused("no_player")
     return Call(bot, guild_id, player, voice.id, joining=True)
+
+
+async def join(player: Any, connecting: Awaitable[Any], now: float) -> None:
+    """Entra na call. Uma entrada que falhou não deixa o player como conectado: o próximo pedido tenta de novo."""
+    player.joined_at = now
+    try:
+        await connecting
+    except BaseException:
+        if bot_channel(player.bot, player.guild_id) is None:
+            player.channel_id = player.joined_at = None
+        raise
 
 
 async def join_voice(player: Any, voice: Any) -> None:

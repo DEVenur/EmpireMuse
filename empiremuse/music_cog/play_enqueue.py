@@ -17,6 +17,7 @@ from empiremuse.utils.branding import asset_url
 from empiremuse.utils.db import DBModel
 from empiremuse.music_cog.player_control import control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.checks import (
     can_send_message,
@@ -287,6 +288,7 @@ class PlayEnqueueMixin:
 
         try:
             player = bot.music.players[guild.id]
+            control_of(self).preparing.mark(player, request_of(inter))
         except KeyError:
             player = await self.create_player(
                 inter=inter,
@@ -374,6 +376,7 @@ class PlayEnqueueMixin:
             position=req.position,
             radio_epoch=req.radio_epoch,
             connect=connect,
+            request=request_of(req.inter),
             announce=announce,
         )
         await finish(req.inter, req.player, result)

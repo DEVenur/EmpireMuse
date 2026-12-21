@@ -85,6 +85,15 @@ async def test_the_requester_stops_directly_only_without_songs_of_others(queue_o
 
 
 @pytest.mark.critical
+@pytest.mark.parametrize(("who", "expected"), [("dj_role", "done"), ("creator", "vote"), ("nobody", "vote")])
+async def test_a_radio_that_is_still_opening_counts_as_playing_for_the_stop(who, expected):
+    roles = {"dj_role": {"dj_role": {1}}, "creator": {"player_creator": 1}}.get(who, {})
+    world = World(people=3, current=None, queue=[], radio_mode=object(), **roles)
+    assert kind(await world.do.stop(ME)) == expected
+    assert ("destroy" in world.player.done) is (expected == "done")
+
+
+@pytest.mark.critical
 async def test_the_requester_seeks_inside_their_own_song_in_restricted_mode():
     world = World(requester=1, restrict_mode=True)
     assert kind(await world.do.seek(ME, 60_000)) == "done"
@@ -213,13 +222,12 @@ async def test_the_shared_bucket_counts_skip_jump_and_back_together():
 @pytest.mark.critical
 async def test_named_djs_survive_a_restart_and_an_old_session_loads_none(monkeypatch):
     from tests.support.formato_sessao import gravar
-    from tests.support.formatos_reais import DJ_A, jogador_falso
+    from tests.support.formatos_reais import DJ_A, cog_de_sessoes, jogador_falso
     from tests.support.sessoes import sessao_minima, session
-    from empiremuse.cogs.player_resume import PlayerSession
 
     player = jogador_falso()
     player.named_dj = {DJ_A}
-    saved = await gravar(PlayerSession.__new__(PlayerSession), player)
+    saved = await gravar(cog_de_sessoes(), player)
     assert session.validate_session(saved | {"_id": saved["_id"]})["named_dj"] == [DJ_A]
     old = sessao_minima()
     old.pop("named_dj", None)

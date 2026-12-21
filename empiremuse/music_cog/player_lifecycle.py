@@ -9,6 +9,7 @@ from disnake.ext import commands
 
 import empiremuse.wavelink as wavelink
 from empiremuse.logs.context import guild_extra
+from empiremuse.player.preparing import request_of
 from empiremuse.rules.skins import saved_player_skins
 from empiremuse.rules.voice_status import resolve_voice_status
 from empiremuse.utils.client import BotCore
@@ -155,10 +156,13 @@ class PlayerLifecycleMixin:
         modal_message_id: int = None,
     ):
         """O player novo de um comando: o ``build_player`` com o que só o ``inter`` sabe (a mensagem que vira o player)."""
-        async with self.bot.pool.player_control.creating(guild.id):  # um player novo por vez no servidor
+        control = self.bot.pool.player_control
+        async with control.creating(guild.id):  # um player novo por vez no servidor
             if (player := bot.music.players.get(guild.id)) is not None:
+                control.preparing.mark(player, request_of(inter))
                 return player
             player = await self.build_player(inter.author, bot, guild, channel, guild_data=guild_data, node=node)
+            control.preparing.mark(player, request_of(inter))
 
         if not player.static and player.text_channel:
             if message_inter and inter.bot != bot:

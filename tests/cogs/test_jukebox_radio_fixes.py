@@ -592,18 +592,19 @@ async def test_a_jukebox_channel_request_in_radio_mode_stops_at_the_gate_after_t
         radio_mode=object(), radio_epoch=3, message=NS(jump_url="https://discord.com/channels/1/2/3"), queue=deque()
     )
     order = []
+    preparing = NS(mark=lambda marked, request: order.append((marked is player, request)))
     cog = NS(
         bot=NS(
             get_guild=lambda i: guild,
             get_channel=lambda i: None,
             music=NS(players={1: player}),
-            pool=NS(),
+            pool=NS(player_control=NS(preparing=preparing)),
             get_color=lambda m: 0,
         ),
         get_tracks=AsyncMock(side_effect=lambda *a, **k: order.append("search") or ([faixa_youtube(1)], None)),
         check_player_queue=AsyncMock(side_effect=lambda author, bot, gid, tracks: tracks),
     )
-    message = NS(guild=guild, author=NS(voice=NS(channel=voice)), channel=NS(), content="música")
+    message = NS(id=77, guild=guild, author=NS(voice=NS(channel=voice)), channel=NS(), content="música")
     req = NS(
         data={"check_other_bots_in_vc": False},
         message=message,
@@ -623,7 +624,7 @@ async def test_a_jukebox_channel_request_in_radio_mode_stops_at_the_gate_after_t
 
     monkeypatch.setattr(jukebox_steps, "confirm_leave_radio", gate)
     await jukebox_steps._pr_checks(cog, req)
-    assert order == ["search", "gate"] and req.stopped is True and not player.queue
+    assert order == [(True, 77), "search", "gate"] and req.stopped is True and not player.queue
 
 
 @pytest.mark.critical
@@ -1037,13 +1038,30 @@ async def test_asking_to_leave_the_radio_leaves_it_playing(monkeypatch):
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
+@pytest.mark.parametrize("during_the_stop", [False, True])
 @pytest.mark.parametrize("loaded", [False, True])
-async def test_votes_given_without_a_song_do_not_follow_to_the_next_radio(world, loaded):
+@pytest.mark.parametrize("change", ["to_songs", "to_radio"])
+async def test_votes_given_on_a_radio_do_not_follow_to_what_plays_next(world, change, loaded, during_the_stop):
+    """Também os que chegam enquanto o Lavalink para o que tocava."""
     player = await on_air(world)
-    player.current = NS(unique_id="ao-vivo", info={"extra": {}}) if loaded else None
-    votes = player.votes = SongVotes("ao-vivo" if loaded else "", frozenset({Ballot(Action.BACK, 10)}))
-    world.radio._bump(player)
-    assert player.votes == (votes if loaded else SongVotes())  # com música, trocar de música já os zera
+    player.current = NS(unique_id="ao-vivo", info={"extra": {}})
+    votes = SongVotes("ao-vivo" if loaded else "", frozenset({Ballot(Action.STOP, 10)}))
+    if during_the_stop:
+        stop = player.stop
+
+        async def slow_stop():
+            player.votes = votes
+            await stop()
+
+        player.stop = slow_stop
+    else:
+        player.votes = votes
+    if change == "to_songs":
+        await world.radio.leave_for_back(player)
+    else:
+        world.clock.t += 60
+        await world.radio.request_live(world.inter(world.members[10]), OTHER)
+    assert player.votes == SongVotes()
 
 
 @pytest.mark.critical

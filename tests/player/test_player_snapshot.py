@@ -18,15 +18,17 @@ pytestmark = pytest.mark.asyncio
 
 ME = 1
 ROLES = ("staff", "mover", "dj_role", "named", "requester", "creator", "self_promoted", "nobody", "deafened")
-SCENES = ("song", "own_queue", "nothing_before", "radio", "no_song", "idle", "closed")
+SCENES = ("song", "own_queue", "nothing_before", "radio", "radio_opening", "no_song", "idle", "closed")
 
 
 def world_as(who, scene="song", restricted=False):
     """A pessoa 1 é ``who`` numa call de três; ``scene`` é o que o player está fazendo."""
-    queue = {"nothing_before": [], "idle": [], "own_queue": [tune("b", ME)]}.get(scene, [tune("b", 2), tune("c", ME)])
+    queue = {"nothing_before": [], "idle": [], "radio_opening": [], "own_queue": [tune("b", ME)]}.get(
+        scene, [tune("b", 2), tune("c", ME)]
+    )
     world = LiveWorld(
         (1, 2, 3),
-        current=None if scene in ("no_song", "idle") else "atual",
+        current=None if scene in ("no_song", "idle", "radio_opening") else "atual",
         requester=ME if who == "requester" else 2,
         queue=queue,
         staff={ME} if who == "staff" else (),
@@ -39,7 +41,7 @@ def world_as(who, scene="song", restricted=False):
     )
     player = world.player
     player.played = deque([] if scene in ("nothing_before", "idle") else [tune("antes", 2)])
-    if scene == "radio":
+    if scene in ("radio", "radio_opening"):
         player.radio_mode = NS(name="Rádio", title="")
         world.pool.radio.jukebox = NS(view=lambda p: None, station_view=lambda p: None)
     if scene == "closed":
