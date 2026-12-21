@@ -68,11 +68,13 @@ class Preparing:
                 await asyncio.wait({removal}, timeout=ANSWER_WAIT_S)
 
     async def _remove(self, player: Any, request: Hashable) -> None:
-        """Desfaz o player na vaga de criação, se está parado e ninguém mais conta com ele. A vaga só passa depois que ele saiu do
-        servidor: quem a esperava não o recebe."""
+        """Desfaz o player na vaga de criação, se está parado e ninguém mais conta com ele; se alguém conta, a criação passa para
+        ele. A vaga só passa depois que o player saiu do servidor: quem a esperava não o recebe."""
         try:
             async with self.creating(player.guild_id):
-                if not self._others(player, request) and _idle(player):
+                if others := self._others(player, request):
+                    self._made[player] = next(iter(others))  # o último recusado é quem o desfaz
+                elif _idle(player):
                     await player.destroy()
                     await asyncio.wait({player.closing}, timeout=CLOSING_WAIT_S)
         except Exception as error:  # noqa: BLE001 - a recusa já foi decidida; só o tipo vai ao log

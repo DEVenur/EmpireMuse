@@ -307,3 +307,25 @@ async def test_a_removal_that_fails_does_not_change_the_answer(monkeypatch, capl
     monkeypatch.setattr(Player, "destroy", AsyncMock(side_effect=RuntimeError("detalhe")))
     assert await by_service(world, 1) == "refused:radio_unavailable:not_found"
     assert "RuntimeError" in caplog.text and "detalhe" not in caplog.text
+
+
+@pytest.mark.parametrize("plays", [False, True], ids=["creator_refused", "creator_plays"])
+@pytest.mark.parametrize("people", [2, 3])
+async def test_the_last_refused_request_removes_the_player_its_creator_left_to_it(people, plays):
+    """A criação passa de um criador recusado para um dos pedidos que ainda contam com o player; de um que tocou, não passa."""
+    world = World(people=people)
+    await made_by_a_command(world)
+    asks = [Actor(uid, "command", 1, 900) for uid in range(1, people + 1)]
+    for actor in asks[1:]:
+        await world.cog(Music).create_player(
+            world.inter(actor.user_id, id=76 + actor.user_id), world.bot, world.guild, NS(id=3), guild_data={}
+        )
+    for actor in asks:
+        assert world.player.done == (["next"] if plays and actor.user_id > 1 else [])
+        stays = plays and actor.user_id == 1
+        if not stays:
+            world.leave(actor.user_id)
+        asked = await world.do.enqueue(actor, new(), request=76 + actor.user_id, connect=AsyncMock())
+        assert kind(asked) == ("done" if stays else "refused:not_in_voice")
+        world.player.current = None  # a música pode já ter acabado quando o próximo é recusado
+    assert world.player.done == (["next"] if plays else ["destroy"]) and len(world.created) == 1
