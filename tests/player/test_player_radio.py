@@ -252,6 +252,56 @@ async def test_leaving_the_radio_follows_its_gate_and_leaves_the_player_idle(mon
         assert left == Voted("radio_leave", 1, 2)
 
 
+@pytest.mark.regression
+async def test_leaving_a_radio_that_another_action_already_ended_answers_with_the_song_that_plays():
+    world = CallWorld(radio_mode=object())
+    world.pool.radio.jukebox = NS(leave=AsyncMock())  # esperou o lock: quando a vez chegou, já tocava uma música
+    assert (await world.service.radio_leave(Actor(1, guild_id=1))).track_id == "atual"
+
+
+@pytest.mark.regression
+async def test_a_voter_who_leaves_during_the_checks_no_longer_counts(monkeypatch):
+    """A votação sobre músicas nasce sem limite de votos; ela também é contada de novo antes de a rádio começar."""
+    world, player = radio_world(monkeypatch, 4)
+    assert await by_service(world) == "vote"
+    found = world.hub.directory.fresh_for_play.side_effect
+
+    async def leaves(uuid):
+        world.channel.members.remove(world.members[11])
+        return found(uuid)
+
+    world.hub.directory.fresh_for_play = AsyncMock(side_effect=leaves)
+    await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
+    assert player.current == "música" and player.radio_mode is None and player.radio_vote is None
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", ["another_radio", "leave", "destroyed"])
+async def test_a_cancelled_change_still_ends_the_session_of_the_radio_before(monkeypatch, change):
+    world, player = radio_world(monkeypatch, current=None)
+    assert await by_service(world) == "done"
+    assert kind(await world.pool.player_control.radio_leave(ME)) == "vote"
+    editing, player.radio_switched_at = asyncio.Event(), None
+
+    async def edit(**_):
+        editing.set()
+        await asyncio.Event().wait()
+
+    player.messages[0].edit = edit
+    staff = world.add(member(20, world.channel, admin=True))
+    change_radio = {
+        "another_radio": lambda: world.radio.play_live(staff, player, OTHER),
+        "leave": lambda: world.radio.leave(staff, player),
+        "destroyed": lambda: world.radio.forget(player),
+    }
+    task = asyncio.ensure_future(change_radio[change]())
+    await editing.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert world.relay.revoked == ["tok1"]
+
+
 async def test_every_refusal_of_the_radio_has_a_code():
     assert all(isinstance(radio_refusal(RadioRefused(key)), Refused) for key in CODES)
     assert radio_refusal(RadioRefused("radio.owner.unavailable")).fields == {"reason": "unavailable"}

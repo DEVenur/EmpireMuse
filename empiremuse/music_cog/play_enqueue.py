@@ -351,10 +351,12 @@ class PlayEnqueueMixin:
             await self._play_playlist_artwork(req)
 
         async def connect(player: Any) -> None:
+            req.player = player
             await self._play_connect(req)
 
-        async def announce(done: Done) -> None:
-            req.radio_epoch = req.player.radio_epoch  # a música acabou de entrar: uma rádio daqui em diante a descarta
+        async def announce(player: Any, done: Done) -> None:
+            req.player = player  # outro, se o de quando o comando começou saiu durante uma espera
+            req.radio_epoch = player.radio_epoch  # a música acabou de entrar: uma rádio daqui em diante a descarta
             req.pos_txt = self._pos_text(done, many=len(tracks) > 1)
             self._play_embed(req, done)
             req.embed_description += placement_note(req.player.tr, done, req.player, asked=now or req.position > 0)

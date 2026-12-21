@@ -304,6 +304,8 @@ class JukeboxStationMixin:
                     raise Refused("jukebox.radio.vote.expired")
                 await self._station_checks(player.guild.id, self._player_channel_id(player))
                 self._same_source(station, await self._station_of(player.guild.id, station.id))
+                if not self._passes(player, vote):
+                    raise Refused("jukebox.radio.vote.expired")  # quem votou saiu da call durante a carga
                 name = self.station_name(tr, station)
                 now = await self._start_station(player, station, loaded, name=name, starter_id=vote.author_id)
             text = jukebox_ui.vote_passed_station(tr, name, now=now)

@@ -157,7 +157,8 @@ async def _pr_enqueue(self, req):
             me=guild.me,
         )
 
-    async def announce(done) -> None:
+    async def announce(player, done) -> None:
+        req.player = player
         if single:
             await _pr_single(self, req)
         else:

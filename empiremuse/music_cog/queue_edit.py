@@ -150,7 +150,7 @@ class QueueEditMixin:
 
         reply = Reply(self, inter)
 
-        async def announce(done: Done) -> None:
+        async def announce(player: LavalinkPlayer, done: Done) -> None:
             await self.announce_readd(reply, player, done)
 
         accepted = await enqueue_songs(
