@@ -42,7 +42,7 @@ class Seed(NamedTuple):
     song: Track
 
     def same(self, other: Optional[Seed]) -> bool:
-        return other is not None and other.player is self.player and other.track.unique_id == self.track.unique_id
+        return other is not None and other.track.unique_id == self.track.unique_id  # em outra call é outra faixa
 
 
 class Section(NamedTuple):

@@ -139,6 +139,24 @@ def test_the_genre_with_few_songs_gives_its_place_to_the_next_of_the_group():
     assert first not in shown and reserve in shown and len(shown) == 8
 
 
+def test_two_names_of_the_same_song_are_one_and_sixty_names_at_most_are_tried():
+    async def scene(world):
+        find = world.find
+
+        async def half(name, turn, wait_s):
+            found = await find(name, turn, wait_s)
+            return found._replace(id="igual") if len(world.searched) % 2 else None if len(world.searched) % 4 else found
+
+        world.pool.deezer_songs.find = half
+        world.mixes.start(world.loop)
+        await asyncio.sleep(100)
+        return Counter(name.title.split()[0] for name, _ in world.searched), world.shown()[1]
+
+    tried, shown = run(scene, songs=400)
+
+    assert max(tried.values()) == 60 and shown  # 15 próprias e a repetida, uma vez
+
+
 def test_yesterdays_stay_until_all_of_today_are_ready():
     async def scene(world):
         world.mixes.start(world.loop)

@@ -96,6 +96,64 @@ async def test_the_queue_the_ready_song_the_refused_and_the_played_stay_out_and_
 
 
 @pytest.mark.asyncio
+async def test_a_song_that_enters_the_queue_during_the_wait_stays_out():
+    world, find = CallWorld(), CallWorld._find
+
+    async def queued(wanted, turn, wait_s):
+        if not world.player.queue:
+            world.player.queue.append(track("P0"))
+        return await find(world, wanted, turn, wait_s)
+
+    world.pool.deezer_songs.find = queued
+
+    assert await world.titles() == NAMES[1:8]
+
+
+@pytest.mark.asyncio
+async def test_what_is_near_a_refused_song_goes_down():
+    names = {name: Track(artist_of(name), name) for name in ("Recusada", "Agora")}
+    world = CallWorld(similar={"Agora": NAMES, "Recusada": ["P0", *(f"x{n}" for n in range(4))]})
+    await world.pool.similar_songs.read(names["Recusada"], None, 0)
+    assert (await world.titles())[0] == "P0"
+
+    world.player.taste = refuse(Taste(), names["Recusada"])
+    assert "P0" not in await world.titles()
+
+
+@pytest.mark.asyncio
+async def test_two_names_of_the_same_song_are_one():
+    world, find = CallWorld(), CallWorld._find
+
+    async def same(wanted, turn, wait_s):
+        found = await find(world, wanted, turn, wait_s)
+        return found._replace(id="igual") if wanted.title in ("P0", "P5") else found
+
+    world.pool.deezer_songs.find = same
+    titles = await world.titles()
+
+    assert len(titles) == 8 and "P0" in titles and "P5" not in titles
+
+
+@pytest.mark.parametrize("trouble", ["down", "slow"])
+def test_the_list_of_another_request_that_does_not_come_only_leaves_the_order(trouble):
+    async def scene():
+        world, similar = CallWorld(), CallWorld._similar_tracks
+
+        async def lists(asked, turn, wait_s):
+            if asked.title == "Pedida":
+                if trouble == "down":
+                    raise LastFmUnavailable
+                await asyncio.Event().wait()
+            return await similar(world, asked, turn, wait_s)
+
+        world.feed.similar_tracks = lists
+        world.player.taste = Taste(asked=(Asked(Track(artist_of("Pedida"), "Pedida"), 2),))
+        return await world.titles()
+
+    assert simulated_run(scene()) == NAMES[:8]
+
+
+@pytest.mark.asyncio
 async def test_the_requests_of_the_others_change_the_order_but_not_what_is_similar():
     world = CallWorld(similar={"Agora": NAMES, "Pedida": ["Alheia", "P5", *(f"x{n}" for n in range(6))]})
     world.player.taste = Taste(asked=(Asked(Track(artist_of("Pedida"), "Pedida"), 2),))
@@ -134,10 +192,11 @@ async def test_last_fm_down_is_a_failure_and_the_log_has_no_names(error, caplog)
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("answered", "ends"), [(4, "list"), (3, "failure")])
 async def test_deezer_that_stops_in_the_middle_is_an_answer_from_four_songs_on(answered, ends):
-    world, find = CallWorld(), CallWorld._find
+    world, find, refused = CallWorld(), CallWorld._find, []
 
     async def stops(wanted, turn, wait_s):
         if len(world.searched) >= answered:
+            refused.append(wanted)
             raise DeezerDown
         return await find(world, wanted, turn, wait_s)
 
@@ -147,6 +206,7 @@ async def test_deezer_that_stops_in_the_middle_is_an_answer_from_four_songs_on(a
     else:
         with pytest.raises(DiscoverUnavailable):
             await world.titles()
+    assert len(refused) <= 5  # sem resposta nenhuma numa leva, as outras não são tentadas
 
 
 @pytest.mark.asyncio

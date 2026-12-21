@@ -147,8 +147,6 @@ class Mixes:
             if genre is None or genre_id in self._next.mixes or genre_id in self._out:
                 continue
             songs = await self._songs(day, genre)
-            if day != self._day():
-                return
             if len(songs) < LEAST_SONGS:
                 self._out |= {genre_id}
                 continue
