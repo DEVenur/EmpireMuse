@@ -382,6 +382,116 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/NotReady"
+  /api/v1/activity/sessions:
+    post:
+      tags: [Sessão]
+      operationId: createActivitySession
+      summary: Abre a sessão de quem está na Activity do Discord
+      description: |
+        A rota só existe com `ACTIVITY_ENABLED=true`, e aí `/meta.features` traz `activity`. Só a chave de serviço: um `X-EM-Session` é ignorado.
+        Se o aplicativo do login (`/meta.client_id`) não é o do bot principal, a Activity fica desligada: `404`, sem a feature.
+
+        O bot pergunta ao Discord pela instância, troca o `code` (sem `redirect_uri`), lê a pessoa e confere que ela está na instância. O
+        `instance_id` sozinho não abre nada, e id de pessoa, servidor ou canal a mais no corpo é ignorado: o servidor vem da instância.
+
+        O `token` aparece **só nesta resposta** e vai como `X-EM-Session` nas rotas do player, das listas da home e das playlists (e no `subscribe` do
+        WebSocket); em qualquer outra é `401`. Vale 4 h no total e 60 min sem uso, só na memória do bot, 3 por pessoa. O bot reconfere a
+        instância a cada 5 min, e quem saiu dela perde a sessão.
+
+        `activity_refused` não diz o que falhou. Logo depois de abrir ele pode ser passageiro (o Discord demora a listar a pessoa): tente mais duas
+        vezes, com um `code` novo. Cada `code` vale uma vez.
+
+        Limites próprios, à parte dos da chave: com `signed_user`, 300 por minuto para todos; sem ele, 10 por minuto por instância, e as
+        instâncias que o bot não consultou nos últimos 30 s dividem 30 por minuto. São 4 trocas de `code` por vez e 20 na espera.
+      security:
+        - ServiceKey: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivitySessionCreate"
+      responses:
+        "201":
+          description: Sessão criada.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivitySessionCreated"
+        "400":
+          description: |
+            Corpo ou campo inválido, sem nenhuma chamada ao Discord. `fields` nomeia, em ordem: `code`, `instance_id`, `signed_user`.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorValidationFailed"
+        "401":
+          $ref: "#/components/responses/KeyRejected"
+        "403":
+          description: |
+            `activity_refused`: instância que não existe, `code` recusado, pessoa fora da instância ou diferente de `signed_user`.
+            `activity_no_server`: a Activity não está num canal de servidor. `forbidden`: pessoa banida pelo dono.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          description: "`Content-Type` diferente de `application/json` (`fields: [\"content_type\"]`)."
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "502":
+          description: O Discord não respondeu a tempo ou falhou (instância, troca do código ou leitura da pessoa).
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDiscordUnavailable"
+        "503":
+          $ref: "#/components/responses/NotReady"
   /api/v1/account:
     get:
       tags:
@@ -4741,6 +4851,37 @@ components:
           $ref: "#/components/schemas/Timestamp"
         authenticated_at:
           $ref: "#/components/schemas/Timestamp"
+    ActivitySessionCreate:
+      type: object
+      required: [code, instance_id]
+      properties:
+        code:
+          type: string
+          description: Código que o `authorize` da Activity devolveu, só com o escopo `identify` (ASCII, uso único).
+          minLength: 1
+          maxLength: 512
+          pattern: "^[\\x00-\\x7F]+$"
+        instance_id:
+          type: string
+          description: O `instanceId` do SDK da Activity.
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+        signed_user:
+          type: string
+          description: |
+            A pessoa que a assinatura do proxy do Discord identificou, já conferida pelo painel. Tem de ser a mesma do `code`. Fica fora só
+            quando o painel não exige a assinatura; `null` é inválido.
+          pattern: "^[0-9]{1,20}$"
+    ActivitySessionCreated:
+      type: object
+      additionalProperties: false
+      required: [token, expires_at, user]
+      properties:
+        token:
+          $ref: "#/components/schemas/SessionToken"
+        expires_at:
+          $ref: "#/components/schemas/Timestamp"
+        user:
+          $ref: "#/components/schemas/User"
     User:
       type: object
       additionalProperties: false
@@ -4792,6 +4933,8 @@ components:
         - reauth_required
         - reauth_user_mismatch
         - session_expired
+        - activity_refused
+        - activity_no_server
         - discord_unavailable
         - bot_unavailable
     Error:
@@ -4827,7 +4970,7 @@ components:
       description: "`forbidden` (chave), `session_expired` ou `reauth_required`."
       $ref: "#/components/schemas/Error"
     ErrorForbidden:
-      description: "`forbidden` ou `reauth_user_mismatch`."
+      description: "`forbidden`, `reauth_user_mismatch`, `activity_refused` ou `activity_no_server`."
       $ref: "#/components/schemas/Error"
     ErrorRateLimited:
       description: "`rate_limited`."
