@@ -116,7 +116,6 @@ class QueueEditMixin:
         name="readd",
         aliases=["rdd", "readicionar"],
         only_voiced=True,
-        cooldown=queue_manipulation_cd,
         max_concurrency=remove_mc,
     )
     async def readd_legacy(self, ctx: CustomContext):
@@ -127,7 +126,6 @@ class QueueEditMixin:
     @commands.slash_command(
         description=localized("cmd.readd_songs.description"),
         extras={"only_voiced": True},
-        cooldown=queue_manipulation_cd,
         max_concurrency=remove_mc,
     )
     @commands.contexts(guild=True)

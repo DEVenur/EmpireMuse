@@ -23,7 +23,7 @@ from empiremuse.utils.music.errors import (
     GenericError,
 )
 from empiremuse.utils.music.guild_text import guild_text
-from empiremuse.music_cog.player_control import actor_of, control_of, finish, placement_note
+from empiremuse.music_cog.player_control import control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.player.bring import join_voice
 from empiremuse.player.preparing import request_of
@@ -124,6 +124,11 @@ async def _pc_embed_resolve(self, req):
     return False
 
 
+def embed_actor(req) -> Actor:
+    """Quem apertou o botão do embed, com o bot que ``_pc_embed_resolve`` achou: o clique pode chegar a outro bot do pool."""
+    return Actor(req.interaction.author.id, "button", req.interaction.guild_id, req.bot.user.id)
+
+
 async def _pc_embed_enqueue(self, req, player, tracks, announce, *, now: bool = False) -> None:
     """O pedido do embed pela porta única. O ``radio_epoch`` é lido logo depois da porta do modo rádio."""
 
@@ -131,7 +136,7 @@ async def _pc_embed_enqueue(self, req, player, tracks, announce, *, now: bool = 
         await join_voice(player, req.bot.get_channel(req.vc_id))
 
     result = await control_of(self).enqueue(
-        Actor(req.interaction.author.id, "button", req.interaction.guild_id, req.bot.user.id),
+        embed_actor(req),
         tracks,
         now=now,
         radio_epoch=player.radio_epoch,
@@ -203,8 +208,9 @@ async def _pc_embed_find_track(self, req):
             and player.current
             and (player.current.uri.startswith(url) or url.startswith(player.current.uri))
         ):
+            # o bot que toca, não o que recebeu o clique
             result = await control_of(self).seek(
-                actor_of(interaction), 0, expected_track=player.current.unique_id
+                embed_actor(req), 0, expected_track=player.current.unique_id
             )  # recomeçar segue a regra de avançar, com a trava de palco dela
             await finish(interaction, player, result)
             player.set_command_log(player.tr("player.went_back_to_the_start"), emoji="⏪")
@@ -245,7 +251,8 @@ async def _pc_embed_track(self, req):
                 tr = player.tr if player else await self.bot.pool.i18n.ack_for_guild(interaction)
                 raise GenericError(tr("player.cooldown.song", count=int(retry_after)))
 
-            await self.check_player_queue(interaction.author, bot, interaction.guild_id)
+            if control == PlayerControls.embed_enqueue_track:
+                await self.check_player_queue(interaction.author, bot, interaction.guild_id)
             result, node = await self.get_tracks(url, interaction, author, source=False, node=node, bot=bot)
 
             track = result
@@ -255,7 +262,8 @@ async def _pc_embed_track(self, req):
             player = await self.create_player(
                 inter=interaction, bot=bot, guild=channel.guild, channel=channel, node=node
             )
-        await self.check_player_queue(interaction.author, bot, interaction.guild_id)
+        if control == PlayerControls.embed_enqueue_track:
+            await self.check_player_queue(interaction.author, bot, interaction.guild_id)
         if not await confirm_leave_radio(
             self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain", now=now
         ):

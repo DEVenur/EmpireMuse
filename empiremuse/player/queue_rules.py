@@ -27,11 +27,17 @@ def arrange(
     queue: Sequence[Any], tracks: Sequence[Any], index: Optional[int], limit: int, *, may_move: bool
 ) -> tuple[list[Any], list[Any]]:
     """A fila com ``tracks`` a partir de ``index`` (``None``: o fim), até ``limit``, e as que entraram. Uma música que já está na fila só
-    muda de lugar com ``may_move``; sem isso ela fica onde está e não conta."""
+    muda de lugar com ``may_move`` e não ocupa outra vaga; sem isso ela fica onde está e não conta."""
     waiting = {track.unique_id for track in queue}
-    chosen = [track for track in tracks if may_move or track.unique_id not in waiting]
-    room = limit - len(waiting.difference(track.unique_id for track in chosen))
-    chosen = chosen[: max(0, room)]
+    chosen: list[Any] = []
+    room = limit - len(queue)
+    for track in tracks:
+        if track.unique_id in waiting:
+            if may_move:
+                chosen.append(track)
+        elif room > 0:
+            chosen.append(track)
+            room -= 1
     ids = {track.unique_id for track in chosen}
     rest = [track for track in queue if track.unique_id not in ids]
     at = len(rest) if index is None else min(index, len(rest))

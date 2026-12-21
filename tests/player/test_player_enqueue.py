@@ -210,6 +210,14 @@ async def test_where_songs_enter_and_how_many_fit(index, limit, may_move, queue,
     assert ("".join(t.unique_id for t in result), "".join(t.unique_id for t in chosen)) == (queue, entered)
 
 
+@pytest.mark.regression
+async def test_a_song_already_in_the_queue_takes_no_room_from_the_ceiling():
+    """``/readd`` de um DJ perto do teto, com uma música do histórico que já está na fila."""
+    a, b, x, y = (song(uid) for uid in "abxy")
+    result, chosen = arrange([a, b], [x, y, a], None, 3, may_move=True)
+    assert [t.unique_id for t in result] == ["b", "x", "a"] and chosen == [x, a]
+
+
 @pytest.mark.parametrize(
     ("option", "owner", "limit"),
     [(0, False, 2000), (5, False, 5), (9999, False, 2000), (5, True, 2000), (0, True, 2000)],
@@ -309,6 +317,43 @@ async def test_every_door_refuses_a_restricted_player(door):
     with pytest.raises(GenericError):
         await DOORS[door][0](world)
     assert queue_of(world) == "abcd"
+
+
+async def embed_button(world, control, uid, clicked=None):
+    """O botão do embed da música ``uid``, com a procura e a checagem da fila de verdade; ``clicked``: o bot que recebeu o clique."""
+    cog, inter = world.cog(Music), world.inter(1, music_bot=None, bot=clicked or world.bot)
+    cog.bot.config, cog.log_request = world.bot.config, lambda *args, **kwargs: None
+    req = NS(author=inter.author, bot=world.bot, channel=NS(guild=world.guild), control=control, interaction=inter)
+    req.node, req.player, req.url, req.vc_id = None, world.player, f"https://example.com/{uid}", 50
+    await controller_embed._pc_embed_find_track(cog, req)
+    await controller_embed._pc_embed_track(cog, req)
+
+
+@pytest.mark.regression
+async def test_playing_now_a_song_of_a_full_queue_is_not_refused_by_the_ceiling():
+    """Tocar agora o que já está na fila não a aumenta; adicionar segue a recusa cedo."""
+    world = queue_world()
+    world.bot.config["QUEUE_MAX_ENTRIES"] = 4
+    with pytest.raises(GenericError):
+        await embed_button(world, PlayerControls.embed_enqueue_track, "b")
+    await embed_button(world, PlayerControls.embed_forceplay, "b")
+    assert world.player.current.unique_id == "b" and queue_of(world) == "acd"
+
+
+@pytest.mark.regression
+async def test_the_embed_restarts_the_song_of_the_bot_that_plays_it(monkeypatch):
+    """O clique pode chegar a outro bot do pool que não o que toca."""
+    monkeypatch.setattr(controller_embed, "asyncio", NS(sleep=AsyncMock()))
+    world = queue_world()
+    await embed_button(world, PlayerControls.embed_forceplay, "atual", clicked=NS(user=NS(id=901)))
+    assert ("seek", 0) in world.player.done and queue_of(world) == "abcd"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("command", [Music.readd_songs, Music.readd_legacy], ids=["slash", "prefix"])
+async def test_readd_waits_only_for_the_interval_of_who_asks(command):
+    """O intervalo dela é o do ``enqueue``, por pessoa; o do servidor fazia uma pessoa esperar pelas outras."""
+    assert not command._buckets.valid
 
 
 # ---------------------------------------------------------------------- rádio ao vivo
