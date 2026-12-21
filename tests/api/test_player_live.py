@@ -873,6 +873,36 @@ async def test_the_requests_of_others_do_not_go_out_with_old_settings():
 
 
 @pytest.mark.regression
+@pytest.mark.parametrize("quiet_s", [4.5, 20], ids=["between_reads", "after_an_outage"])
+async def test_a_read_that_ends_while_a_frame_leaves_does_not_make_the_old_roles_new(quiet_s):
+    """O cargo de DJ saiu da configuração: a leitura nova acaba no meio da rodada, que ainda leva os cargos da velha."""
+    world = LiveWorld(dj_role={1})
+    settings = {**world.bot.get_data.return_value, "queue_approval": True}
+    world.bot.get_data.return_value = settings
+    world.service.sleep = AsyncMock(side_effect=asyncio.CancelledError)
+    world, panel, sub = await watching(world)
+    send = panel.link._send
+
+    async def slow(text):
+        await panel.settle()
+        await send(text)
+
+    panel.link._send = slow
+    if quiet_s > live.GUILD_DATA_S:
+        world.bot.get_data = AsyncMock(side_effect=RuntimeError("fora"))
+    await panel.tick(quiet_s)
+    panel.got(sub)
+    world.bot.get_data = AsyncMock(return_value={**settings, "djroles": []})
+    await world.service.enqueue(live_actor(2), [tune("x", 2)])
+    change_everything(world)
+    for _ in range(3):
+        await panel.tick(0.1)
+
+    assert world.bot.get_data.await_count
+    assert [m["requests"] for m in panel.got(sub) if m.get("requests")] == []
+
+
+@pytest.mark.regression
 async def test_the_message_about_the_person_with_requests_follows_the_contract():
     world, panel, sub = await asking()
     await world.service.enqueue(live_actor(3), [tune("y", 3)])

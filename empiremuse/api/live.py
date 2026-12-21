@@ -407,15 +407,15 @@ class LiveLink:
         self.reads[feed] = read
         read.add_done_callback(lambda _: self.reads.pop(feed, None))
 
-    def _roles_known(self, feed: Feed) -> bool:
-        return self.ctx.clock() - feed.guild_data_read_at <= ROLES_KNOWN_S
+    def _roles_known(self, read_at: float) -> bool:
+        return self.ctx.clock() - read_at <= ROLES_KNOWN_S
 
     async def _read_guild_data(self, feed: Feed, call: Call) -> None:
         started = self.ctx.clock()
         try:
             feed.guild_data = await read_guild_data(call.bot, call.guild_id)
             feed.guild_data_failed = False
-            if call.player.requests.items and not self._roles_known(feed):
+            if call.player.requests.items and not self._roles_known(feed.guild_data_read_at):
                 self.wake.set()  # os pedidos dos outros esperavam por esta leitura
             feed.guild_data_read_at = started
         except Exception as exc:  # noqa: BLE001 - vale a última lida; o serviço confere os cargos de novo em cada ação
@@ -433,7 +433,7 @@ class LiveLink:
         self._refresh_guild_data(feed, call)
         if not feed.guild_data_tried:
             return None
-        scene = read_scene(call, feed.guild_data)
+        scene, read_at = read_scene(call, feed.guild_data), feed.guild_data_read_at
         if scene is None:
             return None  # o bot saiu ou o gateway caiu durante um envio: a próxima rodada avisa
         changed = feed.update(self.ctx.pool, scene, self._now_ms())
@@ -446,20 +446,21 @@ class LiveLink:
         error: Optional[Exception] = None
         for sub in subs:
             try:
-                await self._person(feed, scene, sub)
+                await self._person(feed, scene, read_at, sub)
             except LinkClosed:
                 raise
             except Exception as exc:  # noqa: BLE001 - quem chama põe no log
                 error = error or exc
         return error
 
-    async def _person(self, feed: Feed, scene: Scene, sub: Subscription) -> None:
+    async def _person(self, feed: Feed, scene: Scene, read_at: float, sub: Subscription) -> None:
+        """``read_at``: a leitura dos cargos que ``scene`` leva. Outra pode acabar durante os envios, e não vale para esta cena."""
         member = scene.guild.get_member(sub.user_id)
         if member is None or not self._may_see(sub):
             sub.needs_snapshot = True
             self.wake.set()  # saiu ou perdeu a sessão no meio da rodada: a próxima avisa, já
             return
-        me = feed.person(scene, member, roles_known=self._roles_known(feed))
+        me = feed.person(scene, member, roles_known=self._roles_known(read_at))
         if sub.needs_snapshot and self._may_resync(sub):
             sub.needs_snapshot, sub.snapshot_at, sub.me = False, self.ctx.clock(), me
             await self._deliver(frame(self._head(feed, "snapshot", sub), {**feed.sections, "me": me}))
