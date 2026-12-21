@@ -778,6 +778,7 @@ async def test_a_routed_click_is_marked_so_the_other_bot_does_not_drop_it_for_no
         bot=SimpleNamespace(
             music=SimpleNamespace(players={GID: player}),
             pool=SimpleNamespace(servers=SimpleNamespace(jukebox=request)),
+            get_guild=lambda gid: player.guild,
         ),
     )
     req.control = controller_buttons.PlayerControls.pause_resume

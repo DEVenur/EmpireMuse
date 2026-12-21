@@ -314,6 +314,9 @@ class BotDoPlayer(BotDeComandos):
     def dispatch(self, nome, *args):
         self.eventos.append(nome)
 
+    def get_guild(self, gid):
+        return getattr(self.music.players.get(gid), "guild", None)
+
     @property
     def favoritos(self):
         return self.documento("global", "users", AUTOR)["fav_links"]
