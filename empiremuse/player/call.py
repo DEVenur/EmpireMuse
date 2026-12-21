@@ -7,12 +7,16 @@ objetos ``Guild``, e um guardado ficaria velho. Com o shard do servidor fora (``
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 from empiremuse.player.authority import Standing
+from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore, BotPool
+
+GUILD_DATA_DEADLINE_S = 1.0
 
 
 class Sighting(NamedTuple):
@@ -51,6 +55,12 @@ class Place(NamedTuple):
 
     member: Any
     channel: Any
+
+
+async def read_guild_data(bot: Any, guild_id: int) -> Any:
+    """A configuração do servidor, com prazo (``TimeoutError``): passado ele a leitura é cancelada e solta a trava do servidor."""
+    async with asyncio.timeout(GUILD_DATA_DEADLINE_S):
+        return await bot.get_data(guild_id, db_name=DBModel.guilds)
 
 
 def bot_channel(bot: Any, guild_id: int) -> Any:

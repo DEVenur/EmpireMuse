@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from empiremuse.player.requests import Request
 from empiremuse.utils.music.player_covers import Cover
 from tests.api.support import ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
@@ -58,6 +59,23 @@ class PlayerCoverTest(ApiTestCase):
 
         assert [(answer.code, error_code(answer)) for answer in answers] == [(404, "not_found")] * 7
         assert self.asked == []
+
+    @pytest.mark.regression
+    def test_a_de_um_pedido_so_sai_para_quem_o_ve(self):
+        world = self.mine
+        world.join(3)
+        ends = world.service.now() + 60
+        world.player.requests.items = tuple(
+            Request(f"pedido-{uid}", uid, (tune(f"de-{uid}", uid, thumb=THUMB),), ends, 0) for uid in (ME, 3)
+        )
+
+        assert [self.cover("t", f"de-{uid}").code for uid in (ME, 3)] == [200, 404]
+        world.player.named_dj.add(ME)
+        assert self.cover("t", "de-3").code == 200
+        world.leave(3)
+        assert self.cover("t", "de-3").code == 404
+        world.now += 60  # venceu, também antes de sair da lista
+        assert self.cover("t", f"de-{ME}").code == 404
 
     def test_a_activity_ve_so_a_call_do_servidor_dela(self):
         here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)

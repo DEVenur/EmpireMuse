@@ -148,6 +148,11 @@ def _placement(args: Mapping[str, Any]) -> Placement:
     return placement
 
 
+def parse_decision(body: Mapping[str, Any]) -> bool:
+    """``POST /player/requests/{id}``: ``{approve}``."""
+    return checked(body, _schema(approve=_flag))["approve"]
+
+
 def parse_enqueue(body: Mapping[str, Any]) -> Enqueue:
     args = checked(body, ENQUEUE)
     refs = tuple(item["ref"] for item in args.pop("items"))

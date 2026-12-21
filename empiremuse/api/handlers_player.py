@@ -13,12 +13,19 @@ from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
 from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, not_found, validation_failed
 from empiremuse.api.idempotency import Reply
-from empiremuse.api.live import detached_reason, read_guild_data
+from empiremuse.api.live import detached_reason
 from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
-from empiremuse.api.writes_player import Placement, parse_action, parse_enqueue, parse_resolve, parse_search
-from empiremuse.player.call import Call, look, others_in_queue, resolve_call
+from empiremuse.api.writes_player import (
+    Placement,
+    parse_action,
+    parse_decision,
+    parse_enqueue,
+    parse_resolve,
+    parse_search,
+)
+from empiremuse.player.call import Call, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.saved import saved_cover
 from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
@@ -51,7 +58,7 @@ class PlayerHandler(ApiHandler):
             self._detached(detached_reason(call))
             return
         try:
-            guild_data = await read_guild_data(call)
+            guild_data = await read_guild_data(call.bot, call.guild_id)
         except TimeoutError:
             raise ApiError(503, BOT_UNAVAILABLE) from None  # banco lento: o painel tenta de novo
         # daqui até a resposta não há ``await``: a sessão e a call conferidas agora valem para o que sai
@@ -125,7 +132,7 @@ class PlayerWriteHandler(DataHandler):
         except Exception as error:
             if not entered:
                 raise
-            # a música já está na fila, com o bot na call: um erro aqui convidaria a pedir de novo
+            # a música já está na fila (ou o pedido, com o DJ), com o bot na call: um erro aqui convidaria a pedir de novo
             logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
         if isinstance(result, Refused) and result.fields.get("reason") == "join_failed" and touched[-1:] == [True]:
@@ -180,6 +187,22 @@ class PlayerQueueHandler(PlayerWriteHandler):
         await self.run_enqueue(body, add)
 
 
+class PlayerRequestHandler(PlayerWriteHandler):
+    """``POST /player/requests/{id}``: o DJ aceita ou recusa um pedido; quem o fez só o retira (``approve: false``)."""
+
+    own_limit = "player_actions"
+
+    async def post(self, request_id: str) -> None:
+        body = self.json_body()
+        approve = parse_decision(body)
+
+        async def work() -> Reply:
+            decided = await self.ctx.pool.player_control.request_decide(self.actor(), request_id, approve)
+            return action_reply("request_decide", decided)
+
+        await self.run_write(body, work)
+
+
 class PlayerEnginesHandler(PlayerWriteHandler):
     """``GET /player/engines``: os motores de busca que atendem a call da pessoa agora."""
 
@@ -223,8 +246,9 @@ class PlayerResolveHandler(PlayerFindHandler):
 
 
 class PlayerCoverHandler(PlayerWriteHandler):
-    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa (``t``), de um ``ref`` dela (``r``) ou de uma
-    música de uma playlist dela (``p``). Todo o resto é o mesmo ``404``, para ninguém descobrir por aqui o que toca em outra call."""
+    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa ou de um pedido que ela vê (``t``), de um ``ref`` dela
+    (``r``) ou de uma música de uma playlist dela (``p``). Todo o resto é o mesmo ``404``, para ninguém descobrir por aqui o que toca em
+    outra call."""
 
     own_limit = "player_covers"
 
@@ -236,6 +260,8 @@ class PlayerCoverHandler(PlayerWriteHandler):
             link = await self._saved(ident)
         else:
             track = self._track(kind, ident)
+            if track is None and kind == "t":
+                track = await self.ctx.pool.player_control.requested_track(self.actor(), ident)
             link = cover_link(track) if track is not None else None
         if link is None:
             raise not_found()
@@ -281,6 +307,7 @@ def player_routes() -> list[tuple[str, Any, str]]:
         ("/player/stream", PlayerStreamHandler, "/player/stream"),
         ("/player/actions", PlayerActionsHandler, "/player/actions"),
         ("/player/queue", PlayerQueueHandler, "/player/queue"),
+        ("/player/requests/([A-Za-z0-9_-]{1,64})", PlayerRequestHandler, "/player/requests/{id}"),
         ("/player/engines", PlayerEnginesHandler, "/player/engines"),
         ("/player/search", PlayerSearchHandler, "/player/search"),
         ("/player/resolve", PlayerResolveHandler, "/player/resolve"),

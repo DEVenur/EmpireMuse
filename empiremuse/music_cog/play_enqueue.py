@@ -15,8 +15,8 @@ from yt_dlp import YoutubeDL
 from empiremuse import paths
 from empiremuse.utils.branding import asset_url
 from empiremuse.utils.db import DBModel
-from empiremuse.music_cog.player_control import control_of, finish, placement_note
-from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.music_cog.player_control import control_of, placement_note
+from empiremuse.music_cog.radio_guard import confirm_leave_radio, enqueue_songs
 from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.checks import (
@@ -301,14 +301,11 @@ class PlayEnqueueMixin:
                 modal_message_id=modal_message_id,
             )
 
-        # o ponto único do pedido em R (T-434 §2.2): o passo de confirmação e a porta; cancelado, expirado ou votação aberta param aqui
-        if not await confirm_leave_radio(
-            self.bot.pool, getattr(inter, "bot", None) or bot, inter, player, now=req.force_play == "yes"
-        ):
+        # o ponto único do pedido em R (T-434 §2.2): o passo de confirmação; cancelado ou expirado param aqui. Uma transição desde a resposta
+        # muda o epoch e o ``enqueue`` recusa; depois dele, o ``_warn_discarded`` avisa quem pediu (Alicerce s5)
+        req.radio_pass = await confirm_leave_radio(self.bot.pool, getattr(inter, "bot", None) or bot, inter, player)
+        if req.radio_pass is None:
             return True
-        # [m3] lido DEPOIS da porta: uma transição até o ``enqueue`` muda o epoch e ele recusa; depois dele, o ``_warn_discarded`` avisa
-        # quem pediu (Alicerce s5)
-        req.radio_epoch = getattr(player, "radio_epoch", None)
 
         req.bot = bot
         req.channel = channel
@@ -359,6 +356,7 @@ class PlayEnqueueMixin:
 
         async def announce(player: Any, done: Done) -> None:
             req.player = player  # outro, se o de quando o comando começou saiu durante uma espera
+            req.radio_epoch = player.radio_epoch  # a música acabou de entrar: uma rádio daqui em diante a descarta
             req.pos_txt = self._pos_text(done, many=len(tracks) > 1)
             self._play_embed(req, done)
             req.embed_description += placement_note(req.player.tr, done, req.player, asked=now or req.position > 0)
@@ -373,17 +371,21 @@ class PlayEnqueueMixin:
                 warning=req.warn_message,
             )
 
-        result = await control_of(self).enqueue(
+        accepted = await enqueue_songs(
+            control_of(self),
             Actor(req.inter.author.id, "command", req.guild.id, req.bot.user.id),
+            req.inter,
+            req.player,
+            req.radio_pass,
             tracks,
             now=now,
             position=req.position,
-            radio_epoch=req.radio_epoch,
             connect=connect,
-            request=request_of(req.inter),
             announce=announce,
+            answer=lambda payload: self._play_answer(req)(embed=None, **payload),
         )
-        await finish(req.inter, req.player, result)
+        if not accepted:
+            return
         await self.remember_request(req.inter.author.id, req.reg_query, read_at)
         await self._warn_discarded(req)
 
@@ -617,6 +619,17 @@ class PlayEnqueueMixin:
         req.log_text = log_text
         req.reg_query = reg_query
 
+    @staticmethod
+    def _play_answer(req: "PlayState") -> Any:
+        """Por onde o ``/play`` responde: a resposta adiada, a mensagem do menu ou uma nova."""
+        inter = req.inter
+        try:
+            return inter.edit_original_message
+        except AttributeError:
+            if req.msg:
+                return req.msg.edit
+            return inter.message.edit if inter.message.author.id == req.bot.user.id else inter.send
+
     async def _play_reply(self, req: "PlayState") -> None:
         """Responde ao usuário com o embed e os botões."""
         bot = req.bot
@@ -627,7 +640,6 @@ class PlayEnqueueMixin:
         is_pin = req.is_pin
         loadtype = req.loadtype
         mix = req.mix
-        msg = req.msg
         original_bot = req.original_bot
         player = req.player
         user_data = req.user_data
@@ -646,15 +658,7 @@ class PlayEnqueueMixin:
 
             embed.description += embed_description
 
-            try:
-                func = inter.edit_original_message
-            except AttributeError:
-                if msg:
-                    func = msg.edit
-                elif inter.message.author.id == bot.user.id:
-                    func = inter.message.edit
-                else:
-                    func = inter.send
+            func = self._play_answer(req)
 
             footer_txt = (
                 f"`♾️` {md_link(user_data['lastfm']['username'], f'https://www.last.fm/user/{user_data["lastfm"]["username"]}')}"

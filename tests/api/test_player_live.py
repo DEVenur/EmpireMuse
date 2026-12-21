@@ -10,6 +10,7 @@ import pytest
 
 from empiremuse.api import live
 from empiremuse.api.live import LinkClosed
+from empiremuse.player import call as player_call
 from empiremuse.player import snapshot
 from empiremuse.utils.user_ban import UserBans
 from tests.player.test_player_gateway import CALL, Pool, event, shard_guild
@@ -633,7 +634,7 @@ async def test_a_settings_read_that_fails_keeps_the_last_value_and_is_tried_agai
     before, works = panel.got(sub)[-1]["can"], world.bot.get_data
     broken = AsyncMock(side_effect=RuntimeError("fora"))
     if problem == "deadline":
-        monkeypatch.setattr(live, "GUILD_DATA_DEADLINE_S", 0)
+        monkeypatch.setattr(player_call, "GUILD_DATA_DEADLINE_S", 0)
         broken = AsyncMock(side_effect=hangs)
     world.bot.get_data = broken
 
@@ -658,7 +659,7 @@ async def test_a_new_player_goes_out_without_dj_roles_when_the_first_read_fails(
     world.people[1].roles = [NS(id=777)]
     world.bot.get_data = AsyncMock(side_effect=RuntimeError("fora"))
     if problem == "deadline":
-        monkeypatch.setattr(live, "GUILD_DATA_DEADLINE_S", 0)
+        monkeypatch.setattr(player_call, "GUILD_DATA_DEADLINE_S", 0)
         world.bot.get_data = hangs
     panel = Panel(world.pool)
     sub = panel.open(panel.login(1))

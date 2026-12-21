@@ -3,6 +3,7 @@ estado (PT-08), e nada do que decide vindo do corpo."""
 
 import asyncio
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -25,6 +26,7 @@ from tests.support.player_world import song
 pytestmark = pytest.mark.critical
 
 ACTIONS, QUEUE = "/api/v1/player/actions", "/api/v1/player/queue"
+REQUESTS = "/api/v1/player/requests/{id}"
 ME, OTHER = 1001, 2
 SPEC = load_spec()
 CHECKER = SpecChecker(SPEC)
@@ -375,7 +377,10 @@ class ActionsTest(PlayerWriteCase):
         world.without_player()
         world.bot.music.nodes = {}
         self.pool.radio.jukebox = SimpleNamespace(
-            check_live=AsyncMock(), find_station=AsyncMock(side_effect=station), play_live=AsyncMock()
+            check_live=AsyncMock(),
+            check_dj=AsyncMock(),
+            find_station=AsyncMock(side_effect=station),
+            play_live=AsyncMock(),
         )
         uuid = "96062a7b-0601-11e8-ae97-52543be04c81"
         node = patch("empiremuse.utils.radio.live_play.local_node", lambda bot: object())
@@ -485,6 +490,17 @@ class QueueTest(PlayerWriteCase):
 
         assert (done["added"], done["skipped"], entered) == (300, 0, [f"Música m{n}" for n in range(300)])
         assert (undone.code, [track.unique_id for track in world.player.queue]) == (200, ["b", "c", "d"])
+
+    @pytest.mark.regression
+    def test_o_pedido_ao_dj_cujo_bot_nao_entra_na_call_diz_isso_e_nao_espera(self):
+        world = self.enter()
+        world.bot.get_data.return_value = {**world.bot.get_data.return_value, "queue_approval": True}
+        world.guild.me.voice = world.player.channel_id = None
+        with patch("empiremuse.player.enqueue.join", side_effect=GenericError("sem conexão de voz")):
+            answer = self.ask(*self.refs("x"))
+
+        assert (answer.code, error_code(answer)) == (503, "bot_unavailable")
+        assert world.player.requests.items == ()
 
     @pytest.mark.regression
     def test_o_bot_que_nao_entra_na_call_diz_isso_e_nada_fica_na_fila(self):
@@ -620,18 +636,76 @@ class QueueTest(PlayerWriteCase):
         assert self.ask(*self.refs("x")).code == 200  # a falha não prende a chave
 
 
+class RequestsTest(PlayerWriteCase):
+    """Os pedidos que esperam o DJ: a pessoa da sessão é o DJ e quem pede é a pessoa 2."""
+
+    def decide(self, request_id, body=None, **kw):
+        kw.setdefault("session", self.token())
+        response = self.api("POST", f"/player/requests/{request_id}", body=body or {"approve": True}, **kw)
+        CHECKER.check("POST", REQUESTS, response)
+        return response
+
+    def waiting(self, *, user_id=OTHER, **kw):
+        world = self.enter(**kw)
+        world.bot.get_data.return_value = {**world.bot.get_data.return_value, "queue_approval": True}
+        world.service.sleep = AsyncMock(side_effect=asyncio.CancelledError)  # o prazo não passa nestes testes
+        asked = asyncio.run(world.service.enqueue(Actor(user_id), [tune("x", user_id)]))
+        return asked.fields["request"]["id"]
+
+    def test_o_pedido_de_quem_nao_e_dj_espera_e_aparece_so_para_ele_e_para_o_dj(self):
+        self.waiting()
+        mine = self.ask(*self.refs("y"))
+        me = body_of(self.api("GET", "/player", session=self.token()))["me"]
+        self.world.player.named_dj.add(ME)
+        as_dj = body_of(self.api("GET", "/player", session=self.token()))["me"]
+
+        answer = body_of(mine)
+        assert (mine.code, answer["placed"], answer["added"], "undo" in answer) == (200, "request", 0, False)
+        assert [request["id"] for request in me["requests"]] == [answer["request"]["id"]] and me["can"]["add"] == "ask"
+        assert len(as_dj["requests"]) == 2 and len(self.world.player.queue) == 3
+
+    def test_o_dj_aceita_uma_vez_so(self):
+        request = self.waiting(dj_role={ME})
+        first, again = self.decide(request), self.decide(request)
+
+        assert (first.code, body_of(first)["added"]) == (200, 1)
+        assert (again.code, error_code(again)) == (404, "not_found")
+        assert self.world.player.queue[-1].requester == OTHER and len(self.world.player.queue) == 4
+
+    def test_quem_nao_e_dj_nao_sabe_do_pedido_dos_outros_e_so_retira_o_seu(self):
+        theirs = self.waiting()
+        answers = {
+            approve: [self.decide(request, {"approve": approve}).code for request in (theirs, "nao-existe")]
+            for approve in (True, False)
+        }
+        mine = self.waiting(user_id=ME)
+        denied, withdrawn = self.decide(mine), self.decide(mine, {"approve": False})
+
+        assert answers == {True: [403, 403], False: [404, 404]}
+        assert (denied.code, body_of(denied)["error"]["details"]) == (403, {"reason": "not_dj"})
+        assert withdrawn.code == 200 and len(self.world.player.queue) == 3
+
+    def test_o_corpo_so_diz_sim_ou_nao(self):
+        request = self.waiting(dj_role={ME})
+        for body, field in (({"approve": 1}, "approve"), ({"approve": True, "user_id": 2}, "user_id")):
+            response = self.decide(request, body)
+            assert (response.code, body_of(response)["error"]["fields"]) == (400, [field])
+        assert len(self.world.player.queue) == 3
+
+
 class WriteContractTest(PlayerWriteCase):
     def test_todo_status_documentado_e_observado(self):
         got = set()
 
         def call(path, status, **kw):
-            response = self.api("POST", path.removeprefix("/api/v1"), **kw)
+            response = self.api("POST", path.removeprefix("/api/v1").replace("{id}", "pedido"), **kw)
             assert response.code == status, response.body
             got.add(CHECKER.check("POST", path, response))
 
         for path, body, op in (
             (ACTIONS, {"op": "volume", "value": 50}, "volume"),
             (QUEUE, {"items": [{"ref": "x"}]}, "enqueue"),
+            (REQUESTS, {"approve": False}, "request_decide"),
         ):
             self.enter()
             key = {"Idempotency-Key": f"chave-{op}"}
@@ -639,6 +713,8 @@ class WriteContractTest(PlayerWriteCase):
                 call(path, 404, session=self.token(), headers=key, body=body)
                 body = {"items": [{"ref": self.refs("x")[0]}]}
             ok = {"session": self.token(), "body": body}
+            if path == REQUESTS:
+                call(path, 404, headers=key, **ok)
             if path == ACTIONS:
                 call(path, 422, session=self.token(), body={"op": "volume", "value": 151})
             call(path, 400, session=self.token(), headers=key, body={})
@@ -657,9 +733,11 @@ class WriteContractTest(PlayerWriteCase):
             key = {"Idempotency-Key": f"outra-chave-{op}"}  # a de um pedido que pode ter valido fica presa
             with patch("empiremuse.api.base.sessions_available", return_value=False):
                 call(path, 503, headers=key, **ok)
-            call(path, 200, headers=key, **ok)
+            done = Done("b", "1.1") if path == REQUESTS else None
+            with patch.object(self.world.service, op, AsyncMock(return_value=done)) if done else nullcontext():
+                call(path, 200, headers=key, **ok)
 
-        promised = {item for item in documented(SPEC) if item[1] in (ACTIONS, QUEUE)}
+        promised = {item for item in documented(SPEC) if item[1] in (ACTIONS, QUEUE, REQUESTS)}
         assert promised == got
 
     def test_um_codigo_desconhecido_do_servico_e_uma_falha(self):

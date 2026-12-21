@@ -10,8 +10,8 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
-from empiremuse.music_cog.radio_guard import confirm_leave_radio
-from empiremuse.music_cog.player_control import control_of, finish, placement_note
+from empiremuse.music_cog.radio_guard import confirm_leave_radio, enqueue_songs
+from empiremuse.music_cog.player_control import control_of, placement_note
 from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Actor
 from empiremuse.utils.client import BotCore
@@ -130,17 +130,15 @@ async def _pr_checks(self, req):
     req.tracks = tracks
 
     # a porta do modo rádio (Sentinela Minor 1) vem DEPOIS da busca e do painel, logo antes de enfileirar, como no /play (Alicerce N-m1):
-    # a rádio só para quando a faixa já foi achada, e o epoch lido aqui é conferido no ``enqueue``
+    # a rádio só para quando a faixa já foi achada, no mesmo passo em que ela entra na fila
     await _pr_gate(self, req, player)
 
 
 async def _pr_gate(self, req, player):
     """A porta do modo rádio. O passo de confirmação responde pela mensagem, então o clique chega ao bot que a LEU (``req.reader``), não ao
     executor (outro bot do pool, quando é ele quem toca)."""
-    if not await confirm_leave_radio(self.bot.pool, req.reader or self.bot, req.message, player):
-        req.stopped = True
-        return
-    req.radio_epoch = getattr(player, "radio_epoch", None)
+    req.radio_pass = await confirm_leave_radio(self.bot.pool, req.reader or self.bot, req.message, player)
+    req.stopped = req.radio_pass is None
 
 
 async def _pr_enqueue(self, req):
@@ -167,15 +165,17 @@ async def _pr_enqueue(self, req):
             req.tracks.tracks = done.fields["tracks"]
             await _pr_playlist(self, req, placement_note(player.tr, done, player))
 
-    result = await control_of(self).enqueue(
+    await enqueue_songs(
+        control_of(self),
         Actor(message.author.id, "command", message.guild.id, self.bot.user.id),
+        message,
+        player,
+        req.radio_pass,
         req.tracks[:1] if single else req.tracks.tracks,
-        radio_epoch=req.radio_epoch,
         connect=connect,
-        request=request_of(message),
         announce=announce,
+        cleanup=req.cleanup,
     )
-    await finish(message, player, result)
 
 
 async def _pr_playlist(self, req, note=""):

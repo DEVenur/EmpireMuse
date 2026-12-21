@@ -205,8 +205,12 @@ class PlayerVoiceMixin:
             await asyncio.sleep(30)
 
     async def channel_cleanup(self):
+        """Esvazia o canal do player. Ficam a mensagem do player e o aviso de pedidos à espera do DJ, que sai com eles."""
         if not self.text_channel:
             return
+
+        def is_notice(m: disnake.Message) -> bool:
+            return m.id == getattr(self.requests.notice, "id", None)
 
         try:
             parent = self.text_channel.parent
@@ -220,7 +224,9 @@ class PlayerVoiceMixin:
             ):
                 try:
                     await self.text_channel.purge(
-                        check=lambda m: m.channel.id != m.id and (not m.pinned or not m.is_system())
+                        check=lambda m: (
+                            m.channel.id != m.id and (not m.pinned or not m.is_system()) and not is_notice(m)
+                        )
                     )
                 except Exception:
                     pass
@@ -244,7 +250,7 @@ class PlayerVoiceMixin:
             check = lambda m: m.id != self.last_message_id and not m.pinned and check_current_message(m)
 
         try:
-            await self.text_channel.purge(check=check)
+            await self.text_channel.purge(check=lambda m: check(m) and not is_notice(m))
         except Exception:
             logger.warning("Falha ao limpar mensagens do canal %s", self.text_channel.id, exc_info=True)
 

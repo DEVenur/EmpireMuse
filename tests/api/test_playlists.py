@@ -414,6 +414,18 @@ class PlaylistPlayTest(PlaylistCase):
         assert (response.code, error_code(response)) == (409, "radio_confirm_required")
         assert self.queue() == ["https://example.com/antes"]
 
+    def test_com_a_aprovacao_ligada_o_pedido_espera_o_dj_mesmo_com_a_radio_no_ar_e_a_fila_cheia(self):
+        playlist, world = self.new(songs=(1, 2), session=self.theirs), self.world
+        world.bot.get_data.return_value = {**world.bot.get_data.return_value, "queue_approval": True}
+        world.player.radio_mode, world.bot.config["QUEUE_MAX_ENTRIES"] = SimpleNamespace(), 2
+        world.player.queue.append(tune("outra", OTHER))
+
+        waiting = body_of(self.play(playlist, session=self.theirs))
+
+        assert (waiting["placed"], waiting["added"], waiting["skipped"]) == ("request", 0, 0)
+        assert [request.user_id for request in world.player.requests.items] == [OTHER]
+        assert (len(self.queue()), len(self.checked)) == (2, 1)  # o site das duas também é conferido antes do pedido
+
     def test_sem_a_chave_e_a_playlist_vazia(self):
         playlist = self.new()
 
