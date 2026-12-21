@@ -71,6 +71,7 @@ from empiremuse.utils.erasure import ErasureService, ErasureTombstones
 from empiremuse.utils.erasure_grants import OwnerGrants
 from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
+from empiremuse.utils.user_connections import UserConnections, expire_forever
 from empiremuse.utils.app_profile import sync_app_profile
 from empiremuse.utils.guild_ban import GuildBans
 from empiremuse.rules.owner_gate import parse_owner_ids, resolve_owner_gate
@@ -246,6 +247,7 @@ class BotPool:
     logs_task: Optional[asyncio.Task] = None
     version_check_task: Optional[asyncio.Task] = None
     playlist_icons_task: Optional[asyncio.Task] = None
+    connections_task: Optional[asyncio.Task] = None
     helper_watch_tasks: tuple[asyncio.Task, ...] | set[asyncio.Task] = ()
 
     add_fav_embed_cooldown = commands.CooldownMapping.from_cooldown(rate=1, per=15, type=commands.BucketType.user)
@@ -745,6 +747,8 @@ class BotPool:
             self.version_check_task.cancel()
         if self.playlist_icons_task:
             self.playlist_icons_task.cancel()
+        if (connections_task := getattr(self, "connections_task", None)) is not None:
+            connections_task.cancel()
         for task in list(self.helper_watch_tasks):
             task.cancel()
         if self.jukebox_panel:
@@ -1603,6 +1607,8 @@ class BotPool:
 
         self.loop.create_task(self.setup_pool_extras())
         self.playlist_icons_task = self.loop.create_task(self.migrate_playlist_icons())
+        # com o recurso desligado também: a conta guardada antes continua com prazo
+        self.connections_task = self.loop.create_task(expire_forever(UserConnections(self)))
         # Em tarefa de fundo (nunca atrasa a subida) e guardada no pool para o shutdown cancelar como as outras.
         self.version_check_task = self.loop.create_task(check_new_version())
 

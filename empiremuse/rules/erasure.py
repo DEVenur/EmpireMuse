@@ -76,6 +76,7 @@ STORES: tuple[StoreRef, ...] = (
     StoreRef("radio_user", GLOBAL_DB, "radio_user", StoreAction.DELETE),  # a coleção pode não existir (J3)
     StoreRef("radio_custom_favorites", GLOBAL_DB, "radio_custom_favorites", StoreAction.DELETE_MATCHING),
     StoreRef("user_playlists", GLOBAL_DB, "user_playlists", StoreAction.DELETE_OWNED),
+    StoreRef("user_connections", GLOBAL_DB, "user_connections", StoreAction.DELETE),
     StoreRef("radios", GLOBAL_DB, "radios", StoreAction.ANONYMIZE),
     StoreRef("radio_stations", GLOBAL_DB, "radio_stations", StoreAction.ANONYMIZE),
 )
