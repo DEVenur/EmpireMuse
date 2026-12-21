@@ -349,7 +349,9 @@ class Node:
                 raise TrackNotFound("link recusado") from None
         self._checked_encoded[encoded] = True
 
-    async def update_player(self, guild_id: int, data: dict, replace: bool = False):
+    async def update_player(
+        self, guild_id: int, data: dict, replace: bool = False, *, retry_if: Optional[Callable[[], bool]] = None
+    ):
         if encoded := data.get("encodedTrack"):
             await self._ensure_sent_track_is_public(encoded)
 
@@ -381,6 +383,9 @@ class Node:
                 retries -= 1
 
                 await asyncio.sleep(1.5)
+
+            if retry_if is not None and not retry_if():
+                return  # o pedido perdeu o sentido durante a espera: repetir desfaria o que veio depois
 
         if new_node := self._client.get_best_node(ignore_node=self):
             await self.players[guild_id].change_node(new_node.identifier)
