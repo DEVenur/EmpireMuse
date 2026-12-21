@@ -32,6 +32,8 @@ BOTH = {
     "/player/covers/t/123456789012345678",
     "/playlists",
     "/playlists/import",
+    "/playlists/favorites",
+    "/playlists/favorites/check",
     f"/playlists/{'a' * 16}",
     f"/playlists/{'a' * 16}/copy",
     f"/playlists/{'a' * 16}/play",

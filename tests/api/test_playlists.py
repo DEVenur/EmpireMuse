@@ -75,8 +75,9 @@ class PlaylistCase(ApiTestCase):
         response = self.api(
             method, f"/playlists{path}", session=session or self.mine, body=body, headers=headers, raw_body=raw_body
         )
+        path = path.partition("?")[0]
         head, _, tail = path.lstrip("/").partition("/")
-        fixed = head in ("", "import", "export")
+        fixed = head in ("", "import", "export") or (head == "favorites" and (method == "PUT" or tail == "check"))
         template = path if fixed else "/{playlist_id}" + (f"/{tail}" if tail else "")
         self.seen = CHECKER.check(method, BASE + template, response)
         return response
@@ -103,8 +104,14 @@ class PlaylistCase(ApiTestCase):
         """O documento mexido direto no banco."""
         table = self.pool.database._connect["global"]["user_playlists"]
         items = [dict(item) for item in table.find_one({"_id": playlist})["items"]]
-        items[index].update(fields)
+        items[index].update(fields)  # em ``favorites``, o ``_id`` do banco
         table.update_one({"_id": playlist}, {"$set": {"items": items}})
+
+    def others(self):
+        """As da lista, sem as favoritas, que vêm sempre primeiro."""
+        favorites, *others = body_of(self.ask("GET"))["playlists"]
+        assert (favorites["id"], favorites["favorites"]) == ("favorites", True)
+        return others
 
     def queue(self):
         return [track.uri for track in self.world.player.queue]
@@ -140,9 +147,9 @@ class PlaylistStoreTest(PlaylistCase):
         assert [item["item_id"] for item in changed["items"]] == [ids[2], ids[0]]
         assert copy["name"] == "Sexta (2)"
         assert listed["limits"] == {"playlists": 3, "items": 5}
-        assert sorted((p["name"], p["count"], p["duration_ms"], p["cover_item"]) for p in listed["playlists"]) == [
-            ("Sexta", 2, 400_000, ids[2]),
-            ("Sexta (2)", 2, 400_000, ids[2]),
+        assert sorted((p["name"], p["count"], p["duration_ms"], p["cover_items"]) for p in listed["playlists"][1:]) == [
+            ("Sexta", 2, 400_000, [ids[2]]),  # as duas têm a mesma capa
+            ("Sexta (2)", 2, 400_000, [ids[2]]),
         ]
         assert self.ask("DELETE", f"/{playlist}", {"rev": 3}).code == 204
         assert self.ask("GET", f"/{playlist}").code == 404
@@ -163,7 +170,7 @@ class PlaylistStoreTest(PlaylistCase):
                 self.api("GET", f"/player/covers/p/{playlist}.{item}?s=96", session=self.mine),
             ]
             assert [(a.code, set(body_of(a)["error"])) for a in answers] == [(404, {"code", "request_id"})] * 8
-        assert body_of(self.ask("GET"))["playlists"] == body_of(self.ask("GET", "/export"))["playlists"] == []
+        assert self.others() == body_of(self.ask("GET", "/export"))["playlists"] == []
         assert body_of(self.ask("GET", f"/{hers}", session=self.theirs))["rev"] == 2
         assert self.queue() == ["https://example.com/antes"]
 
@@ -418,7 +425,7 @@ class PlaylistImportTest(PlaylistCase):
 
         assert (one.code, body_of(one)["error"]["details"]) == (422, {"reason": "not_a_list"})
         assert (outside.code, error_code(outside)) == (422, "url_refused")
-        assert body_of(self.ask("GET"))["playlists"] == []
+        assert self.others() == []
 
     def test_o_apagamento_durante_a_importacao_nao_deixa_nada(self):
         kept = self.new("Dela", session=self.theirs)
@@ -454,7 +461,8 @@ class PlaylistRoutesTest(PlaylistCase):
 
     def test_todo_status_documentado_e_observado(self):
         self.got, playlist = set(), self.new(songs=(1,))
-        one = f"/{playlist}"
+        self.playlist = playlist
+        one, item = f"/{playlist}", self.items(playlist)[0]["item_id"]
         self.ctx.idempotency.claim(str(ME), "chave-ocupada", "outro pedido")
         rename = {"rev": 2, "ops": [{"op": "rename", "name": "Festa"}]}
         for method, path, body, ok, name in (
@@ -466,6 +474,8 @@ class PlaylistRoutesTest(PlaylistCase):
             ("PATCH", one, rename, 200, "change"),
             ("POST", f"{one}/copy", None, 201, "copy"),
             ("POST", f"{one}/play", {}, 200, "get"),
+            ("PUT", "/favorites", {"on": True, "from": {"playlist_id": playlist, "item_id": item}}, 200, "star"),
+            ("POST", "/favorites/check", {"refs": ["nenhum"]}, 200, "favorites"),
         ):
             self.common(method, path, body, name)
             self.call(ok, method, path, body, key="chave-boa" + path[-4:].replace("/", "-"))
@@ -477,7 +487,14 @@ class PlaylistRoutesTest(PlaylistCase):
         assert {item for item in documented(SPEC) if item[1].startswith(BASE)} == self.got
 
     def call(self, status, method, path, body=None, **kw):
-        for name in ("playlists_read", "playlists_write", "playlists_export", "player_resolve", "player_queue"):
+        for name in (
+            "playlists_read",
+            "playlists_write",
+            "playlists_export",
+            "favorites_check",
+            "player_resolve",
+            "player_queue",
+        ):
             getattr(self.ctx.limits, name)._hits.clear()
         response = self.ask(method, path, body, **kw)
         assert response.code == status, (method, path, response.body)
@@ -487,7 +504,7 @@ class PlaylistRoutesTest(PlaylistCase):
         """Os status que toda rota tem: sessão, limite, banco fora, falha inesperada, corpo, dono e a chave ocupada."""
         key = {"key": "chave-dos-status"} if path.endswith("/play") else {}
         bucket = "playlists_read" if method == "GET" else "playlists_write"
-        bucket = "playlists_export" if path == "/export" else bucket
+        bucket = {"/export": "playlists_export", "/favorites/check": "favorites_check"}.get(path, bucket)
         spent = SimpleNamespace(allow=lambda user_id: False, retry_after=lambda user_id: 1, _hits={})
         self.call(401, method, path, body, session="nenhuma", **key)
         with patch.object(self.ctx.limits, bucket, spent):
@@ -498,14 +515,19 @@ class PlaylistRoutesTest(PlaylistCase):
         if body is not None:
             self.call(400, method, path, {"extra": 1}, **key)
             self.call(415, method, path, raw_body="x", **key)
-        if len(path) > len("/import"):
+        if path[1:17] == self.playlist:
             self.call(404, method, f"/{'0' * 16}{path[17:]}", body, **key)
-        if method == "POST":
+        if method == "POST" and path != "/favorites/check":
             self.call(409, method, path, body, key="chave-ocupada")
 
     def refusals(self, playlist):
         """O que é só de uma rota."""
         outside = self.ctx.player_refs.keep(ME, [tune("f", 0, url="https://example.com/a")])[0]
+        self.call(400, "GET", "?ref=nenhum")
+        self.call(422, "GET", f"?ref={outside}")
+        self.call(422, "PUT", "/favorites", {"on": True, "ref": outside})
+        self.call(403, "PATCH", "/favorites", {"rev": 1, "ops": [{"op": "rename", "name": "Festa"}]})
+        self.call(403, "DELETE", "/favorites", {"rev": 1})
         self.call(409, "PATCH", f"/{playlist}", {"rev": 1, "ops": [{"op": "rename", "name": "Festa"}]})
         self.call(422, "PATCH", f"/{playlist}", {"rev": 3, "ops": [{"op": "add", "ref": outside}]})
         with patch.object(self.ctx.playlists, "limits", Limits(1, 5)):
@@ -549,8 +571,10 @@ class PlaylistsOffTest(PlaylistCase):
 
     def test_desligadas_as_rotas_e_o_recurso_nao_existem(self):
         saved = f"/player/covers/p/{'a' * 16}.{'a' * 16}?s=96"
-        paths = ["/playlists", "/playlists/export", f"/playlists/{'a' * 16}", saved]
+        paths = ["/playlists", "/playlists/export", f"/playlists/{'a' * 16}", "/playlists/favorites", saved]
 
-        assert [self.api("GET", path, session=self.mine).code for path in paths] == [404] * 4
+        assert [self.api("GET", path, session=self.mine).code for path in paths] == [404] * 5
+        assert self.api("PUT", "/playlists/favorites", session=self.mine, body={"on": True}).code == 404
+        assert self.api("POST", "/playlists/favorites/check", session=self.mine, body={"refs": ["a"]}).code == 404
         self.pool.bots = [SimpleNamespace(application_id="123456789012345678", is_ready=lambda: True)]
         assert "player-playlists" not in body_of(self.api("GET", "/meta"))["features"]

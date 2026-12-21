@@ -3014,7 +3014,7 @@ paths:
       description: |
         Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity.
 
-        `t/<id>`: uma música da call em que a pessoa está agora (a atual ou uma da fila). `r/<ref>`: uma que ela achou pela busca ou por link. `p/<playlist>.<item_id>`: uma guardada numa playlist dela (só com `player-playlists`). Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
+        `t/<id>`: uma música da call em que a pessoa está agora (a atual ou uma da fila). `r/<ref>`: uma que ela achou pela busca ou por link. `p/<playlist>.<item_id>`: uma guardada numa playlist dela, ou em `favorites` (só com `player-playlists`). O `ref` do desfazer também vale em `r/`. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
 
         A imagem é quadrada, sai já convertida e tem até `s` pixels de lado: uma capa menor não é ampliada. Enquanto ela não fica pronta, ou com 8 capas da pessoa já em andamento, `409 busy` com `Retry-After`. Limite: 240 por minuto por pessoa.
       security:
@@ -3075,13 +3075,23 @@ paths:
       operationId: listPlaylists
       summary: As playlists da pessoa
       description: |
-        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Só as da própria pessoa, da mais antiga à mais nova, sem as músicas. Limite das leituras de playlists: 60 por minuto por pessoa.
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Só as da própria pessoa, sem as músicas: as favoritas primeiro, mesmo vazias, e depois as outras, da mais antiga à mais nova. Com `track_id` ou `ref` (um dos dois), cada playlist traz `has_item`: o `item_id` dessa música nela, ou `null`. A música não achada, ou os dois juntos, é `400` com o nome do campo; a rádio ao vivo e um site não aceito, `422 url_refused`. As favoritas ficam de fora se o que está guardado delas não puder ser lido. Limite das leituras de playlists: 60 por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/SessionToken"
+        - name: track_id
+          in: query
+          required: false
+          description: O `id` de uma música da call em que a pessoa está agora.
+          schema: {$ref: "#/components/schemas/PlayerSongId"}
+        - name: ref
+          in: query
+          required: false
+          description: O `ref` de uma música achada, ou o do desfazer.
+          schema: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
       responses:
         "200":
           description: As playlists e os limites.
@@ -3096,8 +3106,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PlaylistList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/PlayerRefused"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3259,6 +3273,102 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/NotReady"
+  /api/v1/playlists/favorites:
+    put:
+      tags:
+        - Playlists
+      operationId: starSong
+      summary: Põe ou tira a estrela de uma música
+      description: |
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. As favoritas são uma playlist fixa por pessoa, com o id `favorites`: ler, mudar, copiar e tocar são as rotas de `/playlists/{playlist_id}`. Elas nascem na primeira estrela e não contam no limite de playlists. Não são os favoritos do `/play`, que continuam como estão.
+
+        Sem `rev`: vale sobre o que houver na hora, e repetir o mesmo estado não grava nada. `on: false` tira as músicas com o link desta; `removed` diz quais, com o `ref` do desfazer (como em `PATCH`), e só vem se alguma saiu. Uma música é exatamente um de `ref`, `track_id` e `from`, com os erros de `PATCH`. Cheias, `400` com `limit`: nada sai sozinho. `503`: o banco falhou ou o que está guardado não pode ser lido, e fica como está. Limite das escritas de playlists: 30 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FavoriteStar"
+      responses:
+        "200":
+          description: A música está como pedido.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteStarred"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "415":
+          $ref: "#/components/responses/UnsupportedMedia"
+        "422":
+          $ref: "#/components/responses/PlayerRefused"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/playlists/favorites/check:
+    post:
+      tags:
+        - Playlists
+      operationId: checkFavorites
+      summary: Quais destas músicas têm estrela
+      description: |
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. A resposta traz só as que têm estrela; a música não achada fica de fora, sem erro. Pelo menos um id ao todo, nenhum repetido. Peça a música atual e as linhas à vista num pedido só, no máximo um a cada 2 s, e de novo se o `rev` das favoritas na lista mudou. Limite próprio: 60 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FavoritesCheck"
+      responses:
+        "200":
+          description: As que têm estrela.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoritesChecked"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "415":
+          $ref: "#/components/responses/UnsupportedMedia"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
   /api/v1/playlists/{playlist_id}:
     get:
       tags:
@@ -3266,7 +3376,7 @@ paths:
       operationId: getPlaylist
       summary: Uma playlist com as músicas
       description: |
-        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. A de outra pessoa é o mesmo `404` de uma que não existe. A capa de uma música sai por `/player/covers/p/<playlist>.<item_id>`.
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. A de outra pessoa é o mesmo `404` de uma que não existe. A capa de uma música sai por `/player/covers/p/<playlist>.<item_id>`. `favorites` antes da primeira estrela é uma playlist vazia com `rev` 0; se o que está guardado não puder ser lido, `503`.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3276,7 +3386,8 @@ paths:
         - name: playlist_id
           in: path
           required: true
-          schema: {type: string, pattern: "^[0-9a-f]{16}$"}
+          description: "O id de uma playlist, ou `favorites`: as favoritas da pessoa."
+          schema: {$ref: "#/components/schemas/PlaylistId"}
       responses:
         "200":
           description: A playlist.
@@ -3309,7 +3420,11 @@ paths:
       description: |
         Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. De 1 a 50 mudanças, na ordem, todas ou nenhuma. `rev` é a versão que a tela leu: se a playlist mudou, `409` com `current_version` e nada é aplicado.
 
-        `400` traz em `fields`: `ref` (vencido ou de outra pessoa), `item_id` (a música não está na playlist) ou `limit` (não cabe mais). `422 url_refused`: a música não tem o link de uma faixa dos sites aceitos.
+        `400` traz em `fields`: `ref` (vencido ou de outra pessoa), `track_id` (não está na call da pessoa), `from` (não está numa playlist dela), `item_id` ou `before_id` (a música não está na playlist) ou `limit` (não cabe mais). `422 url_refused`: a música não tem o link de uma faixa dos sites aceitos (a rádio ao vivo também não).
+
+        **Desfazer.** `removed` traz o que saiu, na ordem em que saiu. Para desfazer, mande `add` com o `ref` e o `before_id` de cada uma, **da última à primeira**: a música volta ao lugar com o mesmo `item_id`, a capa e o resto do que estava guardado. Esse `ref` vale 15 minutos e só serve para guardar: `/player/queue` responde como a um vencido. `ref` nulo: o link guardado não vale mais, e não dá para desfazer.
+
+        **Favoritas.** `rename` é `403` e nada é aplicado. Cada música entra uma vez só: um `add` da que já está lá não muda nada, e um pedido só com esses responde com o mesmo `rev`. Antes da primeira estrela (`rev` 0) as músicas entram só por `PUT /playlists/favorites`.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3319,7 +3434,8 @@ paths:
         - name: playlist_id
           in: path
           required: true
-          schema: {type: string, pattern: "^[0-9a-f]{16}$"}
+          description: "O id de uma playlist, ou `favorites`: as favoritas da pessoa."
+          schema: {$ref: "#/components/schemas/PlaylistId"}
       requestBody:
         required: true
         content:
@@ -3339,11 +3455,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UserPlaylist"
+                $ref: "#/components/schemas/PlaylistChanged"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenAction"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -3364,7 +3482,7 @@ paths:
       operationId: deletePlaylist
       summary: Apaga uma playlist
       description: |
-        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Com o corpo `{rev}`; `409` com `current_version` se ela mudou.
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Com o corpo `{rev}`; `409` com `current_version` se ela mudou. `favorites` é sempre `403`.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3374,7 +3492,8 @@ paths:
         - name: playlist_id
           in: path
           required: true
-          schema: {type: string, pattern: "^[0-9a-f]{16}$"}
+          description: "O id de uma playlist, ou `favorites`: as favoritas da pessoa."
+          schema: {$ref: "#/components/schemas/PlaylistId"}
       requestBody:
         required: true
         content:
@@ -3395,6 +3514,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenAction"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -3414,7 +3535,7 @@ paths:
       operationId: copyPlaylist
       summary: Copia uma playlist da pessoa
       description: |
-        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Sem corpo. A cópia leva as mesmas músicas e o nome com um número (`Festa (2)`). No limite de playlists é `400` com `limit` em `fields`.
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Sem corpo. A cópia leva as mesmas músicas e o nome com um número (`Festa (2)`); a das favoritas é uma playlist comum. No limite de playlists é `400` com `limit` em `fields`.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3424,7 +3545,8 @@ paths:
         - name: playlist_id
           in: path
           required: true
-          schema: {type: string, pattern: "^[0-9a-f]{16}$"}
+          description: "O id de uma playlist, ou `favorites`: as favoritas da pessoa."
+          schema: {$ref: "#/components/schemas/PlaylistId"}
         - name: Idempotency-Key
           in: header
           required: false
@@ -3469,7 +3591,7 @@ paths:
       operationId: playPlaylist
       summary: Toca uma playlist na call
       description: |
-        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Num pedido só, pela mesma porta de `/player/queue`, com as mesmas recusas; gasta também o limite dela, 20 por minuto. Sem `replace` as músicas entram no fim da fila. `replace` é só do DJ de verdade, exige `expected_queue`, troca a fila, mantém a música atual e traz `undo`; sem player na call, não mande `replace`.
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Num pedido só, pela mesma porta de `/player/queue`, com as mesmas recusas; gasta também o limite dela, 20 por minuto. Sem `replace` as músicas entram no fim da fila. `replace` é só do DJ de verdade, exige `expected_queue`, troca a fila, mantém a música atual e traz `undo`; sem player na call, não mande `replace`. Com `items`, só essas músicas, nessa ordem; uma que não está na playlist é `400` com `items` em `fields`.
 
         Cada link guardado passa de novo pelas regras de um link digitado. O que não passa não entra e conta em `skipped`, junto das músicas que não couberam; se nenhum passa, `url_refused`. Uma playlist vazia é `no_results`. A conferência vem depois da call e das regras do pedido, um site por vez por pessoa, e leva até 8 s: o site não conferido nesse tempo também conta em `skipped`. Antes dela a espera pela vez pode levar até 10 s; se o prazo acaba sem nenhum link aceito, `409 busy` com `reason: timeout`, e é só tentar de novo.
       security:
@@ -3481,7 +3603,8 @@ paths:
         - name: playlist_id
           in: path
           required: true
-          schema: {type: string, pattern: "^[0-9a-f]{16}$"}
+          description: "O id de uma playlist, ou `favorites`: as favoritas da pessoa."
+          schema: {$ref: "#/components/schemas/PlaylistId"}
         - name: Idempotency-Key
           in: header
           required: true
@@ -6536,12 +6659,13 @@ components:
       description: O ao vivo ou a estação da Jukebox; `null` fora deles.
       type: [object, "null"]
       additionalProperties: false
-      required: [kind, name, since_ms, on_air, vote]
+      required: [kind, name, since_ms, on_air, station_id, vote]
       properties:
         kind: {enum: [live, station]}
         name: {type: string, maxLength: 100}
         since_ms: {type: integer, minimum: 0}
         on_air: {type: boolean, description: "No ao vivo, o áudio está chegando; na estação, a música atual veio dela."}
+        station_id: {type: [string, "null"], description: "No ao vivo, o uuid da estação no diretório público, para a estrela da rádio; na estação, `null`."}
         vote:
           description: A votação aberta para trocar ou sair da rádio.
           type: [object, "null"]
@@ -6872,7 +6996,75 @@ components:
             track: {type: string}
             playlist: {type: string}
     PlaylistName: {type: string, minLength: 2, maxLength: 50}
+    PlaylistId: {type: string, pattern: "^([0-9a-f]{16}|favorites)$"}
     PlaylistItemId: {type: string, pattern: "^[0-9a-f]{16}$"}
+    PlaylistRevShown: {type: integer, minimum: 0, maximum: 1000000000, description: "0: as favoritas antes da primeira estrela."}
+    PlaylistDate: {type: [string, "null"], format: date-time, description: "`null`: as favoritas antes da primeira estrela."}
+    PlaylistSaved:
+      description: Uma música de uma playlist da própria pessoa.
+      type: object
+      additionalProperties: false
+      required: [playlist_id, item_id]
+      properties:
+        playlist_id: {$ref: "#/components/schemas/PlaylistId"}
+        item_id: {$ref: "#/components/schemas/PlaylistItemId"}
+    PlaylistRemoved:
+      description: O que saiu, na ordem em que saiu.
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [item_id, ref, before_id]
+        properties:
+          item_id: {$ref: "#/components/schemas/PlaylistItemId"}
+          ref: {type: [string, "null"], pattern: "^[A-Za-z0-9_-]{1,64}$", description: "Para o `add` que desfaz; `null`: não dá para desfazer."}
+          before_id:
+            description: "A música que vinha logo depois quando esta saiu; `null`: era a última."
+            oneOf:
+              - $ref: "#/components/schemas/PlaylistItemId"
+              - type: "null"
+    FavoriteStar:
+      type: object
+      additionalProperties: false
+      required: ["on"]
+      properties:
+        on: {type: boolean}
+        ref: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+        track_id: {$ref: "#/components/schemas/PlayerSongId"}
+        from: {$ref: "#/components/schemas/PlaylistSaved"}
+      oneOf:
+        - required: [ref]
+        - required: [track_id]
+        - required: [from]
+    FavoriteStarred:
+      type: object
+      additionalProperties: false
+      required: ["on", id, rev, count]
+      properties:
+        on: {type: boolean}
+        id: {const: favorites}
+        rev: {$ref: "#/components/schemas/PlaylistRevShown"}
+        count: {type: integer, minimum: 0}
+        removed: {$ref: "#/components/schemas/PlaylistRemoved"}
+    FavoritesCheck:
+      type: object
+      additionalProperties: false
+      properties:
+        track_ids: {type: array, maxItems: 200, uniqueItems: true, items: {$ref: "#/components/schemas/PlayerSongId"}}
+        refs: {type: array, maxItems: 300, uniqueItems: true, items: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}}
+      anyOf:
+        - required: [track_ids]
+          properties: {track_ids: {type: array, minItems: 1}}
+        - required: [refs]
+          properties: {refs: {type: array, minItems: 1}}
+    FavoritesChecked:
+      type: object
+      additionalProperties: false
+      required: [rev, track_ids, refs]
+      properties:
+        rev: {$ref: "#/components/schemas/PlaylistRevShown"}
+        track_ids: {type: array, items: {$ref: "#/components/schemas/PlayerSongId"}}
+        refs: {type: array, items: {type: string}}
     PlaylistRev: {type: integer, minimum: 1, maximum: 1000000000, description: "A versão da playlist: um inteiro, nunca um objeto."}
     PlaylistCreate:
       type: object
@@ -6906,10 +7098,22 @@ components:
                   name: {type: string}
               - type: object
                 additionalProperties: false
-                required: [op, ref]
+                description: "Uma música, por exatamente um de `ref`, `track_id` e `from`."
+                required: [op]
                 properties:
                   op: {const: add}
-                  ref: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$", description: "De `/player/search` ou `/player/resolve`; a música entra no fim."}
+                  ref: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$", description: "De `/player/search`, de `/player/resolve` ou de `removed`."}
+                  track_id: {$ref: "#/components/schemas/PlayerSongId"}
+                  from: {$ref: "#/components/schemas/PlaylistSaved"}
+                  before_id:
+                    description: "A música que fica logo depois; `null` ou ausente: o fim."
+                    oneOf:
+                      - $ref: "#/components/schemas/PlaylistItemId"
+                      - type: "null"
+                oneOf:
+                  - required: [ref]
+                  - required: [track_id]
+                  - required: [from]
               - type: object
                 additionalProperties: false
                 required: [op, item_id]
@@ -6934,20 +7138,23 @@ components:
         replace: {type: boolean, default: false}
         leave_radio: {type: boolean, default: false}
         expected_queue: {$ref: "#/components/schemas/PlayerQueueVersion"}
+        items: {type: array, minItems: 1, maxItems: 300, uniqueItems: true, description: "Só estas músicas, nesta ordem; ausente: a playlist inteira.", items: {$ref: "#/components/schemas/PlaylistItemId"}}
     PlaylistSummary:
       type: object
       additionalProperties: false
-      required: [id, name, rev, created_at, updated_at, count, duration_ms, cover_item]
+      required: [id, name, favorites, rev, created_at, updated_at, count, duration_ms, cover_items]
       properties:
-        id: {type: string, pattern: "^[0-9a-f]{16}$"}
+        id: {$ref: "#/components/schemas/PlaylistId"}
+        favorites: {type: boolean, description: "É a playlist da estrela: uma por pessoa, sem renomear nem apagar."}
         name: {$ref: "#/components/schemas/PlaylistName"}
-        rev: {$ref: "#/components/schemas/PlaylistRev"}
-        created_at: {type: string, format: date-time}
-        updated_at: {type: string, format: date-time}
+        rev: {$ref: "#/components/schemas/PlaylistRevShown"}
+        created_at: {$ref: "#/components/schemas/PlaylistDate"}
+        updated_at: {$ref: "#/components/schemas/PlaylistDate"}
         count: {type: integer, minimum: 0}
         duration_ms: {type: integer, minimum: 0, description: "A soma; uma transmissão ao vivo conta zero."}
-        cover_item:
-          description: O `item_id` da primeira música com capa.
+        cover_items: {type: array, maxItems: 4, description: "O `item_id` das primeiras músicas com capas diferentes.", items: {$ref: "#/components/schemas/PlaylistItemId"}}
+        has_item:
+          description: "Só quando a lista é pedida com uma música: o `item_id` dela nesta playlist, ou `null`."
           oneOf:
             - $ref: "#/components/schemas/PlaylistItemId"
             - type: "null"
@@ -6962,7 +7169,7 @@ components:
           additionalProperties: false
           required: [playlists, items]
           properties:
-            playlists: {type: integer, minimum: 1, description: Quantas playlists cada pessoa pode ter.}
+            playlists: {type: integer, minimum: 1, description: "Quantas playlists cada pessoa pode ter, sem contar as favoritas."}
             items: {type: integer, minimum: 1, description: Quantas músicas cabem numa playlist.}
     PlaylistImported:
       type: object
@@ -6975,27 +7182,44 @@ components:
     UserPlaylist:
       type: object
       additionalProperties: false
-      required: [id, name, rev, created_at, updated_at, items]
+      required: [id, name, favorites, rev, created_at, updated_at, items]
       properties:
-        id: {type: string, pattern: "^[0-9a-f]{16}$"}
+        id: {$ref: "#/components/schemas/PlaylistId"}
+        favorites: {type: boolean, description: "É a playlist da estrela: uma por pessoa, sem renomear nem apagar."}
         name: {$ref: "#/components/schemas/PlaylistName"}
-        rev: {$ref: "#/components/schemas/PlaylistRev"}
-        created_at: {type: string, format: date-time}
-        updated_at: {type: string, format: date-time}
+        rev: {$ref: "#/components/schemas/PlaylistRevShown"}
+        created_at: {$ref: "#/components/schemas/PlaylistDate"}
+        updated_at: {$ref: "#/components/schemas/PlaylistDate"}
         items:
           type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [item_id, source, title, author, duration_ms, url, has_cover]
-            properties:
-              item_id: {$ref: "#/components/schemas/PlaylistItemId"}
-              source: {type: string}
-              title: {type: string, description: Pode vir vazio.}
-              author: {type: string, description: Pode vir vazio.}
-              duration_ms: {type: [integer, "null"], minimum: 0, description: "`null`: transmissão ao vivo."}
-              url: {type: [string, "null"], description: "`null`: o link guardado não vale mais, e a música não toca."}
-              has_cover: {type: boolean}
+          items: {$ref: "#/components/schemas/PlaylistSong"}
+    PlaylistChanged:
+      type: object
+      additionalProperties: false
+      required: [id, name, favorites, rev, created_at, updated_at, items, removed]
+      properties:
+        id: {$ref: "#/components/schemas/PlaylistId"}
+        favorites: {type: boolean, description: "É a playlist da estrela: uma por pessoa, sem renomear nem apagar."}
+        name: {$ref: "#/components/schemas/PlaylistName"}
+        rev: {$ref: "#/components/schemas/PlaylistRevShown"}
+        created_at: {$ref: "#/components/schemas/PlaylistDate"}
+        updated_at: {$ref: "#/components/schemas/PlaylistDate"}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/PlaylistSong"}
+        removed: {$ref: "#/components/schemas/PlaylistRemoved"}
+    PlaylistSong:
+      type: object
+      additionalProperties: false
+      required: [item_id, source, title, author, duration_ms, url, has_cover]
+      properties:
+        item_id: {$ref: "#/components/schemas/PlaylistItemId"}
+        source: {type: string}
+        title: {type: string, description: Pode vir vazio.}
+        author: {type: string, description: Pode vir vazio.}
+        duration_ms: {type: [integer, "null"], minimum: 0, description: "`null`: transmissão ao vivo."}
+        url: {type: [string, "null"], description: "`null`: o link guardado não vale mais, e a música não toca."}
+        has_cover: {type: boolean}
     PlaylistsExport:
       type: object
       additionalProperties: false
@@ -7006,19 +7230,20 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [id, name, rev, created_at, updated_at, items]
+            required: [id, name, favorites, rev, created_at, updated_at, items]
             properties:
-              id: {type: string, pattern: "^[0-9a-f]{16}$"}
+              id: {$ref: "#/components/schemas/PlaylistId"}
+              favorites: {type: boolean}
               name: {$ref: "#/components/schemas/PlaylistName"}
-              rev: {$ref: "#/components/schemas/PlaylistRev"}
-              created_at: {type: string, format: date-time}
-              updated_at: {type: string, format: date-time}
+              rev: {$ref: "#/components/schemas/PlaylistRevShown"}
+              created_at: {$ref: "#/components/schemas/PlaylistDate"}
+              updated_at: {$ref: "#/components/schemas/PlaylistDate"}
               items:
                 type: array
                 items:
                   type: object
                   additionalProperties: false
-                  required: [item_id, source, title, author, duration_ms, url, cover_url]
+                  required: [item_id, source, title, author, duration_ms, url, cover_url, isrc]
                   properties:
                     item_id: {$ref: "#/components/schemas/PlaylistItemId"}
                     source: {type: string}
@@ -7027,6 +7252,7 @@ components:
                     duration_ms: {type: [integer, "null"], minimum: 0}
                     url: {type: string}
                     cover_url: {type: [string, "null"]}
+                    isrc: {type: [string, "null"], pattern: "^[A-Z0-9]{12}$", description: O código da gravação.}
     PlayerError:
       type: object
       additionalProperties: false

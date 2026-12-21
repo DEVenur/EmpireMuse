@@ -44,3 +44,16 @@ def test_the_title_loses_what_cannot_be_seen_and_a_long_one_is_cut():
     item = item_of(track)
 
     assert item.title.startswith("Música x") and len(item.title) <= 100 and item.author == ""
+
+
+@pytest.mark.parametrize(
+    ("isrc", "kept"), [("BRABC2600001", "BRABC2600001"), ('BRABC26"0001', None), ({"$ne": 1}, None)]
+)
+def test_the_recording_code_is_saved_only_when_valid_and_never_shown(isrc, kept):
+    track = found(LINKS["spotify"])
+    track.info["isrc"] = isrc
+
+    item = item_of(track)
+
+    assert (item.isrc, track_of(item, 1).info.get("isrc")) == (kept, kept)
+    assert "isrc" not in item_fields(item)

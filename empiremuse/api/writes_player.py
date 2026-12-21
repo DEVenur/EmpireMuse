@@ -99,7 +99,6 @@ ACTIONS: dict[str, Schema] = {
     "stop": _schema(**SONG),
 }
 PLACE: dict[str, Check] = {"replace": _flag, "leave_radio": _flag, "expected_queue": _version}
-PLAY = _schema(PLACE)
 ENQUEUE = _schema({"now": _flag, **PLACE}, items=_items)
 
 
@@ -141,7 +140,7 @@ def parse_action(body: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     return op, args
 
 
-def _placement(args: Mapping[str, Any]) -> Placement:
+def placement_of(args: Mapping[str, Any]) -> Placement:
     placement = Placement(**args)
     if placement.replace and placement.expected_queue is None:
         raise validation_failed("expected_queue")
@@ -153,12 +152,7 @@ def parse_enqueue(body: Mapping[str, Any]) -> Enqueue:
     refs = tuple(item["ref"] for item in args.pop("items"))
     if args.get("now") and (args.get("replace") or len(refs) != 1):
         raise validation_failed("now")
-    return Enqueue(refs, _placement(args))
-
-
-def parse_play(body: Mapping[str, Any]) -> Placement:
-    """Tocar uma playlist: no fim da fila ou, com ``replace``, no lugar dela."""
-    return _placement(checked(body, PLAY))
+    return Enqueue(refs, placement_of(args))
 
 
 QUERY_MIN, QUERY_MAX, MAX_ENGINES = 2, 120, 4

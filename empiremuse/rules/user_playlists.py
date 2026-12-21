@@ -2,15 +2,22 @@
 
 O documento vem do banco, então é lido como texto de fora: o que não tem a forma certa sai e nada dele decide o que o bot toca. Quem toca
 passa cada ``url`` de novo por ``rules/player_links``. ``rev`` começa em 1 e sobe a cada mudança.
+
+As favoritas (a estrela) são uma playlist comum, uma por pessoa, com nome fixo e cada música uma vez só. Fora do banco o id delas é a
+palavra ``favorites``; o do banco (``favorites_key``) sai do id da pessoa e por isso a identificaria: só ``utils/user_playlists`` o usa.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, NamedTuple, Optional, Union
 
+from empiremuse.rules.isrc import valid_isrc
+from empiremuse.rules.player_links import read_track_link
 from empiremuse.rules.text import visible_text
 
 NAME_MIN, NAME_MAX = 2, 50
@@ -19,8 +26,10 @@ DEFAULT_ITEMS, MAX_ITEMS = 200, 500  # o documento inteiro tem de caber no do Mo
 MAX_OPS = 50
 REV_MAX = 10**9
 AT_MAX = 253_402_300_799_999  # o fim do ano 9999, a última data que se escreve
+FAVORITES, FAVORITES_NAME = "favorites", "Minhas favoritas"
 
 _ID = re.compile(r"[0-9a-f]{16}", re.ASCII)
+_OPTIONAL = ("cover_url", "isrc")  # sem valor, não vão para o documento
 
 
 @dataclass(frozen=True)
@@ -34,6 +43,7 @@ class Item:
     duration_ms: Optional[int]  # ``None``: transmissão ao vivo
     url: str
     cover_url: Optional[str] = None
+    isrc: Optional[str] = None  # o código da gravação, só para achar a mesma música ao tocar: nunca vai para a tela
 
 
 @dataclass(frozen=True)
@@ -41,9 +51,16 @@ class Playlist:
     id: str
     name: str
     items: tuple[Item, ...]
-    rev: int
+    rev: int  # 0: as favoritas antes da primeira estrela, que não estão no banco
     created_at: int  # epoch em milissegundos, como ``updated_at``
     updated_at: int
+
+    @property
+    def favorites(self) -> bool:
+        return self.id == FAVORITES
+
+
+NO_FAVORITES = Playlist(FAVORITES, FAVORITES_NAME, (), 0, 0, 0)
 
 
 class Limits(NamedTuple):
@@ -57,6 +74,7 @@ class Rename(NamedTuple):
 
 class Add(NamedTuple):
     item: Item
+    before_id: Optional[str] = None  # ``None``: o fim
 
 
 class Remove(NamedTuple):
@@ -71,16 +89,46 @@ class Move(NamedTuple):
 Op = Union[Rename, Add, Remove, Move]
 
 
+class Removed(NamedTuple):
+    item: Item
+    before_id: Optional[str]  # a música que vinha depois dela quando ela saiu; ``None``: era a última
+
+
+class Changed(NamedTuple):
+    """A playlist depois das mudanças e o que saiu dela, na ordem em que saiu."""
+
+    playlist: Playlist
+    removed: tuple[Removed, ...] = ()
+
+
 class PlaylistFull(Exception):
     """A mudança passa do limite de músicas."""
 
 
 class ItemMissing(Exception):
-    """A mudança fala de uma música que a playlist não tem."""
+    """A mudança fala de uma música que a playlist não tem. ``field``: o campo do pedido que a trouxe."""
+
+    def __init__(self, field: str = "item_id") -> None:
+        super().__init__("item missing")
+        self.field = field
+
+
+def favorites_key(owner: Union[int, str]) -> str:
+    """O ``_id`` das favoritas no banco. Sai do id público da pessoa: nunca vai para resposta, caminho ou log."""
+    return hashlib.sha256(f"{FAVORITES}:{owner}".encode()).hexdigest()[:16]
+
+
+def new_id() -> str:
+    return secrets.token_hex(8)
 
 
 def is_id(value: Any) -> bool:
     return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+def is_playlist_id(value: Any) -> bool:
+    """O id como a API o recebe: o de uma playlist comum ou a palavra das favoritas."""
+    return value == FAVORITES or is_id(value)
 
 
 def is_rev(value: Any) -> bool:
@@ -152,6 +200,7 @@ def _read_item(raw: Any) -> Optional[Item]:
         _count(raw.get("duration_ms")),
         _text(raw.get("url")),
         _text(raw.get("cover_url")) or None,
+        valid_isrc(raw.get("isrc")),
     )
 
 
@@ -168,12 +217,21 @@ def from_doc(doc: Any) -> Optional[Playlist]:
     )
 
 
+def favorites_from_doc(doc: Any) -> Optional[Playlist]:
+    """As favoritas do documento; ``None`` se ele está estragado: regravá-lo perderia o que não foi lido."""
+    playlist = from_doc(doc)
+    if playlist is None or not isinstance(doc.get("items"), list) or len(playlist.items) != len(doc["items"]):
+        return None
+    return replace(playlist, id=FAVORITES, name=FAVORITES_NAME)
+
+
 def to_doc(playlist: Playlist, owner: str) -> dict[str, Any]:
     items = [
-        {name: value for name, value in asdict(item).items() if name != "cover_url" or value} for item in playlist.items
+        {name: value for name, value in asdict(item).items() if name not in _OPTIONAL or value}
+        for item in playlist.items
     ]
     return {
-        "_id": playlist.id,
+        "_id": favorites_key(owner) if playlist.favorites else playlist.id,
         "owner": owner,
         "name": playlist.name,
         "items": items,
@@ -186,33 +244,71 @@ def to_doc(playlist: Playlist, owner: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------- mudanças
 
 
-def _place(items: list[Item], item_id: Optional[str]) -> int:
+def song_link(item: Item) -> Optional[str]:
+    """O link que diz se duas músicas guardadas são a mesma; ``None`` no que não vale mais."""
+    link = read_track_link(item.url)
+    return link.url if link is not None else None
+
+
+def _place(items: list[Item], item_id: Optional[str], field: str = "item_id") -> int:
     if item_id is None:
         return len(items)
     for index, item in enumerate(items):
         if item.item_id == item_id:
             return index
-    raise ItemMissing
+    raise ItemMissing(field)
 
 
-def apply_ops(playlist: Playlist, ops: Sequence[Op], limit: int) -> Playlist:
+def _put(items: list[Item], op: Add, limit: int) -> Item:
+    """A música volta com o id que tinha, se ele está livre: desfazer várias, da última à primeira, acha o lugar de cada uma."""
+    if len(items) >= limit:
+        raise PlaylistFull
+    place = _place(items, op.before_id, "before_id")
+    taken = any(item.item_id == op.item.item_id for item in items)
+    items.insert(place, new := replace(op.item, item_id=new_id()) if taken else op.item)
+    return new
+
+
+def _take(items: list[Item], item_id: str) -> Removed:
+    place = _place(items, item_id)
+    item = items.pop(place)
+    return Removed(item, items[place].item_id if place < len(items) else None)
+
+
+def _move(items: list[Item], op: Move) -> None:
+    place = _place(items, op.item_id)
+    if op.item_id != op.before_id:  # antes dela mesma: fica onde está
+        moved = items.pop(place)
+        items.insert(_place(items, op.before_id), moved)
+
+
+def apply_ops(playlist: Playlist, ops: Sequence[Op], limit: int) -> Changed:
     """``playlist`` com todas as mudanças, na ordem, ou nenhuma (exceção).
 
-    O limite vale para o resultado de cada ``Add``: quem já está acima dele (a configuração baixou) só não acrescenta.
+    O limite vale para o resultado de cada ``Add``: quem já está acima dele (a configuração baixou) só não acrescenta. Nas favoritas, pôr
+    a música que já está nelas não muda nada.
     """
-    name, items = playlist.name, list(playlist.items)
+    name, items, removed = playlist.name, list(playlist.items), []
+    links = {item.item_id: song_link(item) for item in items} if playlist.favorites else {}
     for op in ops:
         if isinstance(op, Rename):
             name = op.name
         elif isinstance(op, Add):
-            if len(items) >= limit:
-                raise PlaylistFull
-            items.append(op.item)
+            link = song_link(op.item) if playlist.favorites else None
+            if link is not None and link in links.values():
+                continue
+            links[_put(items, op, limit).item_id] = link
         elif isinstance(op, Remove):
-            del items[_place(items, op.item_id)]
-        elif op.item_id != op.before_id:
-            moved = items.pop(_place(items, op.item_id))
-            items.insert(_place(items, op.before_id), moved)
+            removed.append(_take(items, op.item_id))
+            links.pop(op.item_id, None)
         else:
-            _place(items, op.item_id)  # antes dela mesma: fica onde está
-    return replace(playlist, name=name, items=tuple(items))
+            _move(items, op)
+    return Changed(replace(playlist, name=name, items=tuple(items)), tuple(removed))
+
+
+def star_ops(favorites: Playlist, item: Item, on: bool) -> list[Op]:
+    """Pôr ou tirar a estrela da música de ``item``; tirar leva todas as que têm o link dela."""
+    if on:
+        return [Add(item)]
+    link = song_link(item)
+    return [Remove(kept.item_id) for kept in favorites.items if link is not None and song_link(kept) == link]

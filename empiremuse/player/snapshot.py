@@ -15,6 +15,7 @@ from empiremuse.player.authority import Door, EndAction, Standing, control_power
 from empiremuse.player.call import Call, call_has_dj, read_standing
 from empiremuse.player.service import in_radio, nothing_on, track_id_of
 from empiremuse.player.votes import call_listeners, nothing_before
+from empiremuse.rules.radio_stations import valid_uuid
 from empiremuse.rules.skip_vote import Action, eligible_voters, recount, tally, votes_needed
 from empiremuse.rules.text import clean_legacy_text, has_control_or_format, stored_text, visible_text
 from empiremuse.rules.usage import clean_text
@@ -210,11 +211,13 @@ def _radio(pool: Any, player: Any) -> Optional[dict[str, Any]]:
             "name": _stored(live.name),
             "since_ms": int(live.since * 1000),
             "on_air": bool(live.on_air),
+            "station_id": live.uuid if valid_uuid(live.uuid) else None,
             "vote": vote and {"votes": vote.votes, "needed": vote.needed, "expires_ms": int(vote.expires_at * 1000)},
         }
     if (station := jukebox.station_view(player)) is not None:
         name, since = plain(station.name), int(station.since * 1000)
-        return {"kind": "station", "name": name, "since_ms": since, "on_air": bool(station.playing), "vote": None}
+        on_air = bool(station.playing)  # a estação do servidor e o gênero não têm id no diretório público
+        return {"kind": "station", "name": name, "since_ms": since, "on_air": on_air, "station_id": None, "vote": None}
     return None
 
 
