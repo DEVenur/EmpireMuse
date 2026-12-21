@@ -137,6 +137,7 @@ class LavalinkPlayer(
         self._session_resuming = kwargs.pop("session_resuming", False)
         self._last_channel: Optional[disnake.VoiceChannel] = None
         self._last_channel_id: Optional[int] = None
+        self.joined_at: Optional[float] = None  # quando um pedido conectou o player (relógio do serviço)
         self._rpc_update_task: Optional[asyncio.Task] = None
         self._new_node_task: Optional[asyncio.Task] = None
         self._queue_updater_task: Optional[asyncio.Task] = None

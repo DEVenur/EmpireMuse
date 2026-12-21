@@ -7,16 +7,35 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 MAX_QUEUE_TECHNICAL = 2000
 UNDO_WINDOW_S = 30
 
 
+def queue_limit(option: int, *, owner: bool = False) -> int:
+    """Quantas músicas a fila aceita. ``option``: ``QUEUE_MAX_ENTRIES`` (0 = sem opção)."""
+    return MAX_QUEUE_TECHNICAL if owner or option <= 0 else min(option, MAX_QUEUE_TECHNICAL)
+
+
 def queue_room(length: int, option: int, *, owner: bool = False) -> int:
-    """Quantas músicas ainda entram numa fila de ``length``. ``option``: ``QUEUE_MAX_ENTRIES`` (0 = sem opção)."""
-    limit = MAX_QUEUE_TECHNICAL if owner or option <= 0 else min(option, MAX_QUEUE_TECHNICAL)
-    return max(0, limit - length)
+    """Quantas músicas ainda entram numa fila de ``length``."""
+    return max(0, queue_limit(option, owner=owner) - length)
+
+
+def arrange(
+    queue: Sequence[Any], tracks: Sequence[Any], index: Optional[int], limit: int, *, may_move: bool
+) -> tuple[list[Any], list[Any]]:
+    """A fila com ``tracks`` a partir de ``index`` (``None``: o fim), até ``limit``, e as que entraram. Uma música que já está na fila só
+    muda de lugar com ``may_move``; sem isso ela fica onde está e não conta."""
+    waiting = {track.unique_id for track in queue}
+    chosen = [track for track in tracks if may_move or track.unique_id not in waiting]
+    room = limit - len(waiting.difference(track.unique_id for track in chosen))
+    chosen = chosen[: max(0, room)]
+    ids = {track.unique_id for track in chosen}
+    rest = [track for track in queue if track.unique_id not in ids]
+    at = len(rest) if index is None else min(index, len(rest))
+    return rest[:at] + chosen + rest[at:], chosen
 
 
 def owns(track: Any, user_id: int) -> bool:

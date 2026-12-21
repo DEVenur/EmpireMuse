@@ -531,11 +531,11 @@ class JukeboxRadio(JukeboxStationMixin):
         decision = gate(await self._actor(member, player), self.state_of(player), Target.LIVE)
         return decision.decision is Decision.VOTE and self._needed(player) > 1
 
-    async def leave_for_music(self, inter: Any, player: Any) -> None:
+    async def leave_for_music(self, member: Any, player: Any) -> None:
         """O ponto único de interceptação do pedido de música em R (§2.2): DJ sai na hora; membro abre o voto (plano B, Q3); modo restrito recusa.
 
         Volta normalmente quando o pedido pode seguir; ``Refused`` quando não pode (o voto foi aberto, ou a recusa)."""
-        member = player.guild.get_member(inter.author.id) or inter.author
+        member = player.guild.get_member(member.id) or member
         async with player.radio_lock:
             # antes do ``radio_mode``: ``forget`` zera o modo de um player destruído na espera do lock (Crivo S-2)
             if player.is_closing:

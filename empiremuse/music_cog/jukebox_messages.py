@@ -62,8 +62,7 @@ from empiremuse.music_cog.jukebox_state import JukeboxParseState, JukeboxState
 from empiremuse.utils.usage import label_for, usage_of
 from empiremuse.music_cog.jukebox_steps import (
     _pr_checks,
-    _pr_playlist,
-    _pr_single,
+    _pr_enqueue,
     _sr_empty_content,
     _sr_prepare_query,
     _sr_validate_channel,
@@ -458,28 +457,7 @@ class JukeboxMessagesMixin:
         if req.stopped:
             return
 
-        if not isinstance(req.tracks, list):
-            await _pr_playlist(self, req)
-
-        else:
-            await _pr_single(self, req)
-
-        if not req.player.is_connected:
-            guild = self.bot.get_guild(req.message.guild.id) or req.message.guild
-            await self.do_connect(
-                req.message,
-                channel=guild.get_channel(req.message.author.voice.channel.id) or req.message.author.voice.channel,
-                check_other_bots_in_vc=req.data["check_other_bots_in_vc"],
-                bot=self.bot,
-                me=guild.me,
-            )
-
-        if not req.player.current:
-            await req.player.process_next()
-        else:
-            await req.player.update_message()
-
-        await accept_dj(req.message)
+        await _pr_enqueue(self, req)
 
         await asyncio.sleep(1)
 

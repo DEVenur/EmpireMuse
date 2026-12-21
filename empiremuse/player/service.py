@@ -36,6 +36,7 @@ from empiremuse.player.authority import (
 )
 from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
 from empiremuse.player.control_lock import LockBusy, OnWait
+from empiremuse.player.enqueue import EnqueueOps
 from empiremuse.player.queue_ops import QueueOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
@@ -51,7 +52,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LOCK_WAIT_S = 2.0
-BUCKETS = {"end": (4, 13), "pause": (2, 7), "seek": (2, 10), "loop": (3, 5), "autoplay": (2, 15), "queue": (2, 15)}
+BUCKETS = {
+    "end": (4, 13),
+    "pause": (2, 7),
+    "seek": (2, 10),
+    "loop": (3, 5),
+    "autoplay": (2, 15),
+    "queue": (2, 15),
+    "enqueue": (3, 12),
+}
 SERVER_BUCKETS = frozenset({"queue"})  # um contador por servidor, não por pessoa
 VOTE_ORDER = (EndAction.STOP, EndAction.SKIP, EndAction.BACK)
 
@@ -88,6 +97,7 @@ SPECS = {
     "volume": Spec(on_song=False),  # o intervalo do volume fica no cog (exceção da tabela I1b)
     "stop": Spec(needs_song=False, bot_away=True, dj_any_song=True),
     "name_dj": Spec(needs_song=False, on_song=False),
+    "enqueue": Spec(needs_song=False, bucket="enqueue", on_song=False),  # palco e carregamento: só o "tocar agora"
     "queue_remove": Spec(needs_song=False, on_song=False),
     "queue_shuffle": Spec(needs_song=False, bucket="queue", on_song=False),
     "queue_clear": Spec(needs_song=False, locked=True, bucket="queue", on_song=False),
@@ -141,11 +151,12 @@ def in_radio(player: Any) -> bool:
     return getattr(player, "radio_mode", None) is not None
 
 
-class PlayerControlService(QueueOps):
+class PlayerControlService(QueueOps, EnqueueOps):
     def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
         self.pool = pool
         self.now = now
         self._in_flight: set[tuple[int, int]] = set()
+        self._creating: dict[int, asyncio.Lock] = {}
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
 
@@ -160,9 +171,12 @@ class PlayerControlService(QueueOps):
         expected_track: Optional[str] = None,
         expected_queue: Optional[str] = None,
         on_wait: OnWait = None,
+        found: Optional[Call | str] = None,
     ) -> Result:
         spec = SPECS[op]
-        found = resolve_call(self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id, bot_away=spec.bot_away)
+        found = found or resolve_call(
+            self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id, bot_away=spec.bot_away
+        )
         if isinstance(found, str):
             return Refused(found)
         key = (found.guild_id, actor.user_id)

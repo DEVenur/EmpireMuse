@@ -475,11 +475,11 @@ async def test_a_music_request_in_radio_mode_leaves_directly_for_a_dj_and_votes_
     player = world.player(creator=10 if is_dj else 99)
     await world.radio.request_live(world.inter(world.members[10]), UUID)  # ocioso: entra direto
     if is_dj:
-        await world.radio.leave_for_music(world.inter(world.members[10]), player)
+        await world.radio.leave_for_music(world.members[10], player)
         assert player.radio_mode is None and world.relay.revoked == ["tok1"]
         return
     with pytest.raises(Refused) as refused:
-        await world.radio.leave_for_music(world.inter(world.members[10]), player)
+        await world.radio.leave_for_music(world.members[10], player)
     assert refused.value.key == "jukebox.radio.vote.opened"
     assert player.radio_mode is not None and player.radio_vote.target.value == "leave"
 

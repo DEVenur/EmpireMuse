@@ -102,62 +102,40 @@ class PlayerLifecycleMixin:
         if player:
             self._schedule_privacy_rerender(player)
 
-    async def process_music(
-        self,
-        inter: Union[
-            disnake.Message,
-            disnake.MessageInteraction,
-            disnake.ApplicationCommandInteraction,
-            CustomContext,
-            disnake.ModalInteraction,
-        ],
-        player: LavalinkPlayer,
-        force_play: str = "no",
-        ephemeral=True,
-        log_text="",
-        emoji="",
-        warn_message: str = "",
-        user_data: dict = None,
-        reg_query: dict = None,
-        user_read_at: float = None,
+    @staticmethod
+    def log_request(
+        player: LavalinkPlayer, inter, placed: str, *, text: str, emoji: str, ephemeral: bool, warning: str
     ):
-        # antes de qualquer espera. Com ``user_data`` vale a hora em que quem chamou o leu (``None`` = desconhecida, falha fechado)
-        read_at = user_read_at if user_data else self.bot.pool.erasure_tombstones.now()
-
+        """O que o player diz do pedido que acabou de entrar na fila, antes de tocar."""
         if not player.current:
-            if warn_message:
-                player.set_command_log(emoji="⚠️", text=warn_message)
-            await player.process_next()
-        elif force_play == "yes":
+            if warning:
+                player.set_command_log(emoji="⚠️", text=warning)
+        elif placed == "now":
             player.set_command_log(
                 emoji="▶️", text=f"{inter.author.mention} adicionou a música atual para tocar imediatamente."
             )
-            await player.track_end()
-            await player.process_next()
-        # elif player.current.autoplay:
-        #    player.set_command_log(text=log_text, emoji=emoji)
-        #    await player.track_end()
-        #    await player.process_next()
-        else:
-            if ephemeral:
-                player.set_command_log(text=log_text, emoji=emoji)
-            player.update = True
+        elif ephemeral:
+            player.set_command_log(text=text, emoji=emoji)
 
-        if reg_query and reg_query.get("url"):  # sem link não há o que tocar de novo
+    async def remember_request(self, user_id: int, reg_query: dict, read_at: float) -> None:
+        """Põe o pedido nas músicas recentes da pessoa. ``read_at``: a hora em que quem chamou leu o documento dela (``None`` =
+        desconhecida, falha fechado)."""
+        if not reg_query or not reg_query.get("url"):  # sem link não há o que tocar de novo
+            return
 
-            def remember(doc: dict) -> None:
-                try:
-                    doc["last_tracks"].remove(reg_query)
-                except ValueError:  # ainda não estava nas recentes
-                    pass
+        def remember(doc: dict) -> None:
+            try:
+                doc["last_tracks"].remove(reg_query)
+            except ValueError:  # ainda não estava nas recentes
+                pass
 
-                if len(doc["last_tracks"]) > 6:
-                    doc["last_tracks"].pop(0)
+            if len(doc["last_tracks"]) > 6:
+                doc["last_tracks"].pop(0)
 
-                doc["last_tracks"].append(reg_query)
+            doc["last_tracks"].append(reg_query)
 
-            # relido sob o lock do usuário (gancho a): um apagamento depois de ``read_at`` descarta, e o resto do documento não regride
-            await change_user_doc(self.bot, inter.author.id, remember, read_at=read_at)
+        # relido sob o lock do usuário (gancho a): um apagamento depois de ``read_at`` descarta, e o resto do documento não regride
+        await change_user_doc(self.bot, user_id, remember, read_at=read_at)
 
     async def create_player(
         self,
@@ -176,13 +154,41 @@ class PlayerLifecycleMixin:
         node: wavelink.Node = None,
         modal_message_id: int = None,
     ):
-        try:
-            return bot.music.players[guild.id]
-        except KeyError:
-            pass
+        """O player novo de um comando: o ``build_player`` com o que só o ``inter`` sabe (a mensagem que vira o player)."""
+        async with self.bot.pool.player_control.creating(guild.id):  # um player novo por vez no servidor
+            if (player := bot.music.players.get(guild.id)) is not None:
+                return player
+            player = await self.build_player(inter.author, bot, guild, channel, guild_data=guild_data, node=node)
 
+        if not player.static and player.text_channel:
+            if message_inter and inter.bot != bot:
+                player.message = message_inter
+            elif modal_message_id:
+                try:
+                    player.message = await player.text_channel.fetch_message(modal_message_id)
+                except Exception:
+                    pass
+
+            if not player.has_thread:
+                player.message = None
+            else:
+                await self.thread_jukebox(message_inter.thread, reopen=True, bot=bot)
+
+        return player
+
+    async def build_player(
+        self,
+        member: disnake.Member,
+        bot: BotCore,
+        guild: disnake.Guild,
+        channel: Union[disnake.TextChannel, disnake.VoiceChannel, disnake.Thread],
+        *,
+        guild_data: dict = None,
+        node: wavelink.Node = None,
+    ) -> LavalinkPlayer:
+        """Cria o player de ``bot`` para a call de ``member``, sem conectar. ``channel``: onde ele escreve se não há canal da Jukebox."""
         if not guild_data:
-            guild_data = await bot.get_data(inter.guild_id, db_name=DBModel.guilds)
+            guild_data = await bot.get_data(guild.id, db_name=DBModel.guilds)
 
         static_player = guild_data["player_controller"]
 
@@ -193,7 +199,7 @@ class PlayerLifecycleMixin:
         voice_status = resolve_voice_status(global_data)
 
         try:
-            vc = inter.author.voice.channel
+            vc = member.voice.channel
         except AttributeError:
             vc = None
 
@@ -231,12 +237,9 @@ class PlayerLifecycleMixin:
                     f" (servidor {vc.guild.id}, canal {vc.id})" if vc else "",
                     extra=guild_extra(vc.guild.id if vc else None),
                 )
-                await self.bot.update_global_data(inter.guild_id, global_data, db_name=DBModel.guilds)
+                await self.bot.update_global_data(guild.id, global_data, db_name=DBModel.guilds)
 
-        try:
-            guild_id = inter.guild.id
-        except AttributeError:
-            guild_id = inter.guild_id
+        guild_id = guild.id
 
         skins = await load_custom_skins(bot, guild_id, global_data)
 
@@ -250,7 +253,7 @@ class PlayerLifecycleMixin:
             except disnake.Forbidden:
                 pass
             except disnake.NotFound:
-                await self.reset_controller_db(inter.guild_id, guild_data, inter)
+                await self.reset_controller_db(guild.id, guild_data, bot=bot)
 
             allowed_channel = None
 
@@ -260,7 +263,7 @@ class PlayerLifecycleMixin:
 
                 if isinstance(ch, disnake.Thread):
                     if not ch.parent:
-                        await self.reset_controller_db(inter.guild_id, guild_data, inter)
+                        await self.reset_controller_db(guild.id, guild_data, bot=bot)
                         continue
 
                     channel_check = ch.parent
@@ -298,7 +301,7 @@ class PlayerLifecycleMixin:
         player: LavalinkPlayer = bot.music.get_player(
             guild_id=guild_id,
             cls=LavalinkPlayer,
-            player_creator=inter.author.id,
+            player_creator=member.id,
             guild=guild,
             channel=channel,
             last_message_id=guild_data["player_controller"]["message_id"],
@@ -347,20 +350,6 @@ class PlayerLifecycleMixin:
                     pass
                 elif player.static:
                     player.text_channel = None
-
-        if not player.static and player.text_channel:
-            if message_inter and inter.bot != bot:
-                player.message = message_inter
-            elif modal_message_id:
-                try:
-                    player.message = await player.text_channel.fetch_message(modal_message_id)
-                except Exception:
-                    pass
-
-            if not player.has_thread:
-                player.message = None
-            else:
-                await self.thread_jukebox(message_inter.thread, reopen=True, bot=bot)
 
         return player
 
@@ -687,16 +676,18 @@ class PlayerLifecycleMixin:
 
         return free_bots
 
-    async def reset_controller_db(self, guild_id: int, data: dict, inter: disnake.ApplicationCommandInteraction = None):
+    async def reset_controller_db(
+        self, guild_id: int, data: dict, inter: disnake.ApplicationCommandInteraction = None, *, bot=None
+    ):
         data["player_controller"]["channel"] = None
         data["player_controller"]["message_id"] = None
 
-        if inter:
+        if bot is None and inter:
             try:
                 bot = inter.music_bot
             except AttributeError:
                 bot = inter.bot
-        else:
+        elif bot is None:
             bot = self.bot
 
         try:

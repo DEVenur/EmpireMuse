@@ -7,6 +7,7 @@ e ``custom_skins_static`` (song-request). Os leitores entregam ao player o dicio
 """
 
 import base64
+import contextlib
 import copy
 import pickle
 from types import SimpleNamespace
@@ -256,7 +257,11 @@ async def chamar_create_player(global_data, escritas: list | None = None, contro
 
     bot = SimpleNamespace(
         music=SimpleNamespace(players={}, get_player=get_player),
-        pool=SimpleNamespace(check_skin=lambda skin: skin, check_static_skin=lambda skin: skin),
+        pool=SimpleNamespace(
+            check_skin=lambda skin: skin,
+            check_static_skin=lambda skin: skin,
+            player_control=SimpleNamespace(creating=lambda guild_id: contextlib.AsyncExitStack()),
+        ),
         get_global_data=get_global_data,
         update_global_data=update_global_data,
         default_prefix="!!",

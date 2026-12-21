@@ -11,6 +11,7 @@ from empiremuse.i18n import localized
 from empiremuse.utils.branding import asset_url
 from empiremuse.utils.client import BotCore
 from empiremuse.player.call import bot_channel
+from empiremuse.player.queue_rules import queue_limit
 from empiremuse.utils.music.checks import (
     drop_dj,
     check_voice,
@@ -510,33 +511,12 @@ class PlayEntryMixin:
     async def check_player_queue(
         self, user: disnake.User, bot: BotCore, guild_id: int, tracks: Union[list, LavalinkPlaylist] = None
     ):
-        count = self.bot.config["QUEUE_MAX_ENTRIES"]
-
-        try:
-            player: LavalinkPlayer = bot.music.players[guild_id]
-        except KeyError:
-            if count < 1:
-                return tracks
-            count += 1
-        else:
-            if count < 1:
-                return tracks
-            if len(player.queue) >= count and not (await bot.is_owner(user)):
-                raise GenericError(
-                    await guild_text(
-                        bot,
-                        bot.get_guild(guild_id),
-                        "legacy.play.queue_full",
-                        count=self.bot.config["QUEUE_MAX_ENTRIES"],
-                    )
-                )
-
-        if tracks:
-            if isinstance(tracks, list):
-                if not await bot.is_owner(user):
-                    tracks = tracks[:count]
-            else:
-                if not await bot.is_owner(user):
-                    tracks.tracks = tracks.tracks[:count]
+        """Recusa cedo, antes da busca, um pedido para uma fila que já está cheia. Quanto de ``tracks`` cabe é o ``enqueue`` que decide."""
+        player = bot.music.players.get(guild_id)
+        waiting = len(player.queue) if player is not None else 0
+        option = self.bot.config["QUEUE_MAX_ENTRIES"]
+        limit = queue_limit(option, owner=option > 0 and await bot.is_owner(user))
+        if waiting >= limit:
+            raise GenericError(await guild_text(bot, bot.get_guild(guild_id), "legacy.play.queue_full", count=limit))
 
         return tracks

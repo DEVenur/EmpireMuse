@@ -17,7 +17,6 @@ from empiremuse.utils.music.checks import (
     can_connect,
     check_pool_bots,
     check_channel_limit,
-    accept_dj,
     check_player_perm,
 )
 from empiremuse.utils.music.converters import (
@@ -188,27 +187,10 @@ class PlayCommandMixin(PlayMenusMixin, PlayResolveMixin, PlayEnqueueMixin):
             if await self._play_ensure_player(req):
                 return
 
-            if not isinstance(req.tracks, list):
-                self._play_enqueue_track(req)
+        elif await self._play_ensure_player(req):
+            return
 
-            else:
-                self._play_enqueue_tracks(req)
-
-        else:
-            if await self._play_ensure_player(req):
-                return
-
-            self._play_enqueue_playlist(req)
-
-            await self._play_playlist_artwork(req)
-
-            self._play_playlist_embed(req)
-
-        await self._play_reply(req)
-
-        await self._play_connect_and_process(req)
-
-        await accept_dj(req.inter)
+        await self._play_enqueue(req)
 
     @play.autocomplete("query")
     async def fav_add_autocomplete(self, inter: disnake.Interaction, query: str):

@@ -1,5 +1,7 @@
 """A fila no serviço: quem muda a dos outros (só o DJ de verdade), as próprias músicas e o desfazer de 30 s."""
 
+import random
+
 import pytest
 
 from empiremuse.player.results import Actor, Done, Refused
@@ -44,7 +46,8 @@ def queue_world(who="real_dj", **kw):
 @pytest.mark.parametrize("restricted", [False, True], ids=["free", "restricted"])
 @pytest.mark.parametrize("who", ["real_dj", "named", "requester", "creator", "self_promoted", "nobody"])
 @pytest.mark.parametrize("op", list(OPS))
-async def test_only_a_real_dj_changes_the_queue_of_others(op, who, restricted):
+async def test_only_a_real_dj_changes_the_queue_of_others(op, who, restricted, monkeypatch):
+    monkeypatch.setattr(random, "sample", lambda tracks, size: tracks[::-1])  # um sorteio pode repetir a ordem
     world = queue_world(who, restrict_mode=restricted)
     before = (queue_of(world), world.player.queue.version, set(world.player.dj))
     result = await OPS[op][0](world)

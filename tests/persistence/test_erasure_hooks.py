@@ -347,15 +347,8 @@ async def _registrar(mixin, mundo, *, user_data=None, user_read_at=None, reg_que
         )
 
     mixin.bot.get_global_data, mixin.bot.update_global_data = dados_globais, grava
-    player = SimpleNamespace(current=object(), set_command_log=Mock(), update=False)
-    inter = SimpleNamespace(author=SimpleNamespace(id=ALVO))
-    await mixin.process_music(
-        inter=inter,
-        player=player,
-        user_data=user_data,
-        user_read_at=user_read_at,
-        reg_query=reg_query,
-    )
+    read_at = user_read_at if user_data else mundo.pool.erasure_tombstones.now()
+    await mixin.remember_request(ALVO, reg_query, read_at)
 
 
 async def _ultimas(mundo):
@@ -532,14 +525,19 @@ async def test_play_command_captura_read_at_antes_da_primeira_espera_do_comando(
 
 
 @pytest.mark.asyncio
-async def test_play_enqueue_repassa_o_read_at_do_play_ao_process_music(mundo):
+async def test_play_enqueue_repassa_o_read_at_do_play_as_recentes(mundo):
     from empiremuse.cogs.music import Music
     from empiremuse.music_cog.play_state import PlayState
+    from empiremuse.player.results import Done
 
     cog = Music.__new__(Music)
-    cog.process_music = AsyncMock()
+    cog.remember_request, faixa = AsyncMock(), SimpleNamespace()
+    feito = Done("a", "1.1", False, {"placed": "queue", "added": 1, "skipped": 0, "tracks": [faixa]})
+    cog.bot = SimpleNamespace(
+        pool=SimpleNamespace(player_control=SimpleNamespace(enqueue=AsyncMock(return_value=feito)))
+    )
     req = PlayState(
-        inter=SimpleNamespace(),
+        inter=SimpleNamespace(author=SimpleNamespace(id=ALVO)),
         query="q",
         position=0,
         force_play="no",
@@ -549,13 +547,13 @@ async def test_play_enqueue_repassa_o_read_at_do_play_ao_process_music(mundo):
         server=None,
         manual_bot_choice="no",
     )
-    req.guild_data = {"check_other_bots_in_vc": False}
-    req.player = SimpleNamespace(is_connected=True)
+    req.guild, req.bot = SimpleNamespace(id=1), SimpleNamespace(user=SimpleNamespace(id=900))
+    req.tracks, req.player = faixa, SimpleNamespace(tr=None)
     req.user_data, req.user_read_at, req.reg_query = {"x": 1}, 123.5, {"name": "n", "url": "u"}
 
-    await cog._play_connect_and_process(req)
+    await cog._play_enqueue(req)
 
-    assert cog.process_music.await_args.kwargs["user_read_at"] == 123.5
+    cog.remember_request.assert_awaited_once_with(ALVO, {"name": "n", "url": "u"}, 123.5)
 
 
 @pytest.mark.asyncio

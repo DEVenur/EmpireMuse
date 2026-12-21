@@ -226,6 +226,7 @@ REPEAT = {
     "loop": lambda w, n: w.do.loop(ME, ("current", "queue", "off")[n % 3]),
     "autoplay": lambda w, n: w.do.autoplay(ME),
     "queue": lambda w, n: w.do.queue_shuffle(ME),
+    "enqueue": lambda w, n: w.do.enqueue(ME, [song(f"nova{n}")]),
 }
 
 

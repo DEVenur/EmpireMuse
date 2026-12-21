@@ -101,8 +101,6 @@ class PlayerControllerMixin:
 
                     await _pc_embed_track(self, req)
 
-                await accept_dj(req.interaction)
-
             except Exception as e:
                 self.bot.dispatch("interaction_player_error", req.interaction, e)
                 if not isinstance(e, GenericError):

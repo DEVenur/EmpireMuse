@@ -90,6 +90,11 @@ ROWS = {
         lambda w, a: w.do.queue_clear(a, track_ids=["d"]),
         "skip",
     ),
+    "enqueue": (
+        lambda cog, i: Music.readd_songs.callback(cog, i),
+        lambda w, a: w.do.enqueue(a, list(w.player.played), radio_epoch=0),
+        "skip",
+    ),
 }
 COMMANDS = {
     "vote_skip": Music.voteskip,
@@ -111,6 +116,7 @@ COMMANDS = {
     "queue_rotate": Music.rotate,
     "queue_clear": Music.clear,
     "clear_own": Music.clear,
+    "enqueue": Music.readd_songs,
 }
 
 
@@ -185,6 +191,8 @@ STATES += ["no_song", "radio", "radio_restricted", "bot_away", "stage", "youtube
 @pytest.mark.parametrize("state", STATES)
 @pytest.mark.parametrize("op", list(ROWS))
 async def test_same_actor_and_state_same_answer_by_command_and_service(op, state, monkeypatch):
+    if op == "enqueue" and state.startswith("radio"):
+        pytest.skip("o pedido no modo rádio passa antes pela confirmação, que tem os testes dela")
     monkeypatch.setattr(disnake.utils, "utcnow", lambda: NOW)
     monkeypatch.setattr(random, "sample", lambda tracks, size: tracks[::-1])
     command_world, service_world = build(state), build(state)

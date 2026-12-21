@@ -73,6 +73,18 @@ async def end_current(player: Any, action: EndAction, ui: Any = None) -> None:
         await end_song(player, ui)
 
 
+async def play_next(player: Any) -> None:
+    """Toca já a próxima da fila; a atual termina, sem se repetir."""
+    if player.current is None:
+        await player.process_next()
+        return
+    if player.loop == "current":
+        player.loop = False
+    player.current.info["extra"]["track_loops"] = 0
+    await player.track_end(ignore_track_loop=True)
+    await player.process_next()
+
+
 def find_in_queue(player: Any, track_id: str) -> Optional[tuple[Any, int, bool]]:
     """A música ``track_id`` na fila (ou nas sugestões do autoplay, se a fila está vazia): (música, posição, é do autoplay)."""
     source, autoplay = (player.queue, False) if player.queue else (player.queue_autoplay, True)

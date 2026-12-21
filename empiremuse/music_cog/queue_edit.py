@@ -4,10 +4,10 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
-from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.i18n import localized
-from empiremuse.player.results import Refused
+from empiremuse.player.results import Done, Refused
 from empiremuse.utils.music.checks import (
     check_voice,
     has_player,
@@ -109,7 +109,6 @@ class QueueEditMixin:
 
         await player.update_message()
 
-    @is_dj()
     @has_player()
     @check_voice()
     @pool_command(
@@ -122,7 +121,6 @@ class QueueEditMixin:
     async def readd_legacy(self, ctx: CustomContext):
         await self.readd_songs.callback(self=self, inter=ctx)
 
-    @is_dj()
     @has_player()
     @check_voice()
     @commands.slash_command(
@@ -153,28 +151,30 @@ class QueueEditMixin:
         if not player.played and not player.failed_tracks:
             raise GenericError(await guild_text(bot, inter.guild, "legacy.queue.no_played"))
 
-        qsize = len(player.played) + len(player.failed_tracks)
+        reply = Reply(self, inter)
 
-        player.played.reverse()
-        player.failed_tracks.reverse()
-        player.queue.extend(player.failed_tracks)
-        player.queue.extend(player.played)
-        player.played.clear()
-        player.failed_tracks.clear()
+        async def announce(done: Done) -> None:
+            await self.announce_readd(reply, player, done)
 
-        txt = [
-            await guild_text(bot, inter.guild, "legacy.queue.readded_log", count=qsize),
-            await guild_text(bot, inter.guild, "legacy.queue.readded_text", count=qsize, user=inter.author.mention),
-        ]
-
-        await self.interaction_message(inter, txt, emoji="🎶")
-
+        result = await control_of(self).enqueue(
+            actor_of(inter),
+            [*reversed(player.failed_tracks), *reversed(player.played)],
+            radio_epoch=player.radio_epoch,
+            announce=announce,
+            on_wait=reply.wait,
+        )
+        await finish(inter, player, result)
         await player.update_message()
 
-        if not player.current:
-            await player.process_next()
-        else:
-            await player.update_message()
+    async def announce_readd(self, reply: Reply, player: LavalinkPlayer, done: Done) -> None:
+        inter, qsize, note = reply.inter, done.fields["added"], placement_note(player.tr, done, player)
+        await reply.message(
+            [
+                player.tr("legacy.queue.readded_log", count=qsize),
+                player.tr("legacy.queue.readded_text", count=qsize, user=inter.author.mention) + note,
+            ],
+            emoji="🎶",
+        )
 
     @has_player()
     @check_voice()

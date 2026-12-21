@@ -143,7 +143,7 @@ só os atributos de núcleo (`emoji`, `name`, `desc_prefix`, `providers_info`, �
 | `jukebox_steps.py` | — | etapas `_sr_*` das mensagens da Jukebox e `_pr_*` da leitura do pedido |
 | `jukebox_state.py` | — | `JukeboxState` e `JukeboxParseState` |
 | `tracks.py` | `TracksMixin` | `get_partial_tracks`, `get_lavalink_tracks`, `get_tracks` |
-| `player_lifecycle.py` | `PlayerLifecycleMixin` | `process_music`, `create_player`, `player_vc_disconnect`, relatório de erros |
+| `player_lifecycle.py` | `PlayerLifecycleMixin` | `create_player` (o comando) e `build_player` (o núcleo sem `inter`), `log_request`, `remember_request`, `player_vc_disconnect`, relatório de erros |
 | `shared.py` | — | constantes e objetos de corpo de classe usados por mais de um mixin |
 
 O `/play` (KI-29b) é só o orquestrador: `PlayCommandMixin.play` cria um `PlayState` (as variáveis que eram locais do comando) e chama as etapas

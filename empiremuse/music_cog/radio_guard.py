@@ -227,7 +227,7 @@ async def _leave_radio(
             click, player, tr("jukebox.radio.leave.already_off" if alive else "jukebox.radio.player_closed"), alive
         )
     try:
-        await jukebox.leave_for_music(click, player)  # a porta de verdade, refeita sob o lock
+        await jukebox.leave_for_music(click.author, player)  # a porta de verdade, refeita sob o lock
     except Refused as refused:
         key, fields = refused.key, refused.fields
     else:

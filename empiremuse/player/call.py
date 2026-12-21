@@ -36,12 +36,14 @@ def choose_call(sightings: list[Sighting]) -> Optional[Sighting]:
 
 
 class Call(NamedTuple):
-    """O player achado. ``channel_id`` é a call do bot; ``None`` só no ``stop`` com o bot fora da call."""
+    """O player achado. ``channel_id`` é a call do bot; ``None`` só no ``stop`` com o bot fora da call. ``joining``: o bot
+    ainda vai entrar em ``channel_id``, a call de quem pediu."""
 
     bot: BotCore
     guild_id: int
     player: Any
     channel_id: Optional[int]
+    joining: bool = False
 
 
 class Place(NamedTuple):
@@ -64,17 +66,26 @@ def _players(bot: Any, guild_id: Optional[int]) -> list[tuple[int, Any]]:
     return [(gid, player) for gid, player in found if player is not None and getattr(player, "radio_id", None) is None]
 
 
-def _voice_channel(bot: Any, guild_id: int, user_id: int) -> Any:
+def voice_channel(bot: Any, guild_id: int, user_id: int) -> Any:
     guild = bot.get_guild(guild_id)
     member = guild.get_member(user_id) if guild is not None else None
     return getattr(getattr(member, "voice", None), "channel", None)
+
+
+def voice_guild(pool: BotPool, user_id: int) -> Optional[int]:
+    """O servidor em que a pessoa está numa call, visto pelos gateways (o painel não diz o servidor)."""
+    for bot in pool.get_all_bots():
+        for guild in bot.guilds if bot.user else ():
+            if voice_channel(bot, guild.id, user_id) is not None:
+                return guild.id
+    return None
 
 
 def _away(bots: list[Any], user_id: int, guild_id: Optional[int]) -> Optional[Call]:
     """O player vivo com o bot fora da call, para quem está em alguma call daquele servidor (só o ``stop`` aceita)."""
     for bot in bots:
         for gid, player in _players(bot, guild_id):
-            if bot.gateway_up(gid) and bot_channel(bot, gid) is None and _voice_channel(bot, gid, user_id) is not None:
+            if bot.gateway_up(gid) and bot_channel(bot, gid) is None and voice_channel(bot, gid, user_id) is not None:
                 return Call(bot, gid, player, None)
     return None
 
@@ -85,7 +96,7 @@ def away_player(pool: BotPool, guild_id: int, user_id: int) -> Optional[Call]:
     away = []
     for bot in sorted(pool.get_all_bots(), key=lambda b: b.identifier):
         if bot.user and (call := _away([bot], user_id, guild_id)) is not None:
-            away.append((call, _voice_channel(bot, guild_id, user_id).id))
+            away.append((call, voice_channel(bot, guild_id, user_id).id))
     for call, voice_id in away:
         if getattr(getattr(call.player, "last_channel", None), "id", None) == voice_id:
             return call
@@ -127,7 +138,7 @@ def resolve_call(
         return "bot_unavailable"
     if bot_away and bot_id is not None and (call := _away(bots, user_id, guild_id)) is not None:
         return call
-    if guild_id is not None and any(_voice_channel(bot, guild_id, user_id) is not None for bot in bots):
+    if guild_id is not None and any(voice_channel(bot, guild_id, user_id) is not None for bot in bots):
         return "no_player"
     return "not_in_voice"
 
@@ -135,13 +146,15 @@ def resolve_call(
 def look(call: Call, user_id: int) -> Union[Place, str]:
     """A pessoa e a call agora, se ela ainda está na call do player e o bot ainda a vê (``still_in_call`` do contrato); senão, o código.
     Lido dentro do lock antes de cada efeito, e de novo depois da resposta."""
-    bot, guild_id, player, channel_id = call
+    bot, guild_id, player, channel_id, joining = call
     guild = bot.get_guild(guild_id)
     if not bot.gateway_up(guild_id) or guild is None:
         return "bot_unavailable"
     if getattr(player, "is_closing", False) or bot.music.players.get(guild_id) is not player:
         return "no_player"
     channel = bot_channel(bot, guild_id)
+    if channel is None and joining:
+        channel = guild.get_channel(channel_id)
     if getattr(channel, "id", None) != channel_id:
         return "no_player"
     member = guild.get_member(user_id)

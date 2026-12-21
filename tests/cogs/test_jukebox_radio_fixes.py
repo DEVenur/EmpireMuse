@@ -14,6 +14,7 @@ import disnake
 import pytest
 
 import empiremuse.wavelink as wavelink
+from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_steps, radio_guard
 from empiremuse.music_cog.nodes import NodesMixin
 from empiremuse.rules.radio_mode import LIVE_RETRY_S, SWITCH_COOLDOWN_S, VOTE_TTL_S, Decision
@@ -40,6 +41,7 @@ from tests.cogs.test_jukebox_radio_mode import (
 )
 from tests.support.formato_sessao import gravar
 from tests.support.formatos_reais import cog_de_sessoes, faixa_youtube, jogador_falso
+from tests.support.player_world import World as PlayerWorld
 
 RELAY_URL = "http://127.0.0.1:9/r/tok1"
 
@@ -273,7 +275,7 @@ async def leave_vote(world, voters=3):
     player = world.player(creator=99)
     await world.radio.request_live(world.inter(world.members[10]), UUID)  # ocioso: entra direto
     with pytest.raises(Refused) as refused:
-        await world.radio.leave_for_music(world.inter(world.members[10]), player)
+        await world.radio.leave_for_music(world.members[10], player)
     assert refused.value.key == "jukebox.radio.vote.opened"
     assert refused.value.fields == {"channel": "<#60>", "seconds": 60}
     return player
@@ -362,7 +364,7 @@ async def test_restricted_mode_refuses_a_member_in_the_controller(world, surface
     player = world.player(current="música", creator=10, restrict=True)
     if surface == "leave":
         await world.radio.request_live(world.inter(world.members[10]), UUID)  # o criador entra em R
-        call = world.radio.leave_for_music(world.inter(world.members[11]), player)
+        call = world.radio.leave_for_music(world.members[11], player)
     else:
         call = world.radio.request_live(world.inter(world.members[11]), UUID)
     with pytest.raises(Refused) as refused:
@@ -650,22 +652,18 @@ async def test_the_jukebox_channel_confirmation_waits_on_the_bot_that_read_the_m
 @pytest.mark.parametrize("step", ["single", "playlist"])
 async def test_a_radio_transition_after_the_jukebox_gate_drops_the_song_with_the_notice(step):
     """Alicerce N-m1 (11.4): um DJ ligou a rádio entre a porta e o enfileirar; a música não entra e quem pediu é avisado."""
-    player = NS(radio_epoch=2, queue=deque(), tr=tr)
+    call = PlayerWorld(people=2, radio_mode=object(), radio_epoch=2)
     track = faixa_youtube(1)
     req = NS(
-        components=[],
-        destroy_message=False,
-        embed=NS(description=""),
-        message=NS(channel=NS(), author=NS(mention="<@10>")),
-        player=player,
-        response=None,
+        message=NS(guild=call.guild, channel=NS(), author=call.people[1]),
+        player=call.player,
         tracks=[track] if step == "single" else NS(tracks=[track]),
         attachment=None,
         radio_epoch=1,  # lido logo depois da porta; agora é 2
     )
     with pytest.raises(GenericError) as error:
-        await (jukebox_steps._pr_single if step == "single" else jukebox_steps._pr_playlist)(NS(bot=NS()), req)
-    assert error.value.text == "jukebox.radio.discarded" and not player.queue
+        await jukebox_steps._pr_enqueue(call.cog(Music), req)
+    assert error.value.text == call.player.tr("jukebox.radio.discarded") and not call.player.queue
 
 
 @pytest.mark.critical
@@ -1093,34 +1091,29 @@ async def test_an_embed_track_found_in_the_history_leaves_it_only_after_the_gate
     from empiremuse.utils.others import PlayerControls
 
     old = faixa_youtube(1)
-    player = NS(radio_mode=object(), current=live_track(), queue=deque(), played=deque([old]), failed_tracks=deque())
-    player.tr, player.update, player.is_connected, player.controller_link = tr, False, True, ""
-    player.process_next = AsyncMock()
+    call = PlayerWorld(people=2, dj_role={1})
+    player, inter = call.player, call.inter(1)
+    player.played.append(old)
     monkeypatch.setattr(controller_embed, "confirm_leave_radio", AsyncMock(return_value=passes))
-    cog = NS(
-        bot=NS(pool=NS()),
-        check_player_queue=AsyncMock(),
-        check_stage_title=AsyncMock(),
-        process_music=AsyncMock(),
-        get_tracks=AsyncMock(side_effect=AssertionError("a faixa veio do histórico, sem busca")),
-    )
-    inter = NS(send=AsyncMock(), author=NS(id=10, mention="<@10>"), guild_id=1)
+    cog = call.cog(Music)
+    cog.check_player_queue = AsyncMock()
+    cog.get_tracks = AsyncMock(side_effect=AssertionError("a faixa veio do histórico, sem busca"))
     req = NS(
         author=inter.author,
-        bot=cog.bot,
-        channel=NS(guild=NS()),
+        bot=call.bot,
+        channel=NS(guild=call.guild),
         control=getattr(PlayerControls, control),
         interaction=inter,
         node=None,
         player=player,
         url=old.uri,
-        vc_id=5,
+        vc_id=50,
     )
     await controller_embed._pc_embed_find_track(cog, req)
     assert list(player.played) == [old]  # só procurou
     await controller_embed._pc_embed_track(cog, req)
     assert list(player.played) == ([] if passes else [old])
-    assert list(player.queue) == ([old] if passes else [])
+    assert (old in player.queue or old is player.current) is passes
 
 
 @pytest.mark.critical

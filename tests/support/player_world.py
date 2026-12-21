@@ -30,6 +30,7 @@ def song(uid: str, requester: int = 1, *, duration: int = 200_000, autoplay: boo
         autoplay=autoplay,
         is_stream=stream,
         title=f"Música {uid}",
+        single_title=f"Música {uid}",
         uri=f"https://example.com/{uid}",
         search_uri="",
         author="Artista",
@@ -48,7 +49,8 @@ class Player:
         self.dj, self.named_dj, self.player_creator, self.restrict_mode = set(), set(), None, False
         self.control_lock, self.position, self.keep_connected, self.autoplay = ControlLock(), 0, False, False
         self.radio_mode = self.station = self.radio_id = self.queue_undo = None
-        self.radio_epoch = 0
+        self.radio_epoch, self.failed_tracks, self.is_connected, self.update = 0, deque(), True, False
+        self.channel_id, self.joined_at = world.channel.id, None
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
         self.controller_link, self.static, self.text_channel = "", False, None
@@ -73,6 +75,10 @@ class Player:
         self.done.append("destroy")
         self.is_closing = True
         self.world.bot.music.players.pop(self.guild.id, None)
+
+    async def connect(self, channel_id, self_deaf=False):
+        self.done.append(("connect", channel_id))
+        self.is_connected, self.guild.me.voice = True, NS(channel=self.world.channel)
 
     async def seek(self, position):
         self.done.append(("seek", position))
@@ -128,10 +134,17 @@ class World:
             gateway_up=lambda guild_id: self.gateway,
             bot_ready=True,
             music=NS(players={}),
-            get_data=AsyncMock(return_value={"djroles": ["777"]}),
+            get_data=AsyncMock(
+                return_value={
+                    "djroles": ["777"],
+                    "player_controller": {"channel": None},
+                    "check_other_bots_in_vc": False,
+                }
+            ),
             is_owner=AsyncMock(return_value=False),
             config={"YOUTUBE_TRACK_COOLDOWN": 0, "QUEUE_MAX_ENTRIES": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
+            get_channel=lambda cid: self.guild.get_channel(cid),
             get_color=lambda *_: 0,
             dispatch=Mock(),
         )
@@ -152,10 +165,16 @@ class World:
         """O servidor e a call vazios, com o bot nela: o que um READY novo põe no cache no lugar dos antigos."""
         self.people = {}
         channel = self.channel = NS(id=50, members=[], voice_states={})
-        channel.permissions_for = lambda member: NS(move_members=member.id in self.movers, connect=True)
+        channel.user_limit, self.bot_perms = (
+            0,
+            dict.fromkeys(("speak", "view_channel", "send_messages", "embed_links"), True),
+        )
+        channel.permissions_for = lambda member: NS(
+            **({"connect": True} | self.bot_perms), move_members=member.id in self.movers
+        )
         self.guild = NS(
             id=1,
-            me=NS(id=BOT_ID, voice=NS(channel=channel)),
+            me=NS(id=BOT_ID, voice=NS(channel=channel), guild_permissions=NS(move_members=False)),
             get_member=self.people.get,
             get_channel=lambda cid: channel if cid == channel.id else None,
             preferred_locale="pt-BR",
@@ -183,6 +202,21 @@ class World:
         self.channel.members.remove(member)
         self.channel.voice_states.pop(uid, None)
         member.voice = None
+
+    def without_player(self):
+        """O bot fora da call e sem player; ``created`` conta os que nascem (sem música, ainda sem conectar)."""
+        self.guild.me.voice, self.created = None, []
+        self.bot.music.players.clear()
+
+        async def build_player(member, bot, guild, channel, *, guild_data, node):
+            player = Player(self, None, [], is_connected=False, player_creator=member.id, text_channel=channel)
+            self.created.append(player)
+            self.player = bot.music.players[1] = player
+            return player
+
+        cog = NS(build_player=build_player, get_best_node=AsyncMock(return_value=NS()))
+        self.bot.guilds, self.bot.get_cog = [self.guild], lambda name: cog
+        return cog
 
     def inter(self, uid, **extra):
         """O comando da pessoa ``uid`` neste servidor, visto pelo bot que toca."""
