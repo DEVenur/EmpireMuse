@@ -63,7 +63,7 @@ class PlayerTasteMixin:
 
     def forget_person(self: Any, user_id: int) -> None:
         """O apagamento de dados da pessoa: o que ela pediu deixa de contar."""
-        if any(entry.user_id == user_id for entry in self.taste.asked):
+        if user_id in self._suggested_for or any(entry.user_id == user_id for entry in self.taste.asked):
             self.taste = forget_person(self.taste, user_id)
             self.renew_suggestion()
 
@@ -92,6 +92,7 @@ class PlayerTasteMixin:
     def drop_suggestion(self: Any) -> None:
         """Joga fora a próxima e a escolha em curso."""
         self.queue_autoplay.clear()
+        self._suggested_for = frozenset()
         self._handed_over = None
         task, self._suggestion_task = self._suggestion_task, None
         if task is not None and not task.done():

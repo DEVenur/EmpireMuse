@@ -341,6 +341,17 @@ async def test_the_erasure_of_a_person_takes_their_taste_and_chooses_again():
     assert {entry.user_id for entry in world.player.taste.asked} == {1} and len(world.ready()) == 1
 
 
+@pytest.mark.regression
+async def test_erasure_clears_the_suggested_group_while_a_queued_song_prevents_a_new_choice():
+    world = await playing()
+    world.player.queue.append(track("Na fila", 2))
+    assert world.player._suggested_for == {1}
+
+    world.service.forget_user(1)
+
+    assert not world.player._suggested_for
+
+
 async def test_the_session_with_a_suggestion_is_read_by_the_schema_of_the_version_before():
     """O esquema não mudou: a versão anterior lê a sessão, com ``lastfm_artists`` vazio e uma sugestão na lista dela."""
     suggestion = deezer_track(TasteWorld().player, deezer_song("7")._replace(isrc="BRXXX8900001"))
