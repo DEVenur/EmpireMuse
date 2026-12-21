@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -87,6 +88,12 @@ class PlayerWriteHandler(DataHandler):
             return Actor(int(self.session.user.id), "panel")
         return Actor(int(self.session.user.id), "activity", place.guild_id)
 
+    @property
+    def scope(self) -> str:
+        """O servidor da Activity na impressão da ``Idempotency-Key``. O painel não tem um: a repetição do clique é o mesmo pedido, mesmo se
+        a pessoa trocou de call."""
+        return str(self.actor().guild_id or "")
+
 
 class PlayerActionsHandler(PlayerWriteHandler):
     """``POST /player/actions``: uma ação do player, um esquema por ``op``."""
@@ -110,7 +117,8 @@ class PlayerActionsHandler(PlayerWriteHandler):
                 result = Refused(BOT_UNAVAILABLE)  # nada ficou guardado: a pessoa pode pedir de novo
             return action_reply(op, result)
 
-        await self.run_write(body, work)
+        # uma ação que parou no meio pode ter valido: repetir pularia duas músicas
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: True)
 
 
 class PlayerQueueHandler(PlayerWriteHandler):
@@ -124,12 +132,15 @@ class PlayerQueueHandler(PlayerWriteHandler):
         if IDEMPOTENCY_HEADER not in self.request.headers:  # sem ela, um pedido repetido poria a música duas vezes
             raise validation_failed("idempotency_key")
 
+        touched: list[bool] = []
+
         async def work() -> Reply:
-            return enqueue_reply(await self._enqueue(order))
+            return enqueue_reply(await self._enqueue(order, lambda: touched.append(True)))
 
-        await self.run_write(body, work)
+        await self.run_write(body, work, scope=self.scope, wrote=lambda: bool(touched))
 
-    async def _enqueue(self, order: Enqueue) -> Result:
+    async def _enqueue(self, order: Enqueue, on_write: Callable[[], None]) -> Result:
+        """``on_write`` é chamado logo antes de a fila mudar."""
         actor = self.actor()
         tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
         if tracks is None:
@@ -148,11 +159,12 @@ class PlayerQueueHandler(PlayerWriteHandler):
                 leave_radio=order.leave_radio,
                 expected_queue=order.expected_queue,
                 announce=on_queue,
+                on_write=on_write,
             )
         except Exception as error:
             if not entered:
                 raise
-            # a música já está na fila e o que falhou foi o bot entrar ou tocar: um erro aqui convidaria a pedir de novo
+            # a música já está na fila, com o bot na call: um erro aqui convidaria a pedir de novo
             logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
 

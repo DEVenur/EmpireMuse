@@ -29,6 +29,12 @@ def queue_changed(player: Any) -> Refused:
     return Refused("queue_changed", {"queue_version": player.queue.version})
 
 
+def confirm_leaving(player: Any) -> Refused:
+    """A rádio só para com a confirmação da pessoa. A versão da fila diz de que player é a pergunta: devolvida em ``expected_queue``, a
+    confirmação não vale para o de outra call."""
+    return Refused("radio_confirm_required", {"queue_version": player.queue.version})
+
+
 def refill(items: Any, tracks: Iterable[Any]) -> None:
     """Troca o conteúdo da fila sem trocar a fila (quem espera uma versão dela vê que mudou)."""
     tracks = list(tracks)

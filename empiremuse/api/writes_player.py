@@ -16,7 +16,7 @@ from empiremuse.rules.panel_serialize import FIELD_NAME
 from empiremuse.rules.radio_stations import valid_uuid
 
 MAX_IDS = 50
-MAX_REFS = 300  # uma lista inteira num pedido só: um desfazer e um lugar na fila (``REFS_PER_USER``)
+MAX_REFS = 300  # uma lista inteira num pedido só: um lugar na fila e, com ``replace``, um desfazer (``REFS_PER_USER``)
 MAX_INT = 10**9
 LOOP_MODES = ("off", "current", "queue")
 
@@ -78,7 +78,7 @@ QUEUE: dict[str, Check] = {"expected_queue": _version}
 ACTIONS: dict[str, Schema] = {
     "vote_skip": _schema(**SONG),
     "skip": _schema(**SONG),
-    "back": _schema({"leave_radio": _flag}, **SONG),
+    "back": _schema({"leave_radio": _flag, **QUEUE}, **SONG),
     "pause": _schema(**SONG),
     "resume": _schema(**SONG),
     "seek": _schema(position_ms=_position, **SONG),

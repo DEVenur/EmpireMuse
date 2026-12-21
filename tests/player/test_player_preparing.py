@@ -301,6 +301,24 @@ async def test_a_slow_closing_does_not_hold_the_answer(monkeypatch, closes):
     assert len(world.created) == (2 if closes else 1) and not world.service.preparing._removals
 
 
+async def test_the_end_of_the_bot_ends_the_removals_that_still_wait(monkeypatch):
+    world, jukebox = world_with_buttons(monkeypatch)
+    jukebox.play_live = AsyncMock(side_effect=RadioRefused("radio.live.not_found"))
+    monkeypatch.setattr(preparing, "ANSWER_WAIT_S", 0)
+    slot = world.service.creating(1)
+    request = asyncio.create_task(by_service(world, 1))
+    while not world.created or world.player.done != [("connect", 50)]:
+        await asyncio.sleep(0)
+    await slot.acquire()  # outro pedido ocupa a vaga: a remoção espera por ela
+    await request
+    removals = set(world.service.preparing._removals)
+    await world.service.aclose()
+    assert removals and all(removal.cancelled() for removal in removals)
+    slot.release()
+    await world.service.preparing.finish("tarde", refused=True)
+    assert world.player.done == [("connect", 50)] and not world.service.preparing._removals
+
+
 async def test_a_removal_that_fails_does_not_change_the_answer(monkeypatch, caplog):
     world, jukebox = world_with_buttons(monkeypatch)
     jukebox.play_live = AsyncMock(side_effect=RadioRefused("radio.live.not_found"))

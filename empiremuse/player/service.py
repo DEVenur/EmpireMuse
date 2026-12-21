@@ -41,7 +41,7 @@ from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
 from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
-from empiremuse.player.queue_ops import QueueOps
+from empiremuse.player.queue_ops import QueueOps, confirm_leaving
 from empiremuse.player.radio_ops import RadioOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
@@ -133,6 +133,7 @@ class Ctx:
     # algo no player mudou (a fila, a rádio, um voto): quem ouve as mudanças é avisado, também se o resto falhou ou foi recusado
     acted: bool = False
     fields: dict[str, Any] = field(default_factory=dict)
+    take_back: Optional[Callable[[], None]] = None  # tira da fila o que este pedido pôs, se o bot não entrar na call
 
     @property
     def player(self) -> Any:
@@ -174,6 +175,13 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
         self._listeners: list[Callable[[], Any]] = []
+
+    async def aclose(self) -> None:
+        """No encerramento, antes de os bots fecharem: cancela e espera as tarefas que ninguém mais espera."""
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, self.preparing.aclose(), return_exceptions=True)
 
     def add_change_listener(self, listener: Callable[[], Any]) -> None:
         """``listener`` é chamado, sem argumentos, depois de cada ação ou voto que mudou um player, com o lock dele já livre."""
@@ -608,6 +616,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         actor: Actor,
         *,
         expected_track: Optional[str],
+        expected_queue: Optional[str] = None,
         leave_radio: bool = False,
         announce: Announce = None,
         on_wait: OnWait = None,
@@ -630,11 +639,13 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
                     leave_radio=leave_radio,
                 )
             ):
-                return refused  # decidido com a rádio ainda tocando
+                return confirm_leaving(player) if refused.code == "radio_confirm_required" else refused
             ctx.fields["track"] = back_target(player)
             return await self._end_or_vote(ctx, EndAction.BACK, door, announce, ui)
 
-        return await self._guarded(actor, "back", body, expected_track=expected_track, on_wait=on_wait)
+        return await self._guarded(
+            actor, "back", body, expected_track=expected_track, expected_queue=expected_queue, on_wait=on_wait
+        )
 
     async def stop(
         self,
