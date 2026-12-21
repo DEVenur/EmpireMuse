@@ -171,10 +171,6 @@ class StationEditor(disnake.ui.View):
             self.tr("radio.station.ui.kind", kind=self.tr(f"radio.station.kind.{self.kind}")),
             self.tr("radio.station.ui.source", source=self._source_text()),
         ]
-        if self.kind != KIND_PLAYLISTS and not self.hub.lastfm.configured:
-            lines.append(
-                self.tr("radio.station.ui.lastfm_missing")
-            )  # sem a chave do Last.fm a estação salva, mas não toca
         kind_select = disnake.ui.Select(
             placeholder=fit(self.tr("radio.station.ui.kind_placeholder"), 150),
             options=[

@@ -34,8 +34,8 @@ from empiremuse.utils.radio.custom_source import (
     load_pool,
 )
 from empiremuse.utils.radio.jukebox_errors import DJ_ONLY, Refused, Reply
-from empiremuse.utils.radio.lastfm_feed import LastFmMissing, LastFmUnavailable
 from empiremuse.utils.radio.playlist_tracks import PlaylistsUnavailable, radio_playlist_tracks
+from empiremuse.utils.radio.track_feed import FeedUnavailable
 
 if TYPE_CHECKING:
     from empiremuse.rules.radio_station import CustomStation
@@ -175,7 +175,7 @@ class JukeboxStationMixin:
         return station
 
     async def _station_pool(self: JukeboxRadio, player: Any, station: CustomStation) -> Loaded:
-        """O pool da estação (``load_pool``, §2.6). Recusas de hoje: sem faixas, sem ``LASTFM_KEY``, Last.fm fora."""
+        """O pool da estação (``load_pool``, §2.6). Recusas de hoje: sem faixas, a fonte (Deezer e Last.fm) fora."""
 
         async def playlist_tracks(names: Sequence[str]) -> list[Track]:
             return await self._playlist_tracks(player, names)
@@ -184,9 +184,7 @@ class JukeboxStationMixin:
             return await load_pool(self.hub, station, playlist_tracks, random.Random())
         except EmptyStation:
             raise Refused("jukebox.station.empty") from None
-        except LastFmMissing:
-            raise Refused("radio.station.ui.lastfm_missing") from None
-        except LastFmUnavailable, PlaylistsUnavailable:
+        except FeedUnavailable, PlaylistsUnavailable:
             raise Refused("radio.owner.unavailable") from None
 
     async def _playlist_tracks(self: JukeboxRadio, player: Any, names: Sequence[str]) -> list[Track]:
@@ -365,7 +363,12 @@ class JukeboxStationMixin:
             kind=station.kind,
             starter_id=starter_id,
             started_at=self.wall(),
-            session=CustomSession(loaded.pool, _NoNegativeCache(), random.Random()),  # type: ignore[arg-type]
+            session=CustomSession(
+                loaded.pool,
+                _NoNegativeCache(),  # type: ignore[arg-type]
+                random.Random(),
+                weights=loaded.weights,
+            ),
         )
         player.radio_switched_at = self.now()
         self._changed(player)

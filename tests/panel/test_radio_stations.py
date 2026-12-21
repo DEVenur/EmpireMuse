@@ -74,10 +74,10 @@ class StationsPageTest(StationsBase):
         self.radio.store.docs[radio.id] = replace(radio, source={"station": genre.id})
         body = self.page(self.logged_in())
         assert "Estações personalizadas" in body and "3 de 10" in body
-        assert 'href="https://www.last.fm"' in body and "Powered by Last.fm" in body
+        assert 'href="https://www.last.fm"' in body and 'href="https://www.deezer.com"' in body  # um link por fonte
         assert body.index("Café da casa") < body.index("Duplas") < body.index("Madrugada")  # ordem por nome
         assert "Gênero" in body and "Lo-fi" in body and "Chitãozinho · Zezé" in body and "Playlists do servidor" in body
-        assert "⚠️ Não encontrados no Last.fm: Zezé" in body
+        assert "⚠️ Não encontrados: Zezé" in body
         assert "Em uso em: Sala &lt;i&gt;DJ&lt;/i&gt;" in body and "De outro servidor" not in body
         assert self.create_form(body) is not None and len(self.edit_forms(body)) == 3
         edit = next(f for f in self.edit_forms(body) if f.value("name") == "Duplas")

@@ -27,7 +27,7 @@ def ports_with(payloads):
     ports._bot = lambda: object()
     ports._guild = lambda: object()
     ports._channel = lambda: channel
-    ports._panel_task = None
+    ports._panel_task = ports._renew_task = None
     ports._panel_dirty = False
     ports._panel_closed = False
     ports._panel_edited_at = None

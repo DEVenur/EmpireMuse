@@ -1,5 +1,5 @@
 {# Estações personalizadas do servidor (contrato R5 §5 "Web"; fragmento htmx). Variável: estacoes (StationsView: rows
-   [StationRow: id, nome, tipo, fonte, avisos, em_uso, form], total, maximo, form (criar), lastfm_url). Textos pelo
+   [StationRow: id, nome, tipo, fonte, avisos, em_uso, form], total, maximo, form (criar), lastfm_url, deezer_url). Textos pelo
    ``_`` (panel.json); nomes, artistas e playlists só em texto ou atributo entre aspas (autoescape); nada do usuário
    em href/src. #}
 <section id="estacoes-servidor" class="bloco-config bloco-largo" aria-labelledby="titulo-estacoes">
@@ -8,7 +8,7 @@
     <p class="contagem-links"><strong>{{ estacoes.total }} {{ _("panel.radio.station.of") }} {{ estacoes.maximo }}</strong> {{ _("panel.radio.station.count") }}</p>
   </div>
   <p class="nota">{{ _("panel.radio.station.help") }}</p>
-  <p class="nota credito-lastfm">{{ _("panel.radio.station.lastfm") }} <a href="{{ estacoes.lastfm_url }}" rel="noopener noreferrer" target="_blank">Powered by Last.fm<span class="visually-hidden"> (abre em outra aba)</span></a></p>
+  <p class="nota credito-lastfm">{{ _("panel.radio.station.lastfm") }} Powered by <a href="{{ estacoes.lastfm_url }}" rel="noopener noreferrer" target="_blank">Last.fm<span class="visually-hidden"> (abre em outra aba)</span></a> / <a href="{{ estacoes.deezer_url }}" rel="noopener noreferrer" target="_blank">Deezer<span class="visually-hidden"> (abre em outra aba)</span></a></p>
   {% for grupo, generos in estacoes.builtin_groups %}
   <details>
     <summary>{{ grupo }}</summary>
