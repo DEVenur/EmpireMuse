@@ -20,6 +20,7 @@ PLAYER_RESOLVE_PER_MINUTE = 15
 PLAYER_COVERS_PER_MINUTE = 240
 PLAYLISTS_READ_PER_MINUTE = 60
 PLAYLISTS_WRITE_PER_MINUTE = 30
+PLAYLISTS_EXPORT_PER_MINUTE = 5
 SESSIONS_PER_MINUTE = 120
 KEY_FAILURES_PER_MINUTE = 30
 WARN_WINDOW_SECONDS = 60
@@ -46,6 +47,7 @@ class ApiLimits:
         self.player_covers = RateLimiter(PLAYER_COVERS_PER_MINUTE, clock=clock)
         self.playlists_read = RateLimiter(PLAYLISTS_READ_PER_MINUTE, clock=clock)
         self.playlists_write = RateLimiter(PLAYLISTS_WRITE_PER_MINUTE, clock=clock)
+        self.playlists_export = RateLimiter(PLAYLISTS_EXPORT_PER_MINUTE, clock=clock)
         self.sessions = RateLimiter(SESSIONS_PER_MINUTE, clock=clock)
         self.key_failures = RateLimiter(KEY_FAILURES_PER_MINUTE, clock=clock)
         self._clock = clock

@@ -97,7 +97,10 @@ class UserPlaylists:
         docs = await self._ask("query_data", filter=wanted, projection=projection)
         # o banco local devolve os próprios documentos dele
         mine = [from_doc(deepcopy(doc)) for doc in docs if doc.get("owner") == owner]
-        return sorted((found for found in mine if found is not None), key=lambda found: (found.created_at, found.id))
+        found = [playlist for playlist in mine if playlist is not None]
+        if lost := len(mine) - len(found):  # só a conta: o documento é da pessoa
+            logger.warning("Playlists: %d documento(s) sem identificação ou versão válida ficaram de fora", lost)
+        return sorted(found, key=lambda playlist: (playlist.created_at, playlist.id))
 
     # ------------------------------------------------------------------ gravação
 

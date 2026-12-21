@@ -70,7 +70,7 @@ def _failure(error: Exception) -> ApiError:
 
 
 class PlaylistsHandler(PlayerWriteHandler):
-    """Base: os dois baldes por pessoa, o store e o que sai de uma playlist."""
+    """Base: os baldes por pessoa, o store e o que sai de uma playlist."""
 
     def initialize(self, ctx: ApiContext) -> None:
         super().initialize(ctx)
@@ -234,6 +234,10 @@ class PlaylistPlayHandler(PlaylistsHandler):
         if not saved:
             return Refused("no_results")
         tracks = [track for track in (track_of(item, self.user_id) for item in saved) if track is not None]
+        # a call e as regras do pedido primeiro: quem não pode tocar não gasta a conferência dos links, que é uma só para o bot inteiro
+        if refused := await self.ctx.pool.player_control.may_enqueue(self.actor(), tracks, **asdict(placement)):
+            return refused
+        self.still_here()
         unsafe = await self.ctx.player_search.unsafe_links(track.uri for track in tracks)
         self.still_here()
         safe = [track for track in tracks if track.uri not in unsafe]
@@ -250,6 +254,10 @@ class PlaylistExportHandler(PlaylistsHandler):
     """``GET /playlists/export``: tudo o que está guardado, só na sessão do painel."""
 
     session_kinds = PANEL_ONLY
+
+    def initialize(self, ctx: ApiContext) -> None:
+        super().initialize(ctx)
+        self.own_limit = "playlists_export"  # a resposta inteira fica na memória: não vai com as leituras
 
     async def get(self) -> None:
         found = await self.ask(self.playlists.all(self.user_id))

@@ -333,6 +333,33 @@ def test_os_links_guardados_sao_conferidos_dois_sites_por_vez_no_bot_inteiro():
     assert asyncio.run(scene()) == (LINK_CHECKS, frozenset(artists("ruim")), frozenset())
 
 
+@pytest.mark.regression
+def test_a_maior_playlist_tocando_nao_recusa_o_link_de_outra_pessoa(caplog):
+    async def scene():
+        room, gate, threads = Room(), asyncio.Event(), asyncio.Semaphore(4)  # as do DNS, que o ``/play`` também usa
+
+        async def guard(url):
+            if threads.locked():
+                raise UnsafeUrl("fila cheia")  # como o filtro, que recusa o que não consegue conferir
+            async with threads:
+                if "artista" in url:
+                    await gate.wait()
+                if "artista7." in url:
+                    raise UnsafeUrl("artista7.bandcamp.com")
+
+        room.do._guard = guard
+        room.node.answers = {VIDEO: [tune("a", 0)]}
+        playlist = artists(*(f"artista{n}" for n in range(500)))
+        playing = asyncio.create_task(room.do.unsafe_links(playlist))
+        await settle()
+        other = codes([await room.do.resolve(Actor(2), VIDEO)])
+        gate.set()
+        return other, await playing == {playlist[7]}
+
+    assert asyncio.run(scene()) == (["ok"], True)
+    assert "1 de 500" in caplog.text and "artista" not in caplog.text
+
+
 def test_o_site_nao_conferido_no_prazo_fica_de_fora_e_o_que_esperava_a_vaga_desiste():
     async def scene():
         room, gate, asked = Room(links_wait_s=0.01), asyncio.Event(), []
