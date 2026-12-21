@@ -164,11 +164,8 @@ async def test_the_song_that_passed_is_the_one_skipped_even_if_the_answer_fails_
         call.player.current = song("outra")  # a música terminou sozinha enquanto o bot respondia
 
     call.answer(answer)
-    if failure is None:
+    with pytest.raises(GenericError if failure is None else disnake.DiscordException):
         await call.vote(1)
-    else:
-        with pytest.raises(disnake.DiscordException):
-            await call.vote(1)
     assert call.player.nexts == (0 if failure is None else 1)
 
 
@@ -263,7 +260,8 @@ async def test_a_song_that_ends_while_its_vote_is_answered_does_not_start_again(
         await call.player.process_next()
 
     call.answer(ends)
-    await call.vote(1)
+    with pytest.raises(GenericError, match="A música mudou"):  # a resposta é corrigida: a votada acabou sozinha
+        await call.vote(1)
     assert call.player.current.unique_id == "b" and call.player.nexts == 1
     assert [t.unique_id for t in call.player.queue] == ["c"]
 

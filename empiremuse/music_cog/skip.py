@@ -4,10 +4,11 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
-from empiremuse.music_cog.player_control import actor_of, control_of, finish, vote_lines
-from empiremuse.music_cog.radio_guard import confirm_leave_radio
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, vote_lines
+from empiremuse.music_cog.radio_guard import ask_leave_radio
 from empiremuse.i18n import localized
 from empiremuse.player.results import Refused, Result, Voted
+from empiremuse.player.service import track_id_of
 from empiremuse.rules.skip_vote import drop
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -114,8 +115,8 @@ class SkipMixin:
             guild = bot.get_guild(inter.guild_id)
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-
-        ephemeral = await self.is_jukebox_channel(inter)
+        seen = track_id_of(player)  # a música que a pessoa viu, lida antes de qualquer espera
+        reply = Reply(self, inter)
 
         if query:
             try:
@@ -126,22 +127,30 @@ class SkipMixin:
             track: LavalinkTrack = player.queue[index] if player.queue else player.queue_autoplay[index]
 
             async def announce_jump(result: Result) -> None:
-                await self.announce_jump(inter, bot, guild, player, track, ephemeral)
+                await self.announce_jump(reply, bot, guild, player, track)
 
             result = await control_of(self).queue_jump(
-                actor_of(inter), track.unique_id, play_only=play_only == "yes", announce=announce_jump
+                actor_of(inter),
+                track.unique_id,
+                expected_track=seen,
+                play_only=play_only == "yes",
+                announce=announce_jump,
+                on_wait=reply.wait,
             )
         else:
 
             async def announce_skip(result: Result) -> None:
-                await self.announce_skip(inter, bot, guild, player, result, ephemeral)
+                await self.announce_skip(reply, bot, guild, player, result)
 
             ui = inter if isinstance(inter, disnake.MessageInteraction) else None
-            result = await control_of(self).skip(actor_of(inter), announce=announce_skip, ui=ui)
+            result = await control_of(self).skip(
+                actor_of(inter), expected_track=seen, announce=announce_skip, on_wait=reply.wait, ui=ui
+            )
 
         await finish(inter, player, result)
 
-    async def announce_jump(self, inter, bot, guild, player: LavalinkPlayer, track: LavalinkTrack, ephemeral: bool):
+    async def announce_jump(self, reply: Reply, bot, guild, player: LavalinkPlayer, track: LavalinkTrack):
+        inter = reply.inter
         player.set_command_log(emoji="⤵️", text=f"{inter.author.mention} pulou para a música atual.")
 
         embed = disnake.Embed(
@@ -158,18 +167,23 @@ class SkipMixin:
         selected_bot_footer(embed, bot, self.bot)
 
         if isinstance(inter, disnake.MessageInteraction) and inter.data.custom_id == "queue_track_selection":
-            await inter.response.edit_message(embed=embed, view=None)
+            if reply.deferred:
+                await inter.edit_original_response(embed=embed, view=None)
+            else:
+                await inter.response.edit_message(embed=embed, view=None)
         elif (
             not isinstance(inter, (CustomContext, disnake.ApplicationCommandInteraction))
             and inter.data.custom_id == "musicplayer_queue_dropdown"
         ):
-            await inter.response.defer()
+            if not reply.deferred:
+                await inter.response.defer()
         else:
-            await inter.send(embed=embed, ephemeral=ephemeral)
+            await reply.send(embed)
 
-    async def announce_skip(self, inter, bot, guild, player: LavalinkPlayer, result: Result, ephemeral: bool):
+    async def announce_skip(self, reply: Reply, bot, guild, player: LavalinkPlayer, result: Result):
+        inter = reply.inter
         if isinstance(result, Voted):
-            await self.interaction_message(inter, vote_lines(player.tr, result, inter.author.mention), emoji="✋")
+            await reply.message(vote_lines(player.tr, result, inter.author.mention), emoji="✋")
             return
 
         if isinstance(inter, disnake.MessageInteraction):
@@ -183,6 +197,7 @@ class SkipMixin:
 
         player.set_command_log(emoji="⏭️", text=f"{inter.author.mention} pulou a música.")
 
+        track = result.fields["track"]
         embed = disnake.Embed(
             color=self.bot.get_color(guild.me),
             description=await guild_text(
@@ -190,12 +205,12 @@ class SkipMixin:
                 guild,
                 "legacy.skip.song",
                 user=inter.author.mention,
-                link=md_link(player.current.title, player.current.uri or player.current.search_uri, limit=43),
+                link=md_link(track.title, track.uri or track.search_uri, limit=43),
                 controller=player.controller_link,
             ),
         )
         selected_bot_footer(embed, bot, self.bot)
-        await inter.send(embed=embed, ephemeral=ephemeral)
+        await reply.send(embed)
 
     @check_queue_loading()
     @has_player()
@@ -216,30 +231,32 @@ class SkipMixin:
             bot = inter.bot
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
-        service, actor = control_of(self), actor_of(inter)
+        seen = track_id_of(player)
+        service, actor, reply = control_of(self), actor_of(inter), Reply(self, inter)
         ui = inter if isinstance(inter, disnake.MessageInteraction) else None
 
         async def announce(result: Result) -> None:
-            await self.announce_back(inter, player, result)
+            await self.announce_back(reply, player, result)
 
-        result = await service.back(actor, announce=announce, ui=ui)
+        result = await service.back(actor, expected_track=seen, announce=announce, on_wait=reply.wait, ui=ui)
         if isinstance(result, Refused) and result.code == "radio_confirm_required":
-            # ⏮ no modo rádio é um pedido de música: passa pela porta da rádio (Sentinela Minor 1)
-            if not await confirm_leave_radio(
-                self.bot.pool, bot, inter, player, stopped_key="jukebox.radio.leave.stopped_plain"
-            ):
+            # o passo só pergunta: quem para a rádio é o serviço, na mesma ação do back
+            if not await ask_leave_radio(self.bot.pool, bot, inter, player):
                 return
-            result = await service.back(actor, leave_radio=True, announce=announce, ui=ui)
+            result = await service.back(
+                actor, expected_track=seen, leave_radio=True, announce=announce, on_wait=reply.wait, ui=ui
+            )
 
         await finish(inter, player, result, action="back")
 
-    async def announce_back(self, inter, player: LavalinkPlayer, result: Result):
+    async def announce_back(self, reply: Reply, player: LavalinkPlayer, result: Result):
+        inter = reply.inter
         if isinstance(result, Voted):
-            await self.interaction_message(inter, vote_lines(player.tr, result, inter.author.mention), emoji="✋")
+            await reply.message(vote_lines(player.tr, result, inter.author.mention), emoji="✋")
             return
 
         if result.fields.get("restart"):
-            await self.interaction_message(inter, "voltou para o início da música.", emoji="⏪")
+            await reply.message("voltou para o início da música.", emoji="⏪")
             return
 
         if isinstance(inter, disnake.MessageInteraction):
@@ -253,7 +270,7 @@ class SkipMixin:
             "voltou para a música atual.",
             f"⏮️ **⠂{inter.author.mention} voltou para a música:\n╰{md_link(t.title, t.uri or t.search_uri, limit=43)}**",
         ]
-        await self.interaction_message(inter, txt, emoji="⏮️", store_embed=True)
+        await reply.message(txt, emoji="⏮️", store_embed=True)
 
     @check_queue_loading()
     @has_source()
@@ -272,12 +289,15 @@ class SkipMixin:
             raise NoSource()  # a música acabou entre a checagem e aqui
 
         tr = player.tr  # o idioma do servidor já carregado: nada espera o banco antes da resposta
+        reply = Reply(self, inter)
 
         async def announce(result: Result) -> None:
-            await self.interaction_message(inter, vote_lines(tr, result, inter.author.mention), emoji="✋")
+            await reply.message(vote_lines(tr, result, inter.author.mention), emoji="✋")
 
         # o voto vale para a música que a pessoa viu: se ela já mudou, nada é votado na próxima
-        result = await control_of(self).vote_skip(actor_of(inter), expected_track=track.unique_id, announce=announce)
+        result = await control_of(self).vote_skip(
+            actor_of(inter), expected_track=track.unique_id, announce=announce, on_wait=reply.wait
+        )
         await finish(inter, player, result, op="vote_skip")
 
     @commands.Cog.listener("on_voice_state_update")

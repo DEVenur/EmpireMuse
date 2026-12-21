@@ -1,0 +1,132 @@
+"""As portas das pessoas fora dos comandos do serviço: o "tocar" da lista de fila sobre a música atual e a resposta adiada de quem esperou o lock."""
+
+import asyncio
+from contextlib import AsyncExitStack
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import disnake
+import pytest
+
+from empiremuse.cogs.music import Music
+from empiremuse.music_cog.player_control import actor_of, refusal
+from empiremuse.player.results import Refused
+from empiremuse.utils.music.interactions.player_views import QueueInteraction
+from tests.player.test_player_commands_match_service import STATES, build, same_error, snapshot
+from tests.support.player_world import World, song
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
+
+
+def click(world, uid, kind=disnake.MessageInteraction, **extra):
+    """O mesmo ``inter`` da call falsa, reconhecido como interação de verdade."""
+    inter = Mock(spec=kind)
+    for name, value in vars(world.inter(uid, **extra)).items():
+        setattr(inter, name, value)
+    inter.id = 1000 + uid
+    inter.edit_original_response = AsyncMock()
+    return inter
+
+
+# ---------------------------------------------------------------------- o "tocar" da lista de fila
+
+
+async def press_play(world, inter, seek=Music.seek):
+    """O botão com a música que tocava quando a pessoa a escolheu; devolve o erro que o tratador recebe."""
+    view = QueueInteraction.__new__(QueueInteraction)
+    view.bot, view.user, view.current_track = world.bot, NS(guild=world.guild), song("atual", 2)
+    errors = []
+    world.bot.get_slash_command = {"seek": seek}.get
+    world.bot.get_cog = lambda name: world.cog(Music)
+    world.bot.dispatch = lambda event, inter, error: errors.append(error)
+    inter.data = NS(custom_id="queue_skip")
+    await view.invoke_command(inter)
+    return errors[0] if errors else None
+
+
+@pytest.mark.parametrize("state", [state for state in STATES if state != "no_song"])
+async def test_playing_the_current_song_again_from_the_queue_list_answers_like_seek(state, monkeypatch):
+    from tests.player.test_player_commands_match_service import NOW
+
+    monkeypatch.setattr(disnake.utils, "utcnow", lambda: NOW)
+    button_world, service_world = build(state), build(state)
+    error = await press_play(button_world, click(button_world, 1))
+    result = await service_world.service.seek(actor_of(click(service_world, 1)), 0, expected_track="atual")
+    if isinstance(result, Refused):
+        assert same_error(error, refusal(service_world.player.tr, result, inter=service_world.inter(1))), (
+            error,
+            result,
+        )
+    else:
+        assert error is None and button_world.player.logs
+    assert snapshot(button_world) == snapshot(service_world)
+
+
+async def test_the_queue_list_does_not_restart_a_song_that_took_the_place_of_the_chosen_one():
+    world = build("real_dj")
+
+    def ends(_):  # a música acaba enquanto as checagens do comando rodam
+        world.player.current = song("outra", 2)
+        return True
+
+    seek = NS(checks=[ends], _buckets=NS(_cooldown=None))
+    assert "A música mudou" in str(await press_play(world, click(world, 1), seek)) and world.player.done == []
+
+
+# ---------------------------------------------------------------------- a resposta adiada
+
+
+@pytest.mark.parametrize("kind", [disnake.MessageInteraction, disnake.ApplicationCommandInteraction])
+@pytest.mark.parametrize("busy", [True, False])
+@pytest.mark.parametrize("op", ["pause", "loop_mode", "autoplay", "voteskip", "back"])
+async def test_a_command_defers_only_while_another_action_holds_the_player(kind, busy, op):
+    args = {"loop_mode": {"mode": "current"}}
+    world = World(people=3, requester=1, dj_role={1})
+    world.bot.loop = NS(create_task=lambda coro: coro.close())
+    world.player.process_rpc = Mock(return_value=NS(close=lambda: None))
+    cog, inter, sent = world.cog(Music), click(world, 1, kind), []
+
+    async def say(inter, txt, emoji="", *, defered=False, **_):
+        sent.append(defered)
+
+    cog.interaction_message = say
+    if busy:
+        async with world.player.control_lock.hold(0.1):
+            pending = asyncio.ensure_future(getattr(Music, op).callback(cog, inter, **args.get(op, {})))
+            await asyncio.sleep(0)
+            assert inter.response.defer.await_count == 1
+        await pending
+    else:
+        await getattr(Music, op).callback(cog, inter, **args.get(op, {}))
+        inter.response.defer.assert_not_awaited()
+    assert sent == [busy]
+
+
+@pytest.mark.parametrize("busy", [True, False])
+@pytest.mark.parametrize(
+    ("op", "args"), [("skip", {"query": None, "play_only": "no", "case_sensitive": False}), ("stop", {})]
+)
+async def test_an_embed_answer_edits_the_deferred_one_and_never_sends_another(op, args, busy):
+    world = World(people=3, requester=1, dj_role={1}, queue=[song("b")])
+    inter = click(world, 1, disnake.ApplicationCommandInteraction)
+    async with AsyncExitStack() as stack:
+        if busy:
+            await stack.enter_async_context(world.player.control_lock.hold(0.1))
+        pending = asyncio.ensure_future(getattr(Music, op).callback(world.cog(Music), inter, **args))
+        await asyncio.sleep(0)
+    await pending
+    assert (inter.edit_original_response.await_count, inter.send.await_count) == ((1, 0) if busy else (0, 1))
+
+
+# ---------------------------------------------------------------------- dois bots na mesma call
+
+
+async def test_the_command_reaches_the_bot_that_answered_it():
+    first, second = World(people=1, requester=1), World(people=1, requester=1)
+    second.bot.user, second.bot.identifier = NS(id=901), "b"
+    bots = [first.bot, second.bot]
+    first.pool.get_all_bots = lambda: bots
+    cog = first.cog(Music)
+    inter = click(second, 1)
+    await Music.pause.callback(cog, inter)
+    assert (first.player.done, second.player.done) == ([], [("pause", True)])

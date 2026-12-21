@@ -3,13 +3,19 @@
 Recebe um ``Actor`` e valores; devolve ``Done``, ``Voted`` ou ``Refused`` (``results``). Tudo que protege a call mora aqui (tabela
 I1b do contrato): a pessoa na call do bot que toca e o gateway dele de pé, uma ação por membro por vez, o ``control_lock`` (espera
 ``LOCK_WAIT_S``, depois ``busy``), as expectativas, a trava de palco, a espera do YouTube, o intervalo por membro e as regras de quem
-pode (``authority``). Os cogs só escrevem as mensagens: ``announce`` é chamado com o resultado depois da decisão e antes do efeito.
+pode (``authority``). Os cogs só escrevem as mensagens: ``announce`` é chamado com o resultado depois da decisão e antes do efeito, e
+a call e a música são conferidas de novo entre os dois. ``on_wait`` só é chamado com o lock ocupado (é onde o cog adia a resposta).
+
+``expected_track``: a música que a pessoa viu ao pedir; ``None`` = nenhuma tocava.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import logging
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -28,14 +34,19 @@ from empiremuse.player.authority import (
     real_dj,
     seek_door,
 )
-from empiremuse.player.call import Call, call_has_dj, clock, others_in_queue, read_standing, resolve_call, still_in_call
+from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
+from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
+from empiremuse.rules.radio_mode import Actor as RadioActor
+from empiremuse.rules.radio_mode import Decision, PlayerState, Target, gate
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
 from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
+
+logger = logging.getLogger(__name__)
 
 LOCK_WAIT_S = 2.0
 BUCKETS = {"end": (4, 13), "pause": (2, 7), "seek": (2, 10), "loop": (3, 5), "autoplay": (2, 15)}
@@ -47,13 +58,16 @@ Effect = Callable[[], Awaitable[Any]]
 
 @dataclass(frozen=True)
 class Spec:
-    """O que a operação precisa (tabela I1b): música tocando, trava de palco, espera do YouTube, ``player.locked`` e o intervalo."""
+    """O que a operação precisa (tabela I1b): música tocando, trava de palco, espera do YouTube, ``player.locked`` e o intervalo.
+    ``on_song``: age sobre a música que a pessoa viu (``T`` na tabela I1). ``bot_away``: vale com o bot fora da call."""
 
     needs_song: bool = True
     stage: bool = False
     youtube: bool = False
     locked: bool = False
     bucket: Optional[str] = None
+    on_song: bool = True
+    bot_away: bool = False
 
 
 SPECS = {
@@ -65,10 +79,10 @@ SPECS = {
     "resume": Spec(bucket="pause"),
     "seek": Spec(stage=True, locked=True, bucket="seek"),
     "loop": Spec(bucket="loop"),
-    "autoplay": Spec(needs_song=False, bucket="autoplay"),
-    "volume": Spec(),  # o intervalo do volume fica no cog (exceção da tabela I1b)
-    "stop": Spec(needs_song=False),
-    "name_dj": Spec(needs_song=False),
+    "autoplay": Spec(needs_song=False, bucket="autoplay", on_song=False),
+    "volume": Spec(on_song=False),  # o intervalo do volume fica no cog (exceção da tabela I1b)
+    "stop": Spec(needs_song=False, bot_away=True),
+    "name_dj": Spec(needs_song=False, on_song=False),
 }
 PASSED_TEXT = {
     EndAction.SKIP: "legacy.skip.vote_passed",
@@ -80,10 +94,14 @@ PASSED_TEXT = {
 @dataclass
 class Ctx:
     call: Call
+    place: Place
     actor: Actor
     spec: Spec
     standing: Standing
     has_dj: bool
+    guild_data: Any
+    track_id: Optional[str]
+    on_song: bool  # a ação perde o sentido se a música mudar durante a resposta
     fields: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -106,75 +124,86 @@ def youtube_wait(player: Any, bot: Any) -> int:
     return limit - int(elapsed) if elapsed < limit else 0
 
 
-async def announce_then(announce: Announce, result: Result, effect: Optional[Effect]) -> None:
-    """Responde e depois faz o efeito; uma resposta que falhou não segura o efeito já decidido."""
-    try:
-        if announce is not None:
-            await announce(result)
-    finally:
-        if effect is not None:
-            await effect()
+def in_radio(player: Any) -> bool:
+    return getattr(player, "radio_mode", None) is not None
 
 
 class PlayerControlService:
-    def __init__(self, pool: BotPool, *, now: Callable[[], float] = clock) -> None:
+    def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
         self.pool = pool
         self.now = now
         self._in_flight: set[tuple[int, int]] = set()
-        self._buckets: dict[tuple[str, int, int], commands.Cooldown] = {}
+        self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
+        self._tasks: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------ portas
 
-    async def _guarded(self, actor: Actor, op: str, body: Callable[[Ctx], Awaitable[Result]], **expect: Any) -> Result:
-        found = resolve_call(self.pool, actor.user_id, actor.guild_id, now=self.now())
+    async def _guarded(
+        self,
+        actor: Actor,
+        op: str,
+        body: Callable[[Ctx], Awaitable[Result]],
+        *,
+        expected_track: Optional[str] = None,
+        expected_queue: Optional[str] = None,
+        on_wait: OnWait = None,
+    ) -> Result:
+        spec = SPECS[op]
+        found = resolve_call(self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id, bot_away=spec.bot_away)
         if isinstance(found, str):
             return Refused(found)
-        spec = SPECS[op]
-        if spec.needs_song and found.player.current is None:
-            return Refused("nothing_playing")
-        key = (found.player.guild.id, actor.user_id)
+        key = (found.guild_id, actor.user_id)
         if key in self._in_flight:
             return Refused("busy", {"reason": "in_flight"})
         self._in_flight.add(key)
         try:
-            lock = found.player.control_lock
-            try:
-                await asyncio.wait_for(lock.acquire(), LOCK_WAIT_S)
-            except TimeoutError:
-                return Refused("busy", {"reason": "lock"})
-            try:
-                return await self._inside(found, actor, spec, body, **expect)
-            finally:
-                try:
-                    await self._settle_pending(found.player)
-                finally:
-                    lock.release()
+            async with self._hold(found.player, on_wait):
+                ctx = await self._inside(found, actor, spec, expected_track, expected_queue)
+                return ctx if isinstance(ctx, Refused) else await body(ctx)
+        except LockBusy:
+            return Refused("busy", {"reason": "lock"})
         finally:
             self._in_flight.discard(key)
+
+    @asynccontextmanager
+    async def _hold(self, player: Any, on_wait: OnWait = None) -> AsyncIterator[None]:
+        """A única forma de segurar o ``control_lock``: quem o deixa livre manda refazer a conta de votos que ficou pendente, numa tarefa
+        própria, nunca dentro do pedido de quem o segurava."""
+        lock = player.control_lock
+        try:
+            async with lock.hold(LOCK_WAIT_S, on_wait):
+                yield
+        finally:
+            if lock.recount_pending and not lock.busy:
+                lock.recount_pending = False
+                task = asyncio.get_running_loop().create_task(self._settle_later(player))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
 
     async def _inside(
         self,
         call: Call,
         actor: Actor,
         spec: Spec,
-        body: Callable[[Ctx], Awaitable[Result]],
-        expected_track: Optional[str] = None,
-        expected_queue: Optional[str] = None,
-    ) -> Result:
+        expected_track: Optional[str],
+        expected_queue: Optional[str],
+    ) -> Ctx | Refused:
         player = call.player
-        if problem := still_in_call(call, actor.user_id, self.now()):
-            return Refused(problem)
+        place = look(call, actor.user_id)
+        if isinstance(place, str):
+            return Refused(place)
         if spec.needs_song and player.current is None:
             return Refused("nothing_playing")
-        if expected_track is not None and track_id_of(player) != expected_track:
+        if spec.on_song and track_id_of(player) != expected_track:
             return Refused("track_changed", {"track_id": track_id_of(player)})
         if expected_queue is not None and player.queue.version != expected_queue:
             return Refused("queue_changed", {"queue_version": player.queue.version})
         if spec.locked and player.locked:
             return Refused("busy", {"reason": "loading"})
-        guild_data = await call.bot.get_data(player.guild.id, db_name=DBModel.guilds)
-        standing = read_standing(call.member, player, call.channel, guild_data)
-        return await body(Ctx(call, actor, spec, standing, call_has_dj(player, call.channel)))
+        guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
+        standing = read_standing(place.member, player, place.channel, guild_data)
+        has_dj = call_has_dj(player, place.channel)
+        return Ctx(call, place, actor, spec, standing, has_dj, guild_data, track_id_of(player), spec.on_song)
 
     async def _admit(self, ctx: Ctx) -> Optional[Refused]:
         """Depois das regras de quem pode e antes do efeito: trava de palco, espera do YouTube e o intervalo (como hoje)."""
@@ -182,37 +211,67 @@ class PlayerControlService:
 
         spec, player = ctx.spec, ctx.player
         if spec.stage or spec.youtube:
-            owner = await ctx.call.bot.is_owner(ctx.call.member)
-            if spec.stage and not owner and (remaining := voice_status_lock_remaining(player)) > 0:
+            owner = await ctx.call.bot.is_owner(ctx.place.member)
+            if spec.stage and not owner and (remaining := voice_status_lock_remaining(player, ctx.place.channel)) > 0:
                 return Refused("stage_locked", {"retry_after": remaining})
             if spec.youtube and not owner and (remaining := youtube_wait(player, ctx.call.bot)) > 0:
                 return Refused("cooldown", {"reason": "youtube", "retry_after": remaining})
-        if spec.bucket is not None:
-            rate, per = BUCKETS[spec.bucket]
-            key = (spec.bucket, player.guild.id, ctx.actor.user_id)
-            bucket = self._buckets.setdefault(key, commands.Cooldown(rate, per))
-            if retry := bucket.update_rate_limit(self.now()):
-                return Refused("cooldown", {"retry_after": retry, "rate": rate, "per": per})
+        if refused := self._moved_on(ctx):
+            return refused  # mudou enquanto o servidor e o dono eram lidos: nada é gasto, dito nem votado na música seguinte
+        return self._spend(spec.bucket, ctx) if spec.bucket is not None else None
+
+    def _spend(self, name: str, ctx: Ctx) -> Optional[Refused]:
+        rate, per = BUCKETS[name]
+        now, key = self.now(), (name, ctx.call.guild_id, ctx.actor.user_id)
+        self._buckets = {k: kept for k, kept in self._buckets.items() if kept[1] > now}
+        bucket, until = self._buckets.get(key) or (commands.Cooldown(rate, per), 0.0)
+        if retry := bucket.update_rate_limit(now):
+            return Refused("cooldown", {"retry_after": retry, "rate": rate, "per": per})
+        self._buckets[key] = (bucket, max(until, now + per))
         return None
+
+    # ------------------------------------------------------------------ responder e agir
 
     def _done(self, ctx: Ctx, dj_granted: bool = False) -> Done:
         return Done(track_id_of(ctx.player), ctx.player.queue.version, dj_granted, dict(ctx.fields))
 
-    async def _commit(self, ctx: Ctx, announce: Announce, effect: Optional[Effect], *, promote: bool = False) -> Result:
-        """A ação foi aceita: só agora quem agiu numa call sem DJ entra em ``player.dj`` (ler nunca promove)."""
+    def _moved_on(self, ctx: Ctx) -> Optional[Refused]:
+        """A pessoa saiu, o bot caiu ou a música mudou desde a decisão?"""
+        place = look(ctx.call, ctx.actor.user_id)
+        if isinstance(place, str):
+            return Refused(place)
+        if ctx.on_song and track_id_of(ctx.player) != ctx.track_id:
+            return Refused("track_changed", {"track_id": track_id_of(ctx.player)})
+        return None
+
+    async def _answer_then(self, ctx: Ctx, announce: Announce, result: Result, effect: Effect) -> Optional[Refused]:
+        """Responde, confere a call e a música de novo e só então faz o efeito: uma música que acabou durante a resposta nunca custa a
+        próxima. Uma resposta que falhou não segura o efeito já decidido."""
+        refused: Optional[Refused] = None
+        try:
+            if announce is not None:
+                await announce(result)
+        finally:
+            refused = self._moved_on(ctx)
+            if refused is None:
+                await effect()
+        return refused
+
+    async def _commit(self, ctx: Ctx, announce: Announce, effect: Effect, *, promote: bool = False) -> Result:
+        """A ação foi aceita: só depois de feita quem agiu numa call sem DJ entra em ``player.dj`` (ler nunca promove)."""
         if refused := await self._admit(ctx):
+            return refused
+        if refused := await self._answer_then(ctx, announce, self._done(ctx, dj_granted=promote), effect):
             return refused
         if promote:
             ctx.player.dj.add(ctx.actor.user_id)
-        done = self._done(ctx, dj_granted=promote)
-        await announce_then(announce, done, effect)
-        return done
+        return self._done(ctx, dj_granted=promote)
 
-    async def _dj_rule(self, ctx: Ctx, announce: Announce, effect: Optional[Effect]) -> Result:
+    async def _dj_rule(self, ctx: Ctx, announce: Announce, effect: Effect, *, may_promote: bool = True) -> Result:
         power = control_power(ctx.standing, call_has_dj=ctx.has_dj)
         if not power.allowed:
             return Refused("forbidden", {"reason": "restricted"})
-        return await self._commit(ctx, announce, effect, promote=power.would_promote)
+        return await self._commit(ctx, announce, effect, promote=may_promote and power.would_promote)
 
     async def _end_or_vote(self, ctx: Ctx, action: EndAction, door: Door, announce: Announce, ui: Any) -> Result:
         if door is Door.FORBID:
@@ -221,7 +280,22 @@ class PlayerControlService:
             if refused := await self._admit(ctx):
                 return refused
             return await self._vote(ctx, action, announce)
-        return await self._commit(ctx, announce, lambda: effects.end_current(ctx.player, action, ui))
+        return await self._commit(ctx, announce, lambda: self._end_current(ctx.player, action, ui))
+
+    async def _end_current(self, player: Any, action: EndAction, ui: Any = None) -> None:
+        """A única saída de uma pessoa que termina a música ou o player. O ``back`` no modo rádio para a rádio aqui, já decidido; se a
+        anterior sumiu desde a decisão, ele recomeça a música (ou, sem uma que recomece, só zera os votos)."""
+        if action is EndAction.BACK and nothing_before(player):
+            if player.current is None or in_radio(player):
+                player.votes = SongVotes()
+            else:
+                await effects.restart(player)
+            return
+        if action is EndAction.BACK and in_radio(player):
+            await self.pool.radio.jukebox.leave_for_back(player)
+            if player.is_closing:
+                return
+        await effects.end_current(player, action, ui)
 
     # ------------------------------------------------------------------ votação
 
@@ -230,7 +304,8 @@ class PlayerControlService:
         listeners = call_listeners(player)
         if listeners is None:
             return Refused("bot_unavailable")
-        track_id = track_id_of(player) or ""
+        # sem música os votos continuam na que eles já tinham (o player se recupera), senão na vazia
+        track_id = track_id_of(player) or player.votes.track_id
         result = cast(player.votes, track_id, action, ctx.actor.user_id, eligible_voters(listeners))
         player.votes = result.votes
         if result.over:
@@ -242,93 +317,124 @@ class PlayerControlService:
         voted = Voted(action.value, result.given, result.needed, result.passed)
         if result.passed and action is EndAction.SKIP:
             leave_repeat(player, track_id)  # já decidido: se a música acabar durante a resposta, ela não volta
-        await announce_then(announce, voted, (lambda: self._after_pass(player, track_id)) if result.passed else None)
-        return voted
+        changed: Optional[Result] = None
+        try:
+            if announce is not None:
+                await announce(voted)
+        finally:
+            if result.passed:
+                changed = await self._after_pass(player, action, result.votes)
+        return changed or voted
 
-    async def _after_pass(self, player: Any, track_id: str) -> None:
-        """A votação passou: refaz a conta com quem está na call agora e faz a ação, se a música votada ainda é a atual."""
-        if player.votes.track_id == track_id:
-            player.votes = reopen(player.votes)
-        await self._settle_locked(player)
+    async def _after_pass(self, player: Any, action: EndAction, passed: SongVotes) -> Optional[Result]:
+        """A votação passou: depois da resposta, refaz a conta com quem está na call agora; ainda basta = faz a ação. O que mudou a
+        resposta (faltam votos de novo, ou a música votada acabou), ou ``None``."""
+        same_song = player.votes.track_id == passed.track_id
+        votes = reopen(player.votes if same_song else passed)
+        listeners = call_listeners(player)
+        eligible = eligible_voters(listeners or ())
+        if listeners is not None:
+            votes = recount(votes, votes.track_id, eligible)
+        if same_song:
+            player.votes = votes
+        if listeners is None or player.is_closing:
+            return None  # o bot saiu da call: a próxima conta decide
+        count = tally(votes, action, eligible)
+        if not count.passed:
+            return Voted(action.value, count.given, count.needed)
+        if self._can_act(player, action, votes.track_id):
+            await self._finish_vote(player, action, votes.track_id)
+        elif player.current is not None and track_id_of(player) != votes.track_id:
+            return Refused("track_changed", {"track_id": track_id_of(player)})
+        return None
+
+    @staticmethod
+    def _can_act(player: Any, action: EndAction, track_id: str) -> bool:
+        """Uma votação que passou age agora? ``stop`` sempre. ``skip`` e ``back`` só na música votada, com o player livre; sem música, só o
+        ``back`` votado sem música nenhuma (com o id guardado, os dois esperam aquela música voltar)."""
+        if action is EndAction.STOP:
+            return True
+        if player.locked:
+            return False
+        if player.current is None:
+            return action is EndAction.BACK and not track_id
+        return player.current.unique_id == track_id
 
     async def _settle_locked(self, player: Any) -> None:
-        if not player.votes.ballots:
+        if player.is_closing or not player.votes.ballots:
             return
         listeners = call_listeners(player)
         if listeners is None:
             return
-        track_id = player.votes.track_id if player.current is None else player.current.unique_id
+        track_id = track_id_of(player) or player.votes.track_id
         eligible = eligible_voters(listeners)
         player.votes = recount(player.votes, track_id, eligible)
-        if player.current is None or player.locked:
-            return  # a música está terminando ou o player se recupera: os votos ficam para a próxima conta
         for action in VOTE_ORDER:
-            if tally(player.votes, action, eligible).passed:
+            if tally(player.votes, action, eligible).passed and self._can_act(player, action, track_id):
                 await self._finish_vote(player, action, track_id)
                 return
 
     async def _finish_vote(self, player: Any, action: EndAction, track_id: str) -> None:
         if action is EndAction.SKIP and not leave_repeat(player, track_id):
             return
-        if action is EndAction.BACK and nothing_before(player):
-            return
         player.votes = SongVotes()
-        player.set_command_log(emoji="⏭️", text=player.tr(PASSED_TEXT[action]))
-        await effects.end_current(player, action)
+        if action is not EndAction.BACK or not nothing_before(player):
+            player.set_command_log(emoji="⏭️", text=player.tr(PASSED_TEXT[action]))
+        await self._end_current(player, action)
 
     async def settle(self, player: Any) -> None:
         """Entrar, sair, ensurdecer ou uma música começar mudam quem vota: refaz a conta e faz a ação que passou. Com uma ação em
-        curso, quem segura o ``control_lock`` refaz a conta antes de soltá-lo."""
-        lock = player.control_lock
-        if lock.locked():
-            player.settle_pending = True
+        curso, a conta fica para depois dela (``_hold``)."""
+        if player.control_lock.busy:
+            player.control_lock.recount_pending = True
             return
-        try:
-            await asyncio.wait_for(lock.acquire(), LOCK_WAIT_S)
-        except TimeoutError:
-            player.settle_pending = True
-            return
-        try:
-            player.settle_pending = False
+        async with self._hold(player):
             await self._settle_locked(player)
-        finally:
-            lock.release()
 
-    async def _settle_pending(self, player: Any) -> None:
-        if getattr(player, "settle_pending", False):
-            player.settle_pending = False
-            await self._settle_locked(player)
+    async def _settle_later(self, player: Any) -> None:
+        try:
+            await self.settle(player)
+        except Exception:  # noqa: BLE001 - ninguém espera esta tarefa: o erro vai ao log
+            logger.exception("Falha ao refazer a conta dos votos")
 
     # ------------------------------------------------------------------ operações
 
     async def vote_skip(
-        self, actor: Actor, *, expected_track: Optional[str] = None, announce: Announce = None
+        self, actor: Actor, *, expected_track: Optional[str], announce: Announce = None, on_wait: OnWait = None
     ) -> Result:
         async def body(ctx: Ctx) -> Result:
             if refused := await self._admit(ctx):
                 return refused
             return await self._vote(ctx, EndAction.SKIP, announce)
 
-        return await self._guarded(actor, "vote_skip", body, expected_track=expected_track)
+        return await self._guarded(actor, "vote_skip", body, expected_track=expected_track, on_wait=on_wait)
 
     async def skip(
-        self, actor: Actor, *, expected_track: Optional[str] = None, announce: Announce = None, ui: Any = None
+        self,
+        actor: Actor,
+        *,
+        expected_track: Optional[str],
+        announce: Announce = None,
+        on_wait: OnWait = None,
+        ui: Any = None,
     ) -> Result:
         async def body(ctx: Ctx) -> Result:
+            ctx.fields["track"] = ctx.player.current
             door = end_door(EndAction.SKIP, ctx.standing, others_in_queue=False)
             return await self._end_or_vote(ctx, EndAction.SKIP, door, announce, ui)
 
-        return await self._guarded(actor, "skip", body, expected_track=expected_track)
+        return await self._guarded(actor, "skip", body, expected_track=expected_track, on_wait=on_wait)
 
     async def queue_jump(
         self,
         actor: Actor,
         track_id: str,
         *,
-        play_only: bool = False,
-        expected_track: Optional[str] = None,
+        expected_track: Optional[str],
         expected_queue: Optional[str] = None,
+        play_only: bool = False,
         announce: Announce = None,
+        on_wait: OnWait = None,
         ui: Any = None,
     ) -> Result:
         async def body(ctx: Ctx) -> Result:
@@ -338,52 +444,90 @@ class PlayerControlService:
             if found is None:
                 return Refused("queue_changed", {"queue_version": ctx.player.queue.version})
             ctx.fields["track"] = found[0]
-            return await self._commit(ctx, announce, lambda: effects.jump(ctx.player, found, play_only, ui))
+            gone: list[Refused] = []
+
+            async def effect() -> None:
+                again = effects.find_in_queue(ctx.player, track_id)  # a fila pode ter mudado durante a resposta
+                if again is None:
+                    gone.append(Refused("queue_changed", {"queue_version": ctx.player.queue.version}))
+                    return
+                await effects.jump(ctx.player, again, play_only, ui)
+
+            result = await self._commit(ctx, announce, effect)
+            return gone[0] if gone else result
 
         return await self._guarded(
-            actor, "queue_jump", body, expected_track=expected_track, expected_queue=expected_queue
+            actor, "queue_jump", body, expected_track=expected_track, expected_queue=expected_queue, on_wait=on_wait
         )
 
     async def back(
         self,
         actor: Actor,
         *,
+        expected_track: Optional[str],
         leave_radio: bool = False,
-        expected_track: Optional[str] = None,
         announce: Announce = None,
+        on_wait: OnWait = None,
+        ui: Any = None,
+    ) -> Result:
+        async def body(ctx: Ctx) -> Result:
+            player, radio = ctx.player, in_radio(ctx.player)
+            if nothing_before(player):
+                if radio or player.current is None:
+                    return Refused("nothing_playing", {"reason": "no_previous"})  # no ao vivo não há música anterior
+                ctx.fields["restart"] = True  # recomeçar não termina a música: regra de DJ
+                return await self._dj_rule(ctx, announce, lambda: effects.restart(player))
+            door = end_door(EndAction.BACK, ctx.standing, others_in_queue=False)
+            if radio and (refused := self._radio_back(ctx, door, leave_radio)):
+                return refused  # decidido com a rádio ainda tocando
+            ctx.fields["track"] = back_target(player)
+            return await self._end_or_vote(ctx, EndAction.BACK, door, announce, ui)
+
+        return await self._guarded(actor, "back", body, expected_track=expected_track, on_wait=on_wait)
+
+    @staticmethod
+    def _radio_back(ctx: Ctx, door: Door, leave_radio: bool) -> Optional[Refused]:
+        """O ``back`` no modo rádio: o DJ de verdade confirma antes; quem a porta da rádio nega (modo restrito) é recusado; os outros
+        votam sem confirmação e a rádio toca até a votação passar."""
+        if door is Door.DIRECT:
+            return None if leave_radio else Refused("radio_confirm_required")
+        standing = ctx.standing
+        state = PlayerState(playing=ctx.track_id is not None, queued=bool(ctx.player.queue), radio=True)
+        decision = gate(RadioActor(is_dj=standing.creator, restricted=standing.restricted), state, Target.LEAVE)
+        return Refused("forbidden", {"reason": "restricted"}) if decision.decision is Decision.DENY else None
+
+    async def stop(
+        self,
+        actor: Actor,
+        *,
+        expected_track: Optional[str],
+        announce: Announce = None,
+        on_wait: OnWait = None,
         ui: Any = None,
     ) -> Result:
         async def body(ctx: Ctx) -> Result:
             player = ctx.player
-            radio = getattr(player, "radio_mode", None) is not None
-            if nothing_before(player) and (radio or player.current is None):
-                return Refused("nothing_playing", {"reason": "no_previous"})  # no ao vivo não há música anterior
-            if radio and not leave_radio:
-                return Refused("radio_confirm_required")
-            if nothing_before(player):
-                ctx.fields["restart"] = True  # recomeçar não termina a música: regra de DJ
-                return await self._dj_rule(ctx, announce, lambda: effects.restart(player))
-            ctx.fields["track"] = back_target(player)
-            door = end_door(EndAction.BACK, ctx.standing, others_in_queue=False)
-            return await self._end_or_vote(ctx, EndAction.BACK, door, announce, ui)
-
-        return await self._guarded(actor, "back", body, expected_track=expected_track)
-
-    async def stop(
-        self, actor: Actor, *, expected_track: Optional[str] = None, announce: Announce = None, ui: Any = None
-    ) -> Result:
-        async def body(ctx: Ctx) -> Result:
-            player = ctx.player
-            if player.current is None and not player.queue:
-                return await self._dj_rule(ctx, announce, lambda: effects.end_current(player, EndAction.STOP, ui))
+            away = ctx.call.channel_id is None  # o bot fora da call: regra de DJ, sem voto e sem promoção
+            if away or (player.current is None and not player.queue):
+                ctx.on_song = not (away or real_dj(ctx.standing))
+                return await self._dj_rule(
+                    ctx, announce, lambda: self._end_current(player, EndAction.STOP, ui), may_promote=not away
+                )
+            ctx.on_song = not real_dj(ctx.standing)  # o DJ para o player, seja qual for a música
             alone = not others_in_queue(player, ctx.actor.user_id)  # lido de novo dentro do lock
             door = end_door(EndAction.STOP, ctx.standing, others_in_queue=not alone)
             return await self._end_or_vote(ctx, EndAction.STOP, door, announce, ui)
 
-        return await self._guarded(actor, "stop", body, expected_track=expected_track)
+        return await self._guarded(actor, "stop", body, expected_track=expected_track, on_wait=on_wait)
 
     async def seek(
-        self, actor: Actor, position_ms: int, *, expected_track: Optional[str] = None, announce: Announce = None
+        self,
+        actor: Actor,
+        position_ms: int,
+        *,
+        expected_track: Optional[str],
+        announce: Announce = None,
+        on_wait: OnWait = None,
     ) -> Result:
         async def body(ctx: Ctx) -> Result:
             player, current = ctx.player, ctx.player.current
@@ -403,18 +547,26 @@ class PlayerControlService:
             promote = not own and control_power(ctx.standing, call_has_dj=ctx.has_dj).would_promote
             return await self._commit(ctx, announce, lambda: effects.seek_to(player, position), promote=promote)
 
-        return await self._guarded(actor, "seek", body, expected_track=expected_track)
+        return await self._guarded(actor, "seek", body, expected_track=expected_track, on_wait=on_wait)
 
-    async def pause(self, actor: Actor, *, announce: Announce = None) -> Result:
-        return await self._set_pause(actor, "pause", True, announce)
+    async def pause(
+        self, actor: Actor, *, expected_track: Optional[str], announce: Announce = None, on_wait: OnWait = None
+    ) -> Result:
+        return await self._set_pause(actor, "pause", expected_track, announce, on_wait)
 
-    async def resume(self, actor: Actor, *, announce: Announce = None) -> Result:
-        return await self._set_pause(actor, "resume", False, announce)
+    async def resume(
+        self, actor: Actor, *, expected_track: Optional[str], announce: Announce = None, on_wait: OnWait = None
+    ) -> Result:
+        return await self._set_pause(actor, "resume", expected_track, announce, on_wait)
 
-    async def _set_pause(self, actor: Actor, op: str, pause: bool, announce: Announce) -> Result:
+    async def _set_pause(
+        self, actor: Actor, op: str, expected_track: Optional[str], announce: Announce, on_wait: OnWait
+    ) -> Result:
+        pause = op == "pause"
+
         async def effect(player: Any) -> None:
             await player.set_pause(pause)
-            if not pause and getattr(player, "radio_mode", None) is not None:
+            if not pause and in_radio(player):
                 await self.pool.radio.jukebox.resume_live(player)  # ao retomar, toca o ao vivo de agora
 
         async def body(ctx: Ctx) -> Result:
@@ -422,26 +574,34 @@ class PlayerControlService:
                 return Refused("unchanged", {"reason": "already_paused" if pause else "not_paused"})
             return await self._dj_rule(ctx, announce, lambda: effect(ctx.player))
 
-        return await self._guarded(actor, op, body)
+        return await self._guarded(actor, op, body, expected_track=expected_track, on_wait=on_wait)
 
-    async def volume(self, actor: Actor, value: int, *, announce: Announce = None) -> Result:
+    async def volume(self, actor: Actor, value: int, *, announce: Announce = None, on_wait: OnWait = None) -> Result:
         async def body(ctx: Ctx) -> Result:
             if not 4 < value < 151:
                 return Refused("out_of_range")
             return await self._dj_rule(ctx, announce, lambda: ctx.player.set_volume(value))
 
-        return await self._guarded(actor, "volume", body)
+        return await self._guarded(actor, "volume", body, on_wait=on_wait)
 
-    async def loop(self, actor: Actor, mode: str, *, announce: Announce = None) -> Result:
+    async def loop(
+        self,
+        actor: Actor,
+        mode: str,
+        *,
+        expected_track: Optional[str],
+        announce: Announce = None,
+        on_wait: OnWait = None,
+    ) -> Result:
         async def body(ctx: Ctx) -> Result:
             player = ctx.player
-            if getattr(player, "radio_mode", None) is not None:
+            if in_radio(player):
                 return Refused("radio_active")  # o ao vivo não tem fim
             if mode == player.loop:
                 return Refused("unchanged", {"reason": "loop_active"})
             return await self._dj_rule(ctx, announce, lambda: self._set_loop(player, mode))
 
-        return await self._guarded(actor, "loop", body)
+        return await self._guarded(actor, "loop", body, expected_track=expected_track, on_wait=on_wait)
 
     @staticmethod
     async def _set_loop(player: Any, mode: str) -> None:
@@ -449,25 +609,34 @@ class PlayerControlService:
             player.current.info["extra"]["track_loops"] = 0
         player.loop = False if mode == "off" else mode
 
-    async def autoplay(self, actor: Actor, *, announce: Announce = None) -> Result:
-        """Liga ou desliga o autoplay (só estar na call, sem a regra de DJ); com a estação da Jukebox ligada, desliga a estação."""
+    async def autoplay(
+        self, actor: Actor, *, on: Optional[bool] = None, announce: Announce = None, on_wait: OnWait = None
+    ) -> Result:
+        """O autoplay (só estar na call, sem a regra de DJ). ``on`` diz o estado pedido; sem ele (o comando) alterna, e com a estação da
+        Jukebox ligada alternar desliga a estação. O estado muda antes da resposta, que já redesenha o player com ele."""
 
         async def body(ctx: Ctx) -> Result:
             if refused := await self._admit(ctx):
                 return refused
             player = ctx.player
+            before = player.autoplay
             jukebox = getattr(getattr(self.pool, "radio", None), "jukebox", None)
             station = await jukebox.end_station(player) if jukebox and player.station is not None else None
-            if station is None:
+            if on is not None:
+                player.autoplay = on
+            elif station is None:
                 player.autoplay = not player.autoplay
             ctx.fields.update(station=station, autoplay=player.autoplay)
-            done = self._done(ctx)
-            await announce_then(announce, done, None if player.current else player.process_next)
-            return done
 
-        return await self._guarded(actor, "autoplay", body)
+            async def start() -> None:
+                if player.current is None and (station is not None or player.autoplay != before):
+                    await player.process_next()
 
-    async def name_dj(self, actor: Actor, user_id: int, *, add: bool, announce: Announce = None) -> Result:
+            return await self._answer_then(ctx, announce, self._done(ctx), start) or self._done(ctx)
+
+        return await self._guarded(actor, "autoplay", body, on_wait=on_wait)
+
+    async def name_dj(self, actor: Actor, user_id: int, *, add: bool, on_wait: OnWait = None) -> Result:
         """``/add_dj`` põe ``user_id`` em ``named_dj``; ``/remove_dj`` tira das duas listas (a nomeada e a automática). Só quem
         ``may_name_dj``. Tirar quem começou o player pede gerenciar servidor, como hoje."""
 
@@ -478,16 +647,16 @@ class PlayerControlService:
             if add:
                 if user_id in player.named_dj:
                     return Refused("unchanged", {"reason": "already_named"})
-                return await self._commit(ctx, announce, lambda: self._set_named(player, user_id, True))
+                return await self._commit(ctx, None, lambda: self._set_named(player, user_id, True))
             creator = user_id == player.player_creator
-            if creator and not ctx.call.member.guild_permissions.manage_guild:
+            if creator and not ctx.place.member.guild_permissions.manage_guild:
                 return Refused("forbidden", {"reason": "creator"})
             if not creator and user_id not in player.named_dj and user_id not in player.dj:
                 return Refused("unchanged", {"reason": "not_named"})
             ctx.fields["creator"] = creator
-            return await self._commit(ctx, announce, lambda: self._set_named(player, user_id, False))
+            return await self._commit(ctx, None, lambda: self._set_named(player, user_id, False))
 
-        return await self._guarded(actor, "name_dj", body)
+        return await self._guarded(actor, "name_dj", body, on_wait=on_wait)
 
     @staticmethod
     async def _set_named(player: Any, user_id: int, add: bool) -> None:

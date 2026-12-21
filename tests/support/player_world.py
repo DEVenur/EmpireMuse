@@ -1,16 +1,18 @@
 """Uma call de verdade o bastante para o ``PlayerControlService``: pool, bot, servidor, canal, pessoas e um player que registra o que
-fez. As pessoas têm ids 1, 2, …; o bot que toca é o 900. O relógio é ``world.now`` (nada de relógio real). ``inter`` e ``cog`` montam
-o comando de uma pessoa sobre a mesma call, para comparar comando e serviço."""
+fez. As pessoas têm ids 1, 2, …; o bot que toca é o 900. O relógio é ``world.now`` (nada de relógio real). ``world.do`` é o serviço
+com a expectativa preenchida: quem age viu a música de agora. ``inter`` e ``cog`` montam o comando de uma pessoa sobre a mesma call,
+para comparar comando e serviço."""
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 from collections import deque
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 from empiremuse.i18n.service import get_i18n
-from empiremuse.player.service import PlayerControlService
+from empiremuse.player.control_lock import ControlLock
+from empiremuse.player.service import PlayerControlService, track_id_of
 from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.skip_vote import SongVotes
 
@@ -34,16 +36,17 @@ def song(uid: str, requester: int = 1, *, duration: int = 200_000, autoplay: boo
 
 class Player:
     def __init__(self, world: "World", current, queue, **state):
-        self.world, self.bot = world, NS(user=NS(id=BOT_ID))
+        self.world, self.bot, self.guild_id, self.last_channel = world, world.bot, 1, world.channel
         self.guild, self.current, self.last_track = world.guild, current, current
         self.queue, self.played, self.queue_autoplay = TrackQueue(queue, epoch=1), deque(), deque()
         self.votes, self.loop, self.locked, self.is_closing, self.paused = SongVotes(), False, False, False, False
         self.dj, self.named_dj, self.player_creator, self.restrict_mode = set(), set(), None, False
-        self.control_lock, self.position, self.keep_connected, self.autoplay = asyncio.Lock(), 0, False, False
+        self.control_lock, self.position, self.keep_connected, self.autoplay = ControlLock(), 0, False, False
         self.radio_mode = self.station = self.radio_id = None
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
-        self.controller_link, self.static, self.text_channel, self.settle_pending = "", False, None, False
+        self.controller_link, self.static, self.text_channel = "", False, None
+        self.update_stage_topic, self.process_rpc = AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)
 
@@ -75,6 +78,23 @@ class Player:
         self.done.append(("volume", value))
 
 
+class Seen:
+    """As operações do serviço para quem viu a música que toca agora."""
+
+    def __init__(self, world: "World"):
+        self.world = world
+
+    def __getattr__(self, name):
+        operation = getattr(self.world.service, name)
+
+        async def call(*args, **kwargs):
+            if "expected_track" in inspect.signature(operation).parameters:
+                kwargs.setdefault("expected_track", track_id_of(self.world.player))
+            return await operation(*args, **kwargs)
+
+        return call
+
+
 class World:
     """``people`` pessoas na call do bot; ``movers`` têm mover membros; ``dj_role`` têm o cargo DJ do servidor."""
 
@@ -92,31 +112,24 @@ class World:
         **state,
     ):
         self.now, self.movers, self.staff, self.dj_role = 1000.0, set(movers), set(staff), set(dj_role)
-        self.channel = NS(id=50, members=[], voice_states={})
-        self.channel.permissions_for = lambda member: NS(move_members=member.id in self.movers)
-        self.guild = NS(
-            id=1,
-            me=NS(voice=NS(channel=self.channel)),
-            get_member=lambda uid: self.people.get(uid),
-            preferred_locale="pt-BR",
-        )
-        self.people = {}
-        for uid in range(1, people + 1):
-            self.join(uid)
-        track = song(current, requester) if current else None
-        self.player = player(self, track, list(queue), **state)
+        self.people, self.gateway, self.do = {}, True, Seen(self)
+        self.new_guild()
         self.bot = NS(
             user=NS(id=BOT_ID),
             identifier="a",
-            gateway_up=True,
+            gateway_up=lambda guild_id: self.gateway,
             bot_ready=True,
-            gateway_seen_at=self.now,
-            music=NS(players={1: self.player}),
+            music=NS(players={}),
             get_data=AsyncMock(return_value={"djroles": ["777"]}),
             is_owner=AsyncMock(return_value=False),
             config={"YOUTUBE_TRACK_COOLDOWN": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
+            get_color=lambda *_: 0,
         )
+        for uid in range(1, people + 1):
+            self.join(uid)
+        track = song(current, requester) if current else None
+        self.player = self.bot.music.players[1] = player(self, track, list(queue), **state)
         self.pool = NS(
             get_all_bots=lambda: [self.bot],
             radio=NS(jukebox=None),
@@ -125,6 +138,19 @@ class World:
         )
         self.bot.pool = self.pool
         self.service = self.pool.player_control = PlayerControlService(self.pool, now=lambda: self.now)
+
+    def new_guild(self):
+        """O servidor e a call vazios, com o bot nela: o que um READY novo põe no cache no lugar dos antigos."""
+        self.people = {}
+        channel = self.channel = NS(id=50, members=[], voice_states={})
+        channel.permissions_for = lambda member: NS(move_members=member.id in self.movers, connect=True)
+        self.guild = NS(
+            id=1,
+            me=NS(id=BOT_ID, voice=NS(channel=channel)),
+            get_member=self.people.get,
+            get_channel=lambda cid: channel if cid == channel.id else None,
+            preferred_locale="pt-BR",
+        )
 
     def member(self, uid):
         perms = NS(administrator=False, manage_guild=False, manage_channels=uid in self.staff, move_members=False)

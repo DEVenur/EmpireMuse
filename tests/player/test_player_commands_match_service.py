@@ -3,6 +3,7 @@ ainda tem) e pelo serviço. Dois mundos iguais: num roda o comando, no outro o s
 serviço vira, e o efeito no player é o mesmo."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -18,40 +19,41 @@ from empiremuse.utils.others import PlayerControls
 from tests.support.player_world import World, song
 
 pytestmark = pytest.mark.asyncio
+NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 # operação: (comando com os argumentos que o botão ou a barra mandam, chamada do serviço, ação dos textos de voto)
 ROWS = {
     "vote_skip": (
         lambda cog, i: Music.voteskip.callback(cog, i),
-        lambda w, a: w.service.vote_skip(a, expected_track="atual"),
+        lambda w, a: w.do.vote_skip(a, expected_track="atual"),
         "skip",
     ),
     "skip": (
         lambda cog, i: Music.skip.callback(cog, i, query=None, play_only="no", case_sensitive=False),
-        lambda w, a: w.service.skip(a),
+        lambda w, a: w.do.skip(a),
         "skip",
     ),
     "queue_jump": (
         lambda cog, i: Music.skip.callback(cog, i, query="c", play_only="no", case_sensitive=False),
-        lambda w, a: w.service.queue_jump(a, "c"),
+        lambda w, a: w.do.queue_jump(a, "c"),
         "skip",
     ),
-    "back": (lambda cog, i: Music.back.callback(cog, i), lambda w, a: w.service.back(a), "back"),
-    "pause": (lambda cog, i: Music.pause.callback(cog, i), lambda w, a: w.service.pause(a), "skip"),
-    "resume": (lambda cog, i: Music.resume.callback(cog, i), lambda w, a: w.service.resume(a), "skip"),
+    "back": (lambda cog, i: Music.back.callback(cog, i), lambda w, a: w.do.back(a), "back"),
+    "pause": (lambda cog, i: Music.pause.callback(cog, i), lambda w, a: w.do.pause(a), "skip"),
+    "resume": (lambda cog, i: Music.resume.callback(cog, i), lambda w, a: w.do.resume(a), "skip"),
     "seek": (
         lambda cog, i: Music.seek.callback(cog, i, position="3:15"),
-        lambda w, a: w.service.seek(a, 195_000),
+        lambda w, a: w.do.seek(a, 195_000),
         "skip",
     ),
     "loop": (
         lambda cog, i: Music.loop_mode.callback(cog, i, mode="current"),
-        lambda w, a: w.service.loop(a, "current"),
+        lambda w, a: w.do.loop(a, "current"),
         "skip",
     ),
     "autoplay": (lambda cog, i: Music.autoplay.callback(cog, i), lambda w, a: w.service.autoplay(a), "skip"),
     "volume": (lambda cog, i: Music.volume.callback(cog, i, value=50), lambda w, a: w.service.volume(a, 50), "skip"),
-    "stop": (lambda cog, i: Music.stop.callback(cog, i), lambda w, a: w.service.stop(a), "stop"),
+    "stop": (lambda cog, i: Music.stop.callback(cog, i), lambda w, a: w.do.stop(a), "stop"),
 }
 COMMANDS = {
     "vote_skip": Music.voteskip,
@@ -81,12 +83,23 @@ def build(state):
     )
     world.player.played.append(song("antes", 3))
     world.player.node = NS(is_available=True)
-    world.player.update_stage_topic = world.player.process_rpc = AsyncMock()
     world.bot.loop = NS(create_task=lambda coro: coro.close())
     if state == "other_call":
         world.leave(1)
+    if state == "no_song":
+        world.player.current = world.player.last_track = None
+    if state.startswith("radio"):
+        world.player.radio_mode, world.player.restrict_mode = object(), state == "radio_restricted"
+        world.pool.radio.jukebox = NS(resume_live=AsyncMock())
+    if state == "bot_away":
+        world.guild.me.voice = None
+    if state in ("stage", "youtube"):
+        world.player.start_time = NOW - timedelta(seconds=10)
+        world.player.stage_title_event = state == "stage"
+        world.bot.config["YOUTUBE_TRACK_COOLDOWN"] = 30
+        world.player.current.info["sourceName"] = state
     if state == "bot_down":
-        world.bot.gateway_up = False
+        world.gateway = False
     return world
 
 
@@ -121,12 +134,14 @@ def same_error(got, expected):
 
 
 STATES = ["nobody", "restricted", "requester", "real_dj", "other_call", "bot_down", "loading"]
+STATES += ["no_song", "radio", "radio_restricted", "bot_away", "stage", "youtube"]
 
 
 @pytest.mark.critical
 @pytest.mark.parametrize("state", STATES)
 @pytest.mark.parametrize("op", list(ROWS))
 async def test_same_actor_and_state_same_answer_by_command_and_service(op, state, monkeypatch):
+    monkeypatch.setattr(disnake.utils, "utcnow", lambda: NOW)
     command_world, service_world = build(state), build(state)
     error = await by_command(op, command_world, monkeypatch)
     result = await ROWS[op][1](service_world, actor_of(service_world.inter(1)))

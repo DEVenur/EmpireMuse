@@ -4,16 +4,21 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from empiremuse.player.call import bot_channel
 from empiremuse.rules.skip_vote import Listener
-from empiremuse.utils.radio.jukebox_radio import voter_ok
+
+
+def _deafened(member: Any) -> bool:
+    voice = getattr(member, "voice", None)
+    return voice is None or bool(voice.self_deaf or voice.deaf)
 
 
 def call_listeners(player: Any) -> Optional[list[Listener]]:
-    """As pessoas na call, pelo cache do bot que toca; ``None`` se ele está fora de uma call (caiu e vai voltar)."""
-    channel = getattr(getattr(player.guild.me, "voice", None), "channel", None)
+    """As pessoas na call, lidas agora do cache do bot que toca; ``None`` se ele está fora de uma call (caiu e vai voltar)."""
+    channel = bot_channel(player.bot, player.guild_id)
     if channel is None:
         return None
-    return [Listener(m.id, deafened=not voter_ok(m, player)) for m in channel.members if not m.bot]
+    return [Listener(m.id, deafened=_deafened(m)) for m in channel.members if not m.bot]
 
 
 def leave_repeat(player: Any, track_id: str) -> bool:

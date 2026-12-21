@@ -4,7 +4,7 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.i18n import localized
-from empiremuse.music_cog.player_control import actor_of, control_of, finish
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish
 from empiremuse.player.results import Result
 from empiremuse.utils.music.jukebox_ui import server_station_md
 from empiremuse.utils.music.checks import (
@@ -92,18 +92,21 @@ class PlayerModesMixin:
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
+        reply = Reply(self, inter)
+
         async def announce(result: Result) -> None:
-            await self.announce_autoplay(inter, player, result)
+            await self.announce_autoplay(reply, player, result)
 
         # só estar na call, sem a regra de DJ; o intervalo e uma ação por vez são do serviço
-        await finish(inter, player, await control_of(self).autoplay(actor_of(inter), announce=announce))
+        result = await control_of(self).autoplay(actor_of(inter), announce=announce, on_wait=reply.wait)
+        await finish(inter, player, result)
 
-    async def announce_autoplay(self, inter, player: LavalinkPlayer, result: Result):
+    async def announce_autoplay(self, reply: Reply, player: LavalinkPlayer, result: Result):
+        inter = reply.inter
         if (name := result.fields.get("station")) is not None:
             # com a estação da Jukebox ligada o botão é "📻 Estação: {nome}" e desliga a estação (S → M, A5); o autoplay fica como estava
             station = server_station_md(name)
-            await self.interaction_message(
-                inter,
+            await reply.message(
                 [
                     player.tr("jukebox.station.off_log", station=station),
                     player.tr("jukebox.station.off", member=inter.author.mention, station=station),
@@ -120,7 +123,7 @@ class PlayerModesMixin:
         ]
 
         if player.current:
-            await self.interaction_message(inter, txt=text, emoji=msg[1])
+            await reply.message(text, emoji=msg[1])
             return
 
-        await self.interaction_message(inter, text)
+        await reply.message(text)

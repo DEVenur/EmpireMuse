@@ -627,14 +627,15 @@ def check_queue_loading():
     return commands.check(predicate)
 
 
-def voice_status_lock_remaining(player: LavalinkPlayer) -> int:
+def voice_status_lock_remaining(player: LavalinkPlayer, channel: Optional[disnake.abc.GuildChannel] = None) -> int:
     """Segundos que faltam da trava de comandos com o status do canal ligado (``<= 0`` sem trava); 5 s em voz, 120 s no palco.
+    ``channel``: a call do bot já lida do cache de agora (sem ela, a do ``player.guild``).
 
     Fica aqui o único cálculo da trava: o ``check_stage_topic`` dos comandos e o forceplay do embed usam esta função.
     """
     if not player.stage_title_event or player.start_time is None:
         return 0
-    channel_is_stage = not isinstance(player.guild.me.voice.channel, disnake.VoiceChannel)
+    channel_is_stage = not isinstance(channel or player.guild.me.voice.channel, disnake.VoiceChannel)
     elapsed = int((disnake.utils.utcnow() - player.start_time).total_seconds())
     return control_lock_seconds(channel_is_stage) - elapsed
 

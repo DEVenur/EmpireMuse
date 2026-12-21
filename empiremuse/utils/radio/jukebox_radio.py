@@ -543,10 +543,20 @@ class JukeboxRadio(JukeboxStationMixin):
                 if not self._passes(player, vote):
                     key, fields = await self._post_vote(player, vote)
                     raise Refused(key, **fields)
-            await self._leave(player)
-            player.last_track = None  # o fim (STOPPED) do ao vivo não leva a faixa ao histórico (m1)
-            with suppress(Exception):
-                await player.stop()  # o pedido segue e toca no lugar do ao vivo
+            await self._leave_and_stop(player)
+
+    async def _leave_and_stop(self, player: Any) -> None:
+        await self._leave(player)
+        player.last_track = None  # o fim (STOPPED) do ao vivo não leva a faixa ao histórico (m1)
+        with suppress(Exception):
+            await player.stop()  # o pedido segue e toca no lugar do ao vivo
+
+    async def leave_for_back(self, player: Any) -> None:
+        """O ``back`` já decidido pelo ``PlayerControlService`` (DJ ou votação que passou), que segura o ``control_lock``: sai de R sem outra
+        porta. Rádio que já acabou ou player fechado: nada."""
+        async with player.radio_lock:
+            if not player.is_closing and player.radio_mode is not None:
+                await self._leave_and_stop(player)
 
     async def forget(self, player: Any) -> None:
         """O player foi destruído (``stop``, call vazia, saída do bot): revoga o token e cancela voto e tentativas, sem tarefa solta."""

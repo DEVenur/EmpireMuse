@@ -312,6 +312,26 @@ class QueueInteraction(disnake.ui.View):
         else:
             await interaction.edit_original_message(embed=self.embed, view=self)
 
+    async def restart(self, interaction: disnake.MessageInteraction, player, track_id: str):
+        """O "tocar" sobre a música que já toca: recomeça pela mesma porta dos outros controles, só se ela ainda é a escolhida."""
+        # aqui dentro: o módulo dos cogs importa este pacote
+        from empiremuse.music_cog.player_control import Reply, actor_of, finish
+
+        interaction.music_bot = self.bot
+        interaction.music_guild = self.user.guild
+        await check_cmd(self.bot.get_slash_command("seek"), interaction)
+        reply = Reply(self.bot.get_cog("Music"), interaction)
+        result = await self.bot.pool.player_control.seek(
+            actor_of(interaction), 0, expected_track=track_id, on_wait=reply.wait
+        )
+        await finish(interaction, player, result)
+        player.set_command_log(
+            emoji="⏪", text=player.tr("views.queue.log.restart", mention=str(interaction.author.mention))
+        )
+        player.update = True
+        if not reply.deferred:
+            await interaction.response.defer()
+
     async def invoke_command(self, interaction: disnake.MessageInteraction):
         tr = await guild_translator(self.bot, self.user.guild)
         try:
@@ -330,13 +350,7 @@ class QueueInteraction(disnake.ui.View):
 
             if interaction.data.custom_id == "queue_skip":
                 if player.current and player.current.unique_id == self.current_track.unique_id:
-                    await check_cmd(self.bot.get_slash_command("seek"), interaction)
-                    await player.seek(0)
-                    player.set_command_log(
-                        emoji="⏪", text=tr("views.queue.log.restart", mention=str(interaction.author.mention))
-                    )
-                    player.update = True
-                    await interaction.response.defer()
+                    await self.restart(interaction, player, self.current_track.unique_id)
                     return
                 else:
                     command = self.bot.get_slash_command("skip")

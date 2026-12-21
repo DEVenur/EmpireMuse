@@ -1392,6 +1392,7 @@
   "jukebox.radio.vote.passed_station_now": "✅ The vote passed. Playing the station **{station}**.",
   "jukebox.radio.vote.passed_station_next": "✅ The vote passed. The station **{station}** starts after the current song.",
   "jukebox.radio.leave.stopped_plain": "📻 The radio stopped.",
+  "jukebox.radio.leave.confirmed": "📻 Going back to the previous song…",
   "jbx.state.playing": "Playing",
   "jbx.state.paused": "Paused",
   "jbx.state.radio": "Live",

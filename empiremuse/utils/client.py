@@ -104,7 +104,6 @@ from empiremuse.utils.music.models import (
 from empiremuse.utils.music.remote_lavalink_serverlist import get_lavalink_servers
 from empiremuse.utils.others import CustomContext
 from empiremuse.utils.owner_panel import PanelView
-from empiremuse.player.call import clock as gateway_clock
 from empiremuse.player.service import PlayerControlService
 from empiremuse.web_app import WSClient, start
 
@@ -221,17 +220,14 @@ def load_jishaku_if_enabled(bot) -> bool:
     return True
 
 
+GATEWAY_SILENCE_S = 50.0  # o heartbeat é de uns 41 s: 50 s sem nada recebido é conexão morta em silêncio
+
+
 def _is_missing_part_of(module_name: str, missing: object) -> bool:
     """O módulo ausente (``ModuleNotFoundError.name``) é o próprio ``module_name`` ou um pacote do caminho dele?"""
     return (
         isinstance(missing, str) and bool(missing) and (module_name == missing or module_name.startswith(f"{missing}."))
     )
-
-
-def mark_gateway(bot: "BotCore", up: bool) -> None:
-    bot.gateway_up = up
-    if up:
-        bot.gateway_seen_at = gateway_clock()
 
 
 class BotPool:
@@ -1515,16 +1511,7 @@ class BotPool:
 
             @bot.event
             async def on_ready():
-                mark_gateway(bot, True)
                 boot.step("Bot online", "ok", f"{bot.user} [{bot.user.id}]")
-
-            @bot.listen("on_resumed")
-            async def gateway_resumed():
-                mark_gateway(bot, True)
-
-            @bot.listen("on_disconnect")
-            async def gateway_lost():
-                mark_gateway(bot, False)
 
             async def initial_setup():
                 await bot.wait_until_ready()
@@ -1655,10 +1642,7 @@ class BotCore(commands.AutoShardedBot):
         self.identifier = kwargs.pop("identifier", "")
         self.appinfo: Optional[disnake.AppInfo] = None
         self.bot_ready = False
-        # ``bot_ready`` nunca volta a falso numa queda: ``gateway_up`` é falso no ``disconnect`` e verdadeiro só no ``ready`` ou
-        # ``resumed``. Com ele falso o cache de voz pode estar velho e nenhuma ação de player é aceita (PT-04).
-        self.gateway_up = False
-        self.gateway_seen_at = 0.0
+        self._shards_up: set[int] = set()  # lido por ``gateway_up``
         self.uptime = disnake.utils.utcnow()
         self.env_owner_ids = set()
         self.dm_cooldown = commands.CooldownMapping.from_cooldown(rate=2, per=30, type=commands.BucketType.member)
@@ -1667,6 +1651,8 @@ class BotCore(commands.AutoShardedBot):
         kwargs.setdefault(
             "allowed_mentions", disnake.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True)
         )
+        # depois de tantos segundos sem receber nada o disnake reconecta e avisa a queda do shard (PT-04)
+        kwargs.setdefault("heartbeat_timeout", GATEWAY_SILENCE_S)
         super().__init__(*args, **kwargs)
         self.music: wavelink.Client = music_mode(self)
         self.interaction_id: Optional[int] = None
@@ -1680,6 +1666,24 @@ class BotCore(commands.AutoShardedBot):
     async def on_error(self, event_method: str, *args, **kwargs):
         """Exceção em um tratador de evento: ERROR com o traceback no log de erros (o padrão do disnake imprimiria no stderr)."""
         logging.getLogger("empiremuse.errors").error("Exceção não tratada no evento %s", event_method, exc_info=True)
+
+    def gateway_up(self, guild_id: int) -> bool:
+        """O shard deste servidor está de pé? ``bot_ready`` nunca volta a falso numa queda; com o shard fora o cache de voz pode estar
+        velho e nenhuma ação de player é aceita (PT-04)."""
+        return (guild_id >> 22) % (self.shard_count or 1) in self._shards_up
+
+    async def on_shard_ready(self, shard_id: int):
+        self._shards_up.add(shard_id)
+
+    async def on_shard_resumed(self, shard_id: int):
+        self._shards_up.add(shard_id)
+
+    async def on_shard_disconnect(self, shard_id: int):
+        self._shards_up.discard(shard_id)
+
+    async def on_guild_join(self, guild: disnake.Guild):
+        # o disnake não avisa ``shard_ready`` de um shard sem servidores: o primeiro que entra prova que ele está de pé
+        self._shards_up.add(guild.shard_id)
 
     async def edit_voice_channel_status(self, status: Optional[str], *, channel_id: int, reason: Optional[str] = None):
         # Obtido do discord.py: https://github.com/Rapptz/discord.py/blob/9ce733321b445db245924bfd21fedf20a01a570b/discord/http.py#L1166

@@ -8,8 +8,9 @@ from disnake.ext import commands
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.utils.music.live_mark import is_live, without_live
 from empiremuse.i18n import localized
-from empiremuse.music_cog.player_control import actor_of, control_of, finish, vote_lines
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, vote_lines
 from empiremuse.player.results import Refused, Result, Voted
+from empiremuse.player.service import track_id_of
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -165,7 +166,8 @@ class PlayerSessionMixin:
             raise GenericError(error_text)
 
         # quem pode nomear (staff, mover membros ou o cargo DJ) é o serviço que decide (núcleo 4b)
-        result = await control_of(self).name_dj(actor_of(inter), user.id, add=True)
+        reply = Reply(self, inter)
+        result = await control_of(self).name_dj(actor_of(inter), user.id, add=True, on_wait=reply.wait)
         if isinstance(result, Refused) and result.fields.get("reason") == "already_named":
             raise GenericError(f"**O membro {user.mention} já está na lista de DJ's**")
         await finish(inter, player, result)
@@ -175,12 +177,13 @@ class PlayerSessionMixin:
             f"🎧 **⠂{inter.author.mention} adicionou {user.mention} na lista de DJ's.**",
         ]
 
-        if (player.static and channel == player.text_channel) or isinstance(
-            inter.application_command, commands.InvokableApplicationCommand
+        if not reply.deferred and (
+            (player.static and channel == player.text_channel)
+            or isinstance(inter.application_command, commands.InvokableApplicationCommand)
         ):
             await inter.send(f"{user.mention} adicionado à lista de DJ's!{player.controller_link}")
 
-        await self.interaction_message(inter, txt=text, emoji="🎧")
+        await reply.message(text, emoji="🎧")
 
     @has_player()
     @check_voice()
@@ -212,7 +215,8 @@ class PlayerSessionMixin:
         user = guild.get_member(user.id)
 
         # tira das duas listas (a nomeada e a automática); quem pode é o serviço que decide (núcleo 4b)
-        result = await control_of(self).name_dj(actor_of(inter), user.id, add=False)
+        reply = Reply(self, inter)
+        result = await control_of(self).name_dj(actor_of(inter), user.id, add=False, on_wait=reply.wait)
         reason = result.fields.get("reason") if isinstance(result, Refused) else None
         if reason == "creator":
             raise GenericError(
@@ -227,12 +231,13 @@ class PlayerSessionMixin:
             f"🎧 **⠂{inter.author.mention} removeu {user.mention} da lista de DJ's.**",
         ]
 
-        if (player.static and channel == player.text_channel) or isinstance(
-            inter.application_command, commands.InvokableApplicationCommand
+        if not reply.deferred and (
+            (player.static and channel == player.text_channel)
+            or isinstance(inter.application_command, commands.InvokableApplicationCommand)
         ):
             await inter.send(f"{user.mention} adicionado à lista de DJ's!{player.controller_link}")
 
-        await self.interaction_message(inter, txt=text, emoji="🎧")
+        await reply.message(text, emoji="🎧")
 
     @has_player(allow_radio=True)
     @check_voice()
@@ -295,19 +300,28 @@ class PlayerSessionMixin:
             inter_destroy = inter
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
+        seen = track_id_of(player)
+
+        try:
+            ephemeral = player.text_channel.id == inter.channel_id and player.static
+        except Exception:
+            ephemeral = player.static
+        reply = Reply(self, inter, ephemeral=bool(ephemeral))
 
         async def announce(result: Result) -> None:
-            await self.announce_stop(inter, bot, guild, player, result)
+            await self.announce_stop(reply, bot, guild, player, result)
 
         # o botão "Parar e sair da call" do player chega aqui também: a mesma regra (núcleo 4b)
         ui = inter_destroy if isinstance(inter, disnake.MessageInteraction) else None
-        await finish(
-            inter, player, await control_of(self).stop(actor_of(inter), announce=announce, ui=ui), action="stop"
+        result = await control_of(self).stop(
+            actor_of(inter), expected_track=seen, announce=announce, on_wait=reply.wait, ui=ui
         )
+        await finish(inter, player, result, action="stop")
 
-    async def announce_stop(self, inter, bot, guild, player: LavalinkPlayer, result: Result):
+    async def announce_stop(self, reply: Reply, bot, guild, player: LavalinkPlayer, result: Result):
+        inter = reply.inter
         if isinstance(result, Voted):
-            await self.interaction_message(inter, vote_lines(player.tr, result, inter.author.mention), emoji="✋")
+            await reply.message(vote_lines(player.tr, result, inter.author.mention), emoji="✋")
             return
 
         player.set_command_log(text=f"{inter.author.mention} **parou o player!**", emoji="🛑", controller=True)
@@ -327,12 +341,7 @@ class PlayerSessionMixin:
         except AttributeError:
             pass
 
-        try:
-            ephemeral = player.text_channel.id == inter.channel_id and player.static
-        except Exception:
-            ephemeral = player.static
-
-        await inter.send(embed=embed, ephemeral=ephemeral)
+        await reply.send(embed)
 
     @check_queue_loading()
     @has_player()

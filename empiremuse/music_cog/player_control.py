@@ -9,6 +9,7 @@ from typing import Any, Callable, Optional
 import disnake
 from disnake.ext import commands
 
+from empiremuse.player.call import bot_channel
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.utils.music.checks import get_available_bots_info
 from empiremuse.utils.music.converters import time_format
@@ -49,8 +50,40 @@ SIMPLE = {
 
 
 def actor_of(inter: Any) -> Actor:
+    """Quem age, com o bot que o comando já resolveu no servidor: com dois bots na mesma call, vale o da mensagem apertada."""
     surface = "button" if isinstance(inter, disnake.MessageInteraction) else "command"
-    return Actor(inter.author.id, surface, inter.guild_id)
+    bot = getattr(inter, "music_bot", None) or inter.bot
+    return Actor(inter.author.id, surface, inter.guild_id, bot.user.id)
+
+
+class Reply:
+    """A resposta de um comando ou botão que pode esperar outra ação do player: ``wait`` (o ``on_wait`` do serviço) adia a resposta, e
+    ela então edita a adiada. Com o lock livre nada muda; o prefixo não tem prazo de 3 s."""
+
+    def __init__(self, cog: Any, inter: Any, *, ephemeral: Optional[bool] = None) -> None:
+        self.cog, self.inter, self.ephemeral = cog, inter, ephemeral
+        self.deferred = False
+
+    async def wait(self) -> None:
+        if not isinstance(self.inter, disnake.Interaction) or self.inter.response.is_done():
+            return
+        if isinstance(self.inter, disnake.MessageInteraction):
+            await self.inter.response.defer()
+        else:
+            await self.inter.response.defer(ephemeral=await self._hidden())
+        self.deferred = True
+
+    async def _hidden(self) -> bool:
+        return bool(await self.cog.is_jukebox_channel(self.inter)) if self.ephemeral is None else self.ephemeral
+
+    async def message(self, txt: Any, **kwargs: Any) -> None:
+        await self.cog.interaction_message(self.inter, txt, defered=self.deferred, **kwargs)
+
+    async def send(self, embed: disnake.Embed) -> None:
+        if self.deferred:
+            await self.inter.edit_original_response(embed=embed)
+        else:
+            await self.inter.send(embed=embed, ephemeral=await self._hidden())
 
 
 def control_of(cog: Any) -> Any:
@@ -140,8 +173,8 @@ async def post_dj_granted(inter: Any, player: Any) -> None:
         channel = bot.get_channel(inter.channel.id)
     except AttributeError:
         channel = inter.channel
-    voice = getattr(player.guild.me, "voice", None)
-    text = player.tr("legacy.checks.dj_added", user=inter.author.mention, channel=getattr(voice.channel, "id", ""))
+    voice = bot_channel(player.bot, player.guild_id)
+    text = player.tr("legacy.checks.dj_added", user=inter.author.mention, channel=getattr(voice, "id", 0))
     try:
         await channel.send(embed=disnake.Embed(description=text, color=player.bot.get_color()), delete_after=10)
     except (AttributeError, disnake.HTTPException) as error:

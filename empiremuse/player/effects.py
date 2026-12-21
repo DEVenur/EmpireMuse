@@ -52,15 +52,19 @@ async def go_back(player: Any, ui: Any = None) -> None:
     await player.process_next(inter=ui, force_np=True)
 
 
-async def restart(player: Any) -> None:
-    """Recomeça a música atual: pedido de uma pessoa, então as três contagens zeram."""
-    await player.seek(0)
+def reset_votes(player: Any) -> None:
     current = player.current
     player.votes = SongVotes(current.unique_id if current is not None else "")
 
 
+async def restart(player: Any) -> None:
+    """Recomeça a música atual: pedido de uma pessoa, então as três contagens zeram."""
+    await player.seek(0)
+    reset_votes(player)
+
+
 async def end_current(player: Any, action: EndAction, ui: Any = None) -> None:
-    """A única saída de uma pessoa (direta ou por votação) que termina a música ou o player."""
+    """Termina a música ou o player. Só o ``_end_current`` do serviço chama (direto ou por votação)."""
     if action is EndAction.STOP:
         await player.destroy(inter=ui)
     elif action is EndAction.BACK:
@@ -98,7 +102,10 @@ async def jump(player: Any, found: tuple[Any, int, bool], play_only: bool, ui: A
 
 
 async def seek_to(player: Any, position_ms: int) -> None:
+    """Move a música; ir para o começo é recomeçar, então as três contagens zeram."""
     if not store_network_resume_position(player, position_ms):  # na pausa por rede não há faixa no nó
         await player.seek(position_ms)
     if player.paused:
         await player.set_pause(False)
+    if position_ms == 0:
+        reset_votes(player)

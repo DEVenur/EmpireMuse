@@ -9,15 +9,19 @@ from typing import Any, Optional, Union
 @dataclass(frozen=True)
 class Actor:
     """Quem age. ``surface``: ``command``, ``button``, ``panel`` ou ``activity``. ``guild_id``: o servidor do comando ou da sessão;
-    ``None`` no painel (decide a voz vista pelos gateways)."""
+    ``None`` no painel (decide a voz vista pelos gateways). ``bot_id``: só comando e botão, o bot que eles já resolveram no servidor;
+    nunca um valor vindo do cliente."""
 
     user_id: int
     surface: str = "command"
     guild_id: Optional[int] = None
+    bot_id: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class Done:
+    """A ação foi feita. Lido depois do efeito: ``track_id`` e ``queue_version`` servem de expectativa para a próxima ação."""
+
     track_id: Optional[str]
     queue_version: Optional[str]
     dj_granted: bool = False

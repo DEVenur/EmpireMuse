@@ -66,9 +66,9 @@ async def test_each_door_of_core_4b_by_actor(who, restricted):
         world = world_as(who, restrict_mode=restricted)
         world.player.played.append(song("antes", 3))
         if op == "jump":
-            result = await world.service.queue_jump(ME, "c")
+            result = await world.do.queue_jump(ME, "c")
         else:
-            result = await getattr(world.service, op)(ME)
+            result = await getattr(world.do, op)(ME)
         outcomes.append(kind(result))
         if kind(result) == "refused:forbidden:not_dj":
             assert world.player.done == [] and [t.unique_id for t in world.player.queue] == ["b", "c"]
@@ -80,23 +80,23 @@ async def test_each_door_of_core_4b_by_actor(who, restricted):
 async def test_the_requester_stops_directly_only_without_songs_of_others(queue_of, expected):
     world = World(requester=1, queue=[song(f"q{who}", who) for who in queue_of])
     world.player.queue.append(song("auto", 2, autoplay=True))  # sugestão do autoplay não é de ninguém
-    assert kind(await world.service.stop(ME)) == expected
+    assert kind(await world.do.stop(ME)) == expected
     assert ("destroy" in world.player.done) is (expected == "done")
 
 
 @pytest.mark.critical
 async def test_the_requester_seeks_inside_their_own_song_in_restricted_mode():
     world = World(requester=1, restrict_mode=True)
-    assert kind(await world.service.seek(ME, 60_000)) == "done"
+    assert kind(await world.do.seek(ME, 60_000)) == "done"
     assert ("seek", 60_000) in world.player.done
-    assert kind(await world.service.seek(Actor(2, guild_id=1), 10_000)) == "refused:forbidden:restricted"
+    assert kind(await world.do.seek(Actor(2, guild_id=1), 10_000)) == "refused:forbidden:restricted"
 
 
 @pytest.mark.critical
 @pytest.mark.parametrize(("left_s", "expected"), [(29, "vote"), (31, "done")])
 async def test_seeking_forward_29_and_31_seconds_from_the_end(left_s, expected):
     world = World(people=3, requester=2)
-    result = await world.service.seek(ME, 200_000 - left_s * 1000)
+    result = await world.do.seek(ME, 200_000 - left_s * 1000)
     assert kind(result) == expected
     assert any(isinstance(item, tuple) and item[0] == "seek" for item in world.player.done) is (expected == "done")
 
@@ -104,10 +104,10 @@ async def test_seeking_forward_29_and_31_seconds_from_the_end(left_s, expected):
 @pytest.mark.critical
 async def test_back_with_nothing_before_restarts_and_resets_the_three_counts():
     world = World(people=3, requester=2, current="a")
-    await world.service.vote_skip(ME)
-    await world.service.stop(Actor(3, guild_id=1))
+    await world.do.vote_skip(ME)
+    await world.do.stop(Actor(3, guild_id=1))
     assert world.player.votes.ballots
-    result = await world.service.back(Actor(2, guild_id=1))
+    result = await world.do.back(Actor(2, guild_id=1))
     assert isinstance(result, Done) and result.fields["restart"]
     assert ("seek", 0) in world.player.done and not world.player.votes.ballots
 
@@ -117,7 +117,7 @@ async def test_back_with_nothing_before_restarts_and_resets_the_three_counts():
 async def test_one_person_alone_passes_with_their_own_vote_deafened_or_not(deaf):
     world = World(people=1, requester=BOT_ID, queue=[song("b")])
     world.join(1, deaf=deaf)
-    result = await world.service.vote_skip(ME)
+    result = await world.do.vote_skip(ME)
     assert isinstance(result, Voted) and result.passed
     assert world.player.done[:2] == ["track_end", "next"] and world.player.current.unique_id == "b"
 
@@ -127,22 +127,21 @@ async def test_one_person_alone_passes_with_their_own_vote_deafened_or_not(deaf)
 async def test_back_and_stop_votes_pass_only_their_own_action(action):
     world = World(people=4, requester=BOT_ID, queue=[song("b")])
     world.player.played.append(song("antes", 3))
-    await world.service.vote_skip(ME)
-    result = await getattr(world.service, action)(Actor(2, guild_id=1))
+    await world.do.vote_skip(ME)
+    result = await getattr(world.do, action)(Actor(2, guild_id=1))
     assert isinstance(result, Voted) and not result.passed and world.player.done == []
-    result = await getattr(world.service, action)(ME)
+    result = await getattr(world.do, action)(ME)
     assert isinstance(result, Voted) and result.passed
     assert ("destroy" in world.player.done) is (action == "stop")
 
 
 @pytest.mark.critical
-async def test_voice_changed_while_the_lock_is_held_refuses_the_action(monkeypatch):
+async def test_voice_changed_while_the_lock_is_held_refuses_the_action():
     world = World(people=3, requester=1, queue=[song("b")])
-    await world.player.control_lock.acquire()
-    pending = asyncio.ensure_future(world.service.skip(ME))
-    await asyncio.sleep(0)
-    world.leave(1)
-    world.player.control_lock.release()
+    async with world.player.control_lock.hold(0.1):
+        pending = asyncio.ensure_future(world.do.skip(ME))
+        await asyncio.sleep(0)
+        world.leave(1)
     assert kind(await pending) == "refused:other_call"
     assert world.player.done == []
 
@@ -151,19 +150,17 @@ async def test_voice_changed_while_the_lock_is_held_refuses_the_action(monkeypat
 async def test_a_busy_lock_answers_busy(monkeypatch):
     monkeypatch.setattr(service_module, "LOCK_WAIT_S", 0)
     world = World(requester=1)
-    await world.player.control_lock.acquire()
-    assert kind(await world.service.pause(ME)) == "refused:busy:lock"
+    async with world.player.control_lock.hold(0.1):
+        assert kind(await world.do.pause(ME)) == "refused:busy:lock"
 
 
 @pytest.mark.critical
 async def test_with_the_gateway_down_people_who_left_stay_cached_but_every_action_is_refused():
     world = World(people=3, requester=1, queue=[song("b")])
-    world.bot.gateway_up = False
+    world.gateway = False
     world.guild.me.voice.channel.members.clear()  # gente saiu e o evento não chegou: o cache ainda os mostra em voice_states
     for op in ("skip", "pause", "stop", "vote_skip"):
-        assert kind(await getattr(world.service, op)(ME)) == "refused:bot_unavailable"
-    world.bot.gateway_up, world.now = True, world.now + 51  # de pé, mas mudo há mais de 50 s
-    assert kind(await world.service.pause(ME)) == "refused:bot_unavailable"
+        assert kind(await getattr(world.do, op)(ME)) == "refused:bot_unavailable"
     assert world.player.done == []
 
 
@@ -175,44 +172,42 @@ async def test_voice_in_another_server_never_reaches_this_player():
     other.bot.music.players = {2: other.player}
     other.bot.get_guild = lambda gid: other.guild if gid == 2 else None
     world.pool.get_all_bots = lambda: [world.bot, other.bot]
-    assert resolve_call(world.pool, 1, None, now=world.now) == "ambiguous_call"
+    assert resolve_call(world.pool, 1, None) == "ambiguous_call"
     world.leave(2)
-    assert resolve_call(world.pool, 2, 1, now=world.now) == "not_in_voice"
-    assert kind(await world.service.pause(Actor(2, guild_id=1))) == "refused:not_in_voice"
+    assert resolve_call(world.pool, 2, 1) == "not_in_voice"
+    assert kind(await world.do.pause(Actor(2, guild_id=1))) == "refused:not_in_voice"
 
 
 @pytest.mark.critical
 async def test_reading_or_a_refused_action_never_changes_the_dj_list():
     world = World(people=3, requester=2)
-    resolve_call(world.pool, 1, 1, now=world.now)
-    await world.service.queue_jump(ME, "missing")
-    await world.service.skip(ME)  # vira voto: não promove
+    resolve_call(world.pool, 1, 1)
+    await world.do.queue_jump(ME, "missing")
+    await world.do.skip(ME)  # vira voto: não promove
     assert world.player.dj == set()
-    result = await world.service.pause(ME)
+    result = await world.do.pause(ME)
     assert isinstance(result, Done) and result.dj_granted and world.player.dj == {1}
 
 
 @pytest.mark.critical
 async def test_an_expectation_that_failed_does_nothing():
     world = World(requester=1, queue=[song("b")])
-    result = await world.service.skip(ME, expected_track="other")
+    result = await world.do.skip(ME, expected_track="other")
     assert kind(result) == "refused:track_changed" and result.fields["track_id"] == "atual"
     stale = world.player.queue.version
     world.player.queue.append(song("c"))
-    assert (
-        kind(await world.service.queue_jump(Actor(1, guild_id=1), "b", expected_queue=stale)) == "refused:queue_changed"
-    )
+    assert kind(await world.do.queue_jump(Actor(1, guild_id=1), "b", expected_queue=stale)) == "refused:queue_changed"
     assert world.player.done == []
 
 
 @pytest.mark.critical
 async def test_the_shared_bucket_counts_skip_jump_and_back_together():
     world = World(people=1, requester=1, queue=[song(str(i)) for i in range(8)], dj_role={1})
-    results = [await world.service.skip(ME) for _ in range(4)]
+    results = [await world.do.skip(ME) for _ in range(4)]
     assert all(isinstance(r, Done) for r in results)
-    assert kind(await world.service.back(ME)) == "refused:cooldown"
+    assert kind(await world.do.back(ME)) == "refused:cooldown"
     world.now += 13
-    assert isinstance(await world.service.back(ME), Done)
+    assert isinstance(await world.do.back(ME), Done)
 
 
 @pytest.mark.critical

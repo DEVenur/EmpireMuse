@@ -1408,6 +1408,7 @@
   "jukebox.radio.vote.passed_station_now": "✅ A votação passou. Tocando a estação **{station}**.",
   "jukebox.radio.vote.passed_station_next": "✅ A votação passou. A estação **{station}** começa depois da música atual.",
   "jukebox.radio.leave.stopped_plain": "📻 A rádio parou.",
+  "jukebox.radio.leave.confirmed": "📻 Voltando para a música anterior…",
   "jbx.state.playing": "Tocando",
   "jbx.state.paused": "Pausada",
   "jbx.state.radio": "Ao vivo",
