@@ -11,14 +11,15 @@ from empiremuse.music_cog.radio_guard import radio_mode_request
 from empiremuse.i18n import localized
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
-    check_voice,
-    can_send_message_check,
-    can_send_message,
+    announce_dj,
     can_connect,
-    check_pool_bots,
+    can_send_message,
+    can_send_message_check,
     check_channel_limit,
-    accept_dj,
     check_player_perm,
+    check_pool_bots,
+    check_voice,
+    promote_dj,
 )
 from empiremuse.utils.music.converters import (
     URL_REG,
@@ -181,6 +182,7 @@ class PlayCommandMixin(PlayMenusMixin, PlayResolveMixin, PlayEnqueueMixin):
 
         await self._play_search_tracks(req)
 
+        # a promoção vem logo depois de a música entrar na fila: a resposta pode falhar
         if isinstance(req.tracks, list):
             if await self._play_select_tracks(req):
                 return
@@ -194,11 +196,15 @@ class PlayCommandMixin(PlayMenusMixin, PlayResolveMixin, PlayEnqueueMixin):
             else:
                 self._play_enqueue_tracks(req)
 
+            granted = promote_dj(req.inter)
+
         else:
             if await self._play_ensure_player(req):
                 return
 
             self._play_enqueue_playlist(req)
+
+            granted = promote_dj(req.inter)
 
             await self._play_playlist_artwork(req)
 
@@ -208,7 +214,7 @@ class PlayCommandMixin(PlayMenusMixin, PlayResolveMixin, PlayEnqueueMixin):
 
         await self._play_connect_and_process(req)
 
-        await accept_dj(req.inter)
+        await announce_dj(granted)
 
     @play.autocomplete("query")
     async def fav_add_autocomplete(self, inter: disnake.Interaction, query: str):
