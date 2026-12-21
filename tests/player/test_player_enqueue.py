@@ -7,13 +7,15 @@ from unittest.mock import AsyncMock
 
 import disnake
 import pytest
+from disnake.ext import commands
 
 from empiremuse.cogs.music import Music
-from empiremuse.music_cog import controller_embed, jukebox_steps
+from empiremuse.music_cog import controller_embed, jukebox_steps, radio_guard
 from empiremuse.music_cog.play_state import PlayState
 from empiremuse.player import bring
 from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, arrange
 from empiremuse.player.results import Actor, Done
+from empiremuse.rules.radio_mode import Decision
 from empiremuse.utils.music.errors import GenericError, NoVoice
 from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.others import PlayerControls
@@ -208,6 +210,14 @@ async def test_where_songs_enter_and_how_many_fit(index, limit, may_move, queue,
     assert ("".join(t.unique_id for t in result), "".join(t.unique_id for t in chosen)) == (queue, entered)
 
 
+@pytest.mark.regression
+async def test_a_song_already_in_the_queue_takes_no_room_from_the_ceiling():
+    """``/readd`` de um DJ perto do teto, com uma música do histórico que já está na fila."""
+    a, b, x, y = (song(uid) for uid in "abxy")
+    result, chosen = arrange([a, b], [x, y, a], None, 3, may_move=True)
+    assert [t.unique_id for t in result] == ["b", "x", "a"] and chosen == [x, a]
+
+
 @pytest.mark.parametrize(
     ("option", "owner", "limit"),
     [(0, False, 2000), (5, False, 5), (9999, False, 2000), (5, True, 2000), (0, True, 2000)],
@@ -309,6 +319,43 @@ async def test_every_door_refuses_a_restricted_player(door):
     assert queue_of(world) == "abcd"
 
 
+async def embed_button(world, control, uid, clicked=None):
+    """O botão do embed da música ``uid``, com a procura e a checagem da fila de verdade; ``clicked``: o bot que recebeu o clique."""
+    cog, inter = world.cog(Music), world.inter(1, music_bot=None, bot=clicked or world.bot)
+    cog.bot.config, cog.log_request = world.bot.config, lambda *args, **kwargs: None
+    req = NS(author=inter.author, bot=world.bot, channel=NS(guild=world.guild), control=control, interaction=inter)
+    req.node, req.player, req.url, req.vc_id = None, world.player, f"https://example.com/{uid}", 50
+    await controller_embed._pc_embed_find_track(cog, req)
+    await controller_embed._pc_embed_track(cog, req)
+
+
+@pytest.mark.regression
+async def test_playing_now_a_song_of_a_full_queue_is_not_refused_by_the_ceiling():
+    """Tocar agora o que já está na fila não a aumenta; adicionar segue a recusa cedo."""
+    world = queue_world()
+    world.bot.config["QUEUE_MAX_ENTRIES"] = 4
+    with pytest.raises(GenericError):
+        await embed_button(world, PlayerControls.embed_enqueue_track, "b")
+    await embed_button(world, PlayerControls.embed_forceplay, "b")
+    assert world.player.current.unique_id == "b" and queue_of(world) == "acd"
+
+
+@pytest.mark.regression
+async def test_the_embed_restarts_the_song_of_the_bot_that_plays_it(monkeypatch):
+    """O clique pode chegar a outro bot do pool que não o que toca."""
+    monkeypatch.setattr(controller_embed, "asyncio", NS(sleep=AsyncMock()))
+    world = queue_world()
+    await embed_button(world, PlayerControls.embed_forceplay, "atual", clicked=NS(user=NS(id=901)))
+    assert ("seek", 0) in world.player.done and queue_of(world) == "abcd"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("command", [Music.readd_songs, Music.readd_legacy], ids=["slash", "prefix"])
+async def test_readd_waits_only_for_the_interval_of_who_asks(command):
+    """O intervalo dela é o do ``enqueue``, por pessoa; o do servidor fazia uma pessoa esperar pelas outras."""
+    assert not command._buckets.valid
+
+
 # ---------------------------------------------------------------------- rádio ao vivo
 
 
@@ -352,6 +399,58 @@ async def test_who_leaves_the_call_while_the_radio_stops_puts_no_song(monkeypatc
     result = await world.do.enqueue(ME, new(), leave_radio=True)
     assert kind(result) == "refused:other_call" and not world.player.queue and world.player.done == []
     idle.assert_awaited_once_with(world.player)  # a rádio já parou: o tempo ocioso começa
+
+
+def confirmed_radio(world, monkeypatch):
+    """A rádio toca e quem pede confirma que ela pare; ``left`` conta as vezes em que ela parou."""
+    left, player = [], world.player
+
+    async def leave(member, _):
+        left.append(member.id)
+        player.radio_mode, player.radio_epoch = None, player.radio_epoch + 1
+
+    player.radio_mode = object()
+    world.pool.radio.jukebox = NS(leave_preview=AsyncMock(return_value=Decision.DIRECT), leave_for_music=leave)
+    monkeypatch.setattr(radio_guard, "_ask", AsyncMock(return_value=NS(author=world.people[1])))
+    monkeypatch.setattr(radio_guard, "_close", AsyncMock())
+    return left
+
+
+ASKED_IN_RADIO = {"embed": lambda w: embed(w, PlayerControls.embed_enqueue_track), "readd": readd}
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("door", list(ASKED_IN_RADIO))
+async def test_a_request_refused_by_the_interval_leaves_the_radio_playing(monkeypatch, door):
+    world = World(people=3, current=None)
+    for uid in "abc":  # os 3 pedidos que cabem em 12 s
+        await world.do.enqueue(ME, new(uid))
+    left, before = confirmed_radio(world, monkeypatch), queue_of(world)
+    with pytest.raises(commands.CommandOnCooldown):
+        await ASKED_IN_RADIO[door](world)
+    assert left == [] and world.player.radio_mode is not None and queue_of(world) == before
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("door", list(ASKED_IN_RADIO))
+async def test_a_request_that_stops_the_radio_spends_the_interval_once(monkeypatch, door):
+    world = World(people=3, current=None)
+    for uid in "ab":
+        await world.do.enqueue(ME, new(uid))
+    left = confirmed_radio(world, monkeypatch)
+    await ASKED_IN_RADIO[door](world)
+    assert left == [1] and queue_of(world) == "bx"
+    assert kind(await world.do.enqueue(ME, new("y"))).startswith("refused:cooldown")
+
+
+@pytest.mark.regression
+async def test_playing_now_in_a_locked_stage_leaves_the_radio_playing(monkeypatch):
+    world = World(people=3, current=None, dj_role={1})
+    left = confirmed_radio(world, monkeypatch)
+    monkeypatch.setattr("empiremuse.utils.music.checks.voice_status_lock_remaining", lambda *_: 30)
+    with pytest.raises(GenericError):
+        await embed(world, PlayerControls.embed_forceplay)
+    assert left == [] and world.player.radio_mode is not None and not world.player.queue
 
 
 # ---------------------------------------------------------------------- sem player: traz o bot

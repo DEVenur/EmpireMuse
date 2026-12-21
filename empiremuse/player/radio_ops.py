@@ -135,7 +135,8 @@ class RadioOps:
         self._changed()
         if key == VOTE_OPENED:
             return self._radio_vote(call.player, "radio_play")
-        return Done(None, call.player.queue.version, fields=dict(fields))
+        track_id = getattr(call.player.current, "unique_id", None)
+        return Done(track_id, call.player.queue.version, fields=dict(fields))
 
     async def radio_leave(self, actor: Actor) -> Result:
         """Para a rádio ao vivo e deixa o player ocioso: DJ na hora, os outros por votação."""

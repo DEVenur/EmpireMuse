@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import disnake
 import pytest
+from disnake.webhook.async_ import async_context
 
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import radio_guard
@@ -292,6 +293,19 @@ async def test_the_move_window_of_the_queue_list_follows_the_move_rule(dj, posit
     answer = await move_by_modal(world, position)
     assert (type(answer) if answer else None) is error
     assert "".join(t.unique_id for t in world.player.queue) == order and world.player.dj == set()
+
+
+@pytest.mark.regression
+async def test_the_move_window_updates_the_list_the_person_sees():
+    """A resposta padrão de uma janela é uma mensagem nova e pública; a edição depois dela ia para essa mensagem."""
+    adapter, parent = NS(create_interaction_response=AsyncMock()), NS(id=1, token="", _session=None)
+    parent.type = disnake.InteractionType.modal_submit
+    async_context.set(adapter)
+    world = queue_world()
+    world.dj_role, world.people[1].roles = {1}, [NS(id=777)]
+    assert await move_by_modal(world, 2, defer=disnake.InteractionResponse(parent).defer) is None
+    sent = adapter.create_interaction_response.await_args.kwargs["type"]
+    assert sent == disnake.InteractionResponseType.deferred_message_update.value
 
 
 @pytest.mark.parametrize(("value", "promoted"), [(3, True), (2, False)])

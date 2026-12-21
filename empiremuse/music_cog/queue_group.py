@@ -621,6 +621,7 @@ class QueueGroupMixin:
             on_wait=req.reply.wait,
         )
         await finish(inter, req.player, result)
+        req.tracklist = result.fields["tracks"]
 
         await _qm_filter_texts(self, req)
 

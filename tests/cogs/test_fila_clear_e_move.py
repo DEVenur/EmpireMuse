@@ -137,6 +137,20 @@ class TestMove:
         assert titulos(player) == ["Samba Lento", "Jazz Suave", "Rock do Bom", "Rock Pesado"]
         assert txt[0] == "moveu 2 músicas para a posição **[3]** da fila." and "Filtro usado" in txt[1]
 
+    @pytest.mark.regression
+    def test_o_relato_so_conta_as_faixas_que_ainda_estavam_na_fila(self) -> None:
+        player, inter, self_ = cenario(*quatro_faixas())
+        ler = inter.bot.get_data
+
+        async def ler_devagar(*args: Any, **kwargs: Any) -> Any:
+            player.queue.popleft()  # "Rock do Bom" começou a tocar enquanto o servidor era lido
+            return await ler(*args, **kwargs)
+
+        inter.bot.get_data = ler_devagar
+        txt = mover(self_, inter, position=3, song_name="rock")
+        assert titulos(player) == ["Samba Lento", "Jazz Suave", "Rock Pesado"]
+        assert "moveu 1 " in txt[0] and "Rock Pesado" in txt[1] and "Rock do Bom" not in txt[1]
+
     def test_sem_nenhuma_opcao_e_recusado(self) -> None:
         _, inter, self_ = cenario(*quatro_faixas())
         with pytest.raises(GenericError, match="pelo menos uma opção"):

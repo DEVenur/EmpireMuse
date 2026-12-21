@@ -204,7 +204,8 @@ class QueueInteraction(disnake.ui.View):
 
                 from empiremuse.music_cog.player_control import actor_of, finish  # os cogs importam este pacote
 
-                await inter.response.defer()  # antes das leituras do servidor
+                # antes das leituras do servidor; a edição abaixo é na lista que a pessoa vê, não numa mensagem nova
+                await inter.response.defer(with_message=False)
                 inter.music_bot, inter.music_guild = self.bot, self.user.guild
                 result = await self.bot.pool.player_control.queue_move(
                     actor_of(inter),
