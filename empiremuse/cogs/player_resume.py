@@ -6,6 +6,7 @@ import logging
 import time
 from contextlib import suppress
 from typing import Union
+from weakref import WeakValueDictionary
 
 import disnake
 from disnake.ext import commands
@@ -31,6 +32,10 @@ from empiremuse.utils.others import send_idle_embed, CustomContext
 
 
 logger = logging.getLogger("empiremuse.player")
+
+SESSION_WAIT_S = 10  # quanto o fim do player espera a gravação em curso; presa além disso, ela mesma apaga o que gravar
+_session_locks: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDictionary()  # (bot, servidor)
+_session_saves: set[asyncio.Task] = set()
 
 
 def _custom_definition(session_data: object, saved: object, choice: object) -> dict:
@@ -116,12 +121,29 @@ class PlayerSession(commands.Cog):
             except Exception:
                 logger.exception("Falha em queue_updater_task", extra=guild_extra(getattr(player, "guild_id", None)))
 
+    def _session_lock(self, guild_id: int) -> asyncio.Lock:
+        """A vez de gravar ou apagar a sessão deste servidor: uma por vez, na ordem em que foram pedidas."""
+        return _session_locks.setdefault((self.bot.user.id, guild_id), asyncio.Lock())
+
     async def save_info(self, player: LavalinkPlayer):
+        """Salva a sessão. Numa tarefa própria: cancelar quem espera não para a thread que grava, e a vez só passa quando ela termina."""
         if getattr(player, "radio_id", None) is not None:
             return  # rádio (item 8): quem a retoma é o gerenciador de rádios; a sessão a traria de volta como um player comum, controlável pela Jukebox
-        if not player.guild.me.voice or player.is_closing:
-            return
+        saving = asyncio.create_task(self._save_in_turn(player))
+        _session_saves.add(saving)
+        saving.add_done_callback(_session_saves.discard)
+        await asyncio.shield(saving)
 
+    async def _save_in_turn(self, player: LavalinkPlayer):
+        guild_id = player.guild.id
+        async with self._session_lock(guild_id):
+            if not player.guild.me.voice or player.is_closing:
+                return
+            await self._save_now(player)
+            if player.is_closing:  # acabou durante a gravação: o fim pode não ter esperado por ela
+                await self._delete_now(guild_id)
+
+    async def _save_now(self, player: LavalinkPlayer):
         try:
             message_id = player.message.id
         except Exception:
@@ -950,6 +972,18 @@ class PlayerSession(commands.Cog):
         except AttributeError:
             guild_id = int(player)
 
+        lock, waited = self._session_lock(guild_id), False
+        try:
+            waited = await asyncio.wait_for(lock.acquire(), SESSION_WAIT_S)
+        except asyncio.TimeoutError:
+            logger.warning("Sessão apagada sem esperar a gravação em curso", extra=guild_extra(guild_id))
+        try:
+            await self._delete_now(guild_id)
+        finally:
+            if waited:
+                lock.release()
+
+    async def _delete_now(self, guild_id: int):
         if self._uses_mongo():
             await self.delete_data_mongo(guild_id)
         else:

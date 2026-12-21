@@ -7,7 +7,7 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.rules.i18n import Translator, fit
-from empiremuse.utils.music.checks import accept_dj, announce_dj, promote_dj
+from empiremuse.utils.music.checks import announce_dj, promote_dj
 from empiremuse.utils.music.converters import time_format, fix_characters, md_link
 from empiremuse.utils.music.models import LavalinkPlayer, LavalinkTrack
 from empiremuse.utils.others import (
@@ -376,7 +376,9 @@ class QueueInteraction(disnake.ui.View):
 
             await check_cmd(command, interaction)
             await command(interaction, **kwargs)
-            await accept_dj(interaction, by_command=True)
+            granted = promote_dj(
+                interaction, by_command=True
+            )  # antes da resposta, que pode falhar com a fila já mudada
 
             if update_inter:
                 self.update_pages()
@@ -385,6 +387,8 @@ class QueueInteraction(disnake.ui.View):
                     await interaction.response.edit_message(embed=self.embed, view=self)
                 else:
                     await interaction.edit_original_message(embed=self.embed, view=self)
+
+            await announce_dj(granted)  # depois da resposta: é outra mensagem
 
         except Exception as e:
             self.bot.dispatch("interaction_player_error", interaction, e)
