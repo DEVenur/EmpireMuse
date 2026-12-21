@@ -84,6 +84,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Player: se outra música começar enquanto o nó aguarda uma nova tentativa de parar a anterior, a nova continua tocando.
 - Rádio ao vivo: com aprovação de músicas ligada, o DJ nomeado também pode reconectar o player da call.
 - Tempo ocioso: uma música que começa enquanto o player ainda para não é mais encerrada pelo tempo ocioso, e a que entra na fila nesse meio, ou enquanto o autoplay procura e não acha nada, toca, em vez de ficar parada.
 - Deezer, quando nenhum nó de áudio tem o Deezer: cada música de uma playlist, de um álbum ou das mais tocadas de um artista entra com o próprio título, artista, duração e link, e não com os da lista. O álbum de uma música só também volta a abrir. Um álbum sem músicas responde que não há resultado.
