@@ -382,6 +382,7 @@ class PlayEnqueueMixin:
             position=req.position,
             connect=connect,
             announce=announce,
+            answer=lambda payload: self._play_answer(req)(embed=None, **payload),
         )
         if not accepted:
             return
@@ -618,6 +619,17 @@ class PlayEnqueueMixin:
         req.log_text = log_text
         req.reg_query = reg_query
 
+    @staticmethod
+    def _play_answer(req: "PlayState") -> Any:
+        """Por onde o ``/play`` responde: a resposta adiada, a mensagem do menu ou uma nova."""
+        inter = req.inter
+        try:
+            return inter.edit_original_message
+        except AttributeError:
+            if req.msg:
+                return req.msg.edit
+            return inter.message.edit if inter.message.author.id == req.bot.user.id else inter.send
+
     async def _play_reply(self, req: "PlayState") -> None:
         """Responde ao usuário com o embed e os botões."""
         bot = req.bot
@@ -628,7 +640,6 @@ class PlayEnqueueMixin:
         is_pin = req.is_pin
         loadtype = req.loadtype
         mix = req.mix
-        msg = req.msg
         original_bot = req.original_bot
         player = req.player
         user_data = req.user_data
@@ -647,15 +658,7 @@ class PlayEnqueueMixin:
 
             embed.description += embed_description
 
-            try:
-                func = inter.edit_original_message
-            except AttributeError:
-                if msg:
-                    func = msg.edit
-                elif inter.message.author.id == bot.user.id:
-                    func = inter.message.edit
-                else:
-                    func = inter.send
+            func = self._play_answer(req)
 
             footer_txt = (
                 f"`♾️` {md_link(user_data['lastfm']['username'], f'https://www.last.fm/user/{user_data["lastfm"]["username"]}')}"

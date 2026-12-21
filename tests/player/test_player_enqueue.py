@@ -538,10 +538,12 @@ async def test_a_request_refused_after_the_click_leaves_the_radio_playing(monkey
 @pytest.mark.regression
 async def test_a_confirmed_request_goes_on_when_the_radio_ended_by_itself_after_the_click(monkeypatch):
     world = World(people=3, current=None)
-    left, settings = confirmed_radio(world, monkeypatch), world.bot.get_data.return_value
+    left, settings, reads = confirmed_radio(world, monkeypatch), world.bot.get_data.return_value, []
 
     async def ended(*_, **__):
-        world.player.radio_mode, world.player.radio_epoch = None, world.player.radio_epoch + 1
+        reads.append(1)
+        if len(reads) == 2:  # a primeira leitura é a da porta, antes do clique
+            world.player.radio_mode, world.player.radio_epoch = None, world.player.radio_epoch + 1
         return settings
 
     world.bot.get_data = ended

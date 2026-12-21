@@ -18,9 +18,10 @@ from empiremuse.player.bring import join, join_voice
 from empiremuse.player.call import Call, look, resolve_call, voice_guild
 from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
-from empiremuse.player.queue_ops import NOT_DJ, refill, remember_undo
+from empiremuse.player.queue_ops import NOT_DJ, forget_history, refill, remember_undo
 from empiremuse.player.queue_rules import arrange, queue_limit
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
+from empiremuse.rules.servers import approval_on
 
 if TYPE_CHECKING:
     from empiremuse.player.control_lock import OnWait
@@ -43,13 +44,6 @@ class Order:
     radio_epoch: Optional[int] = None
 
 
-def _forget_history(player: Any, ids: set[str]) -> None:
-    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só."""
-    for items in (player.played, player.failed_tracks):
-        if any(track.unique_id in ids for track in items):
-            refill(items, [track for track in items if track.unique_id not in ids])
-
-
 class EnqueueOps:
     """A parte de pedir música do serviço (``PlayerControlService``)."""
 
@@ -62,6 +56,8 @@ class EnqueueOps:
     _find_or_bring: Callable[..., Awaitable[Any]]
     _changed: Callable[[], None]
     _leave_radio_by: Callable[..., Awaitable[Any]]
+    _ask_dj: Callable[..., Awaitable[Result]]
+    _without: Callable[[Any, str], None]
 
     def creating(self, guild_id: int) -> asyncio.Lock:
         """A vaga de criar o player do servidor: um pedido por vez."""
@@ -86,7 +82,9 @@ class EnqueueOps:
         """Põe ``tracks`` na fila. ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
         primeiros viram o fim da fila (``placed: "queue"``) e o ``replace`` é recusado. Sem player na call, traz o bot. ``connect``: o
         comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
-        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar."""
+        pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar.
+        Com ``queue_approval`` no servidor, o pedido de quem não é DJ de verdade espera o DJ (``placed: "request"``): nada entra na fila
+        nem para a rádio."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
@@ -144,6 +142,8 @@ class EnqueueOps:
         result = await self._guarded(actor, "enqueue", body, expected_queue=expected_queue, on_wait=on_wait, found=call)
         if not isinstance(result, Done):
             return result
+        if result.fields["placed"] == "request":
+            return await self._wait_for_dj(accepted[0], result, connect, announce)
         if result.fields["placed"] != "now" and result.fields["added"]:
             if refused := await start(accepted[0], False):
                 return refused
@@ -158,11 +158,8 @@ class EnqueueOps:
         """Depois da resposta, com a música já na fila: entra na call e toca. ``now``: termina a música ``playing``, só se ela
         ainda toca, não está acabando sozinha e quem pediu continua na call; senão a pedida espera a vez dela, que é a próxima."""
         player, call = ctx.player, ctx.call
-        if player.is_closing or call.bot.music.players.get(call.guild_id) is not player:
-            return Refused("no_player")  # alguém parou o player durante a resposta
-        if not player.is_connected:
-            entering = connect(player) if connect is not None else join_voice(player, ctx.place.channel)
-            await join(player, entering, self.now())
+        if refused := await self._enter(ctx, connect):
+            return refused
         if player.current is None:
             await player.process_next()
             if not now:
@@ -178,6 +175,34 @@ class EnqueueOps:
             player.update = True
         ctx.acted = True  # também se a resposta falhou
         return None
+
+    async def _enter(self, ctx: Ctx, connect: Optional[Connect]) -> Optional[Refused]:
+        """Entra na call, se o bot ainda não está nela."""
+        player, call = ctx.player, ctx.call
+        if player.is_closing or call.bot.music.players.get(call.guild_id) is not player:
+            return Refused("no_player")  # alguém parou o player durante a resposta
+        if not player.is_connected:
+            entering = connect(player) if connect is not None else join_voice(player, ctx.place.channel)
+            await join(player, entering, self.now())
+        return None
+
+    async def _wait_for_dj(self, ctx: Ctx, result: Done, connect: Optional[Connect], announce: Answer) -> Result:
+        """Responde e entra na call, onde o DJ decide; sem nada tocando, o tempo ocioso corre. Um pedido que não conseguiu entrar some."""
+        player, entered = ctx.player, False
+        try:
+            if announce is not None:
+                await announce(player, result)
+        finally:
+            try:
+                refused = await self._enter(ctx, connect)
+                entered = refused is None
+            finally:
+                if not entered:
+                    self._without(player, result.fields["request"]["id"])
+        if refused:
+            return refused
+        await effects.rest_if_forgotten(player)
+        return result
 
     @staticmethod
     def _may_ask(ctx: Ctx, order: Order) -> Optional[Refused]:
@@ -200,6 +225,8 @@ class EnqueueOps:
         player, dj = ctx.player, real_dj(ctx.standing)
         if refused := self._may_ask(ctx, order):
             return refused
+        if approval_on(ctx.guild_data) and not dj:
+            return await self._ask_dj(ctx, order.tracks)
         power = control_power(ctx.standing, call_has_dj=ctx.has_dj)
         if player.radio_mode is not None and not order.leave_radio and order.radio_epoch is None:
             return Refused("radio_confirm_required")
@@ -246,7 +273,7 @@ class EnqueueOps:
             queue, tracks = arrange(before, order.tracks, index, limit, may_move=dj)
             taken = list(enumerate(player.queue)) if order.replace else []
             if tracks:
-                _forget_history(player, {track.unique_id for track in tracks})
+                forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
                 ctx.acted = True  # também se o começo da música, logo abaixo, falhar
             placed = "queue" if index is None else "now" if now else "position"

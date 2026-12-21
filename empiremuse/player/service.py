@@ -52,6 +52,7 @@ from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import QueueOps
 from empiremuse.player.radio_ops import RadioOps
+from empiremuse.player.requests import RequestOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
@@ -118,6 +119,7 @@ SPECS = {
     "queue_rotate": Spec(needs_song=False, locked=True, on_song=False),
     "queue_reverse": Spec(needs_song=False, on_song=False),
     "queue_undo": Spec(needs_song=False, locked=True, on_song=False),
+    "request_decide": Spec(needs_song=False, on_song=False),  # o intervalo é o das ações, na API (tabela I2)
 }
 PASSED_TEXT = {
     EndAction.SKIP: "legacy.skip.vote_passed",
@@ -171,10 +173,17 @@ def nothing_on(player: Any) -> bool:
     return player.current is None and not player.queue and not in_radio(player)
 
 
-class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
-    def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
+class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
+    def __init__(
+        self,
+        pool: BotPool,
+        *,
+        now: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
         self.pool = pool
         self.now = now
+        self.sleep = sleep
         self._in_flight: set[tuple[int, int]] = set()
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
         self.preparing = Preparing(now, self.creating)

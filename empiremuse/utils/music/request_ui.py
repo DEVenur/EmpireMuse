@@ -1,0 +1,144 @@
+"""Os pedidos que esperam o DJ no Discord: o aviso no chat do player, a lista que só o DJ abre e a resposta de quem pediu. Só monta texto e
+componentes e escreve o aviso; quem decide é o ``PlayerControlService`` (``player/requests``).
+
+O aviso é público e diz só que há pedidos: nem nomes nem músicas. É um por player, sempre a mesma mensagem, editada quando o primeiro pedido
+chega e quando o último sai. O ``custom_id`` leva a ação, o bot que toca e o id do pedido; nada disso é confiado: o serviço procura o pedido
+só no player da call de quem clicou.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional
+
+import disnake
+
+from empiremuse.rules.i18n import fit
+from empiremuse.rules.text import external_text
+
+if TYPE_CHECKING:
+    from empiremuse.player.requests import Request
+
+PREFIX = "muse:req:v1:"
+LIST, PICK, ACCEPT, REFUSE, WITHDRAW = "list", "pick", "yes", "no", "drop"
+TITLE_LIMIT = 80
+
+logger = logging.getLogger(__name__)
+
+Tr = Callable[..., str]
+
+
+class Click(NamedTuple):
+    """O que um ``custom_id`` daqui pede."""
+
+    action: str
+    bot_id: int
+    request_id: str
+
+
+def custom_id(action: str, bot_id: int, request_id: str = "") -> str:
+    return f"{PREFIX}{action}:{bot_id}:{request_id}"
+
+
+def parse_click(value: str) -> Optional[Click]:
+    """``None``: não é um botão daqui."""
+    if not value.startswith(PREFIX):
+        return None
+    action, bot_id, request_id = (value.removeprefix(PREFIX).split(":", 2) + ["", ""])[:3]
+    known = action in (LIST, PICK, ACCEPT, REFUSE, WITHDRAW) and bot_id.isascii() and bot_id.isdigit()
+    return Click(action, int(bot_id), request_id) if known else None
+
+
+def label(tr: Tr, request: Request, *, markdown: bool = True) -> str:
+    """O título da primeira música e quantas vêm com ela."""
+    title = external_text(request.tracks[0].title, TITLE_LIMIT, markdown=markdown) or "—"
+    more = len(request.tracks) - 1
+    return tr("player.requests.many", title=title, count=more) if more else title
+
+
+def _button(text: str, style: disnake.ButtonStyle, action: str, bot_id: int, request_id: str = "") -> Any:
+    return disnake.ui.Button(label=fit(text, 80), style=style, custom_id=custom_id(action, bot_id, request_id))
+
+
+def sent_payload(tr: Tr, request: Request, bot_id: int) -> dict[str, Any]:
+    """A resposta de quem pediu, com o botão de retirar."""
+    content = tr("player.requests.sent", title=label(tr, request))
+    return {
+        "content": content,
+        "components": [
+            _button(tr("player.requests.withdraw"), disnake.ButtonStyle.secondary, WITHDRAW, bot_id, request.id)
+        ],
+    }
+
+
+def list_payload(tr: Tr, requests: Sequence[Request], bot_id: int, chosen: str = "", note: str = "") -> dict[str, Any]:
+    """A lista efêmera do DJ: os pedidos, a escolha e, com um escolhido, Aceitar e Recusar. ``note``: o que acabou de acontecer."""
+    lines = [note, ""] if note else []
+    if not requests:
+        return {"content": "\n".join([*lines, tr("player.requests.empty")]), "embeds": [], "components": []}
+    rows = [f"`{n}.` {label(tr, request)} · <@{request.user_id}>" for n, request in enumerate(requests, 1)]
+    embed = disnake.Embed(title=tr("player.requests.title"), description="\n".join(rows))
+    options = [
+        disnake.SelectOption(
+            label=fit(f"{n}. {label(tr, request, markdown=False)}", 100), value=request.id, default=request.id == chosen
+        )
+        for n, request in enumerate(requests, 1)
+    ]
+    select = disnake.ui.StringSelect(
+        custom_id=custom_id(PICK, bot_id), placeholder=fit(tr("player.requests.pick"), 150), options=options
+    )
+    components: list[Any] = [disnake.ui.ActionRow(select)]
+    if any(request.id == chosen for request in requests):
+        components.append(
+            disnake.ui.ActionRow(
+                _button(tr("player.requests.accept"), disnake.ButtonStyle.success, ACCEPT, bot_id, chosen),
+                _button(tr("player.requests.refuse"), disnake.ButtonStyle.secondary, REFUSE, bot_id, chosen),
+            )
+        )
+    return {"content": note, "embeds": [embed], "components": components}
+
+
+def notice_payload(tr: Tr, bot_id: int, *, waiting: bool) -> dict[str, Any]:
+    if not waiting:
+        return {"content": tr("player.requests.empty"), "components": []}
+    button = _button(tr("player.requests.open"), disnake.ButtonStyle.primary, LIST, bot_id)
+    return {"content": tr("player.requests.notice"), "components": [button]}
+
+
+async def sync_notice(player: Any) -> None:
+    """Deixa o aviso do chat igual ao que há: um pedido esperando ou nenhum. O player acabou: o aviso sai. Falhar aqui nunca estraga um
+    pedido; a próxima mudança tenta de novo."""
+    book = player.requests
+    waiting = bool(book.items)
+    try:
+        if book.closed:
+            notice, book.notice = book.notice, None
+            if notice is not None:
+                await notice.delete()
+        elif waiting != book.notice_on:
+            payload = notice_payload(player.tr, player.bot.user.id, waiting=waiting)
+            await _write(book, player.text_channel, payload)
+            book.notice_on = waiting and book.notice is not None
+    except disnake.NotFound:
+        pass  # apagado por alguém no mesmo instante
+    except Exception as error:  # noqa: BLE001 - o aviso é cortesia; só o tipo vai ao log
+        logger.warning("Aviso de pedidos não atualizado (%s)", type(error).__name__)
+
+
+async def _write(book: Any, channel: Any, payload: dict[str, Any]) -> None:
+    """Edita o aviso; sem um (nunca saiu, foi apagado ou ficou em outro canal), manda um novo só se há pedidos."""
+    quiet = disnake.AllowedMentions.none()
+    notice = book.notice
+    if notice is not None:
+        try:
+            await notice.edit(**payload, allowed_mentions=quiet)
+        except disnake.NotFound:
+            book.notice = None
+        else:
+            if not payload["components"] or getattr(channel, "id", None) == notice.channel.id:
+                return
+            await notice.delete()
+            book.notice = None
+    if payload["components"] and channel is not None:
+        book.notice = await channel.send(**payload, allowed_mentions=quiet)

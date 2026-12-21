@@ -26,6 +26,7 @@ CODES: dict[str, tuple[str, Optional[str]]] = {
     "jukebox.radio.player_closed": ("no_player", None),
     "jukebox.radio.no_local_node": ("node_unavailable", None),
     "jukebox.radio.restricted": ("forbidden", "restricted"),
+    "jukebox.radio.dj_only": ("forbidden", "not_dj"),
     "jukebox.radio.vote.not_eligible": ("forbidden", "not_eligible"),
     "jukebox.radio.vote.running": ("busy", "vote_running"),
     "jukebox.radio.vote.cooldown": ("cooldown", "vote"),
@@ -106,6 +107,7 @@ class RadioOps:
         async def check(bot: Any, channel_id: int) -> None:
             nonlocal found
             await jukebox.check_live(guild_id, channel_id, bot, station)
+            await jukebox.check_dj(bot.get_guild(guild_id).get_member(actor.user_id), bot, guild_id)
             if not found:
                 await jukebox.find_station(actor.user_id, station)
                 found = True

@@ -449,6 +449,9 @@ async def test_a_hostile_station_and_title_stay_inert_in_skins_voice_status_and_
 # ---------------------------------------------------------------------- o passo de confirmação do pedido em R (Bússola §2, desvio 4)
 
 
+NO_APPROVAL = NS(needs_approval=AsyncMock(return_value=False))
+
+
 def confirm_world(preview, *, radio=True):
     jukebox = NS(
         leave_preview=(
@@ -467,7 +470,7 @@ def confirm_world(preview, *, radio=True):
     player.bot = NS(user=NS(id=900), music=NS(players={1: player}))  # o player vivo da guild
     sent = NS(edit=AsyncMock())
     inter = NS(id=555, author=NS(id=10), message=NS(reply=AsyncMock(return_value=sent)))  # prefixo: resposta à mensagem
-    return NS(radio=NS(jukebox=jukebox)), player, inter, sent
+    return NS(radio=NS(jukebox=jukebox), player_control=NO_APPROVAL), player, inter, sent
 
 
 def click(choice, author=10):
@@ -522,7 +525,7 @@ async def test_the_confirmation_step_only_asks_and_the_radio_goes_on(preview, ch
 @pytest.mark.parametrize(
     ("result", "after", "accepted", "closing"),
     [
-        (Done("x", "1.1", fields={}), {"radio_mode": None}, True, "jukebox.radio.leave.stopped"),
+        (Done("x", "1.1", fields={"placed": "queue"}), {"radio_mode": None}, True, "jukebox.radio.leave.stopped"),
         (ServiceRefused("radio_active", {"reason": "vote_opened"}), {}, False, "jukebox.radio.vote.opened"),
         (ServiceRefused("busy"), {}, None, "jukebox.radio.leave.cancelled"),
         (ServiceRefused("no_player"), {"radio_mode": None, "is_closing": True}, None, "jukebox.radio.player_closed"),
@@ -534,7 +537,7 @@ async def test_the_confirmation_step_closes_with_what_the_request_did(result, af
     _, player, inter, _ = confirm_world(Decision.DIRECT)
     player.text_channel, answer = NS(id=60), click("go")
 
-    async def enqueue(actor, tracks, *, leave_radio, radio_epoch, request):
+    async def enqueue(actor, tracks, *, leave_radio, radio_epoch, request, announce):
         assert (leave_radio, radio_epoch, request) == (True, 1, 555)
         for name, value in after.items():
             setattr(player, name, value)
@@ -542,7 +545,9 @@ async def test_the_confirmation_step_closes_with_what_the_request_did(result, af
             raise result
         return result
 
-    asked = radio_guard.enqueue_songs(NS(enqueue=enqueue), None, inter, player, RadioPass(1, answer), [])
+    asked = radio_guard.enqueue_songs(
+        NS(enqueue=enqueue), None, inter, player, RadioPass(1, answer), [], announce=AsyncMock()
+    )
     if accepted is None:
         inter.author.mention = "<@10>"
         with pytest.raises((GenericError, NoPlayer, RuntimeError)):
@@ -909,7 +914,7 @@ async def test_the_radio_gone_with_the_player_destroyed_during_the_wait_does_not
 
 def real_confirm(world):
     """O passo de confirmação com o controlador de verdade (prévia, porta e lock reais)."""
-    return NS(radio=NS(jukebox=world.radio))
+    return NS(radio=NS(jukebox=world.radio), player_control=NO_APPROVAL)
 
 
 def prefix_request(world, someone, request_id=555):

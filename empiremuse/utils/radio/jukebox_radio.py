@@ -40,11 +40,12 @@ from empiremuse.rules.radio_mode import (
     vote_passes,
 )
 from empiremuse.rules.radio_stations import Station, valid_uuid
+from empiremuse.rules.servers import approval_on
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.rules.text import stored_text
 from empiremuse.utils.music.live_mark import mark_live
 from empiremuse.utils.radio.directory import DirectoryError
-from empiremuse.utils.radio.jukebox_errors import Refused, Reply
+from empiremuse.utils.radio.jukebox_errors import DJ_ONLY, Refused, Reply
 from empiremuse.utils.radio.jukebox_station import JukeboxStationMixin
 from empiremuse.utils.radio.live import StationFailure
 from empiremuse.utils.radio.live_play import LOCAL_NODE, LocalNodeUnavailable, local_node, open_stream
@@ -209,12 +210,39 @@ class JukeboxRadio(JukeboxStationMixin):
             station=getattr(player, "station", None) is not None,
         )
 
-    async def _actor(self, member: Any, player: Any) -> Actor:
+    @staticmethod
+    async def _guild_data(bot: Any, guild_id: int) -> Any:
         from empiremuse.utils.db import DBModel
+
+        return await bot.get_data(guild_id, db_name=DBModel.guilds)
+
+    async def _actor(self, member: Any, player: Any, guild_data: Any = None) -> Actor:
         from empiremuse.utils.music.checks import can_act_as_dj
 
-        guild_data = await player.bot.get_data(player.guild.id, db_name=DBModel.guilds)
+        guild_data = guild_data or await self._guild_data(player.bot, player.guild.id)
         return Actor(is_dj=can_act_as_dj(member, player, guild_data), restricted=bool(player.restrict_mode))
+
+    @staticmethod
+    def _only_dj(member: Any, player: Any, bot: Any, guild_id: int, guild_data: Any) -> bool:
+        """O servidor pede a aprovação do DJ para as músicas e esta pessoa não é um: rádio e estação não são dela, nem por votação."""
+        if not approval_on(guild_data):
+            return False
+        channel = bot_channel(bot, guild_id) or getattr(getattr(member, "voice", None), "channel", None)
+        return not real_dj(read_standing(member, player, channel, guild_data))
+
+    async def check_dj(self, member: Any, bot: Any, guild_id: int) -> None:
+        """A mesma regra antes de criar um player: quem seria recusado não traz o bot para a call."""
+        if self._only_dj(member, None, bot, guild_id, await self._guild_data(bot, guild_id)):
+            raise Refused(DJ_ONLY)
+
+    async def _check_vote_allowed(self, player: Any, vote: RadioVote) -> None:
+        """A aprovação do DJ ligada durante a votação: a de quem não é DJ não liga mais a rádio nem a estação."""
+        guild_data = await self._guild_data(player.bot, player.guild.id)
+        author = player.guild.get_member(vote.author_id)
+        if approval_on(guild_data) and (
+            author is None or self._only_dj(author, player, player.bot, player.guild_id, guild_data)
+        ):
+            raise Refused(DJ_ONLY)
 
     async def _entry_checks(self, guild_id: int, channel_id: Optional[int], bot: Any) -> None:
         """As pré-condições de entrar em R, refeitas em cada efeito (início, troca, passagem do voto): premium, P12 e nó local."""
@@ -268,6 +296,7 @@ class JukeboxRadio(JukeboxStationMixin):
         await self.check_live(guild_id, voice.id, bot, uuid)
         player = bot.music.players.get(guild_id)
         if player is None or player.is_closing:  # o que está saindo libera a vaga de criação quando acaba
+            await self.check_dj(member, bot, guild_id)
             player = await self._create_player(inter, bot, voice)
         else:
             self.pool.player_control.preparing.mark(player, request_of(inter))
@@ -324,12 +353,13 @@ class JukeboxRadio(JukeboxStationMixin):
     async def _live_gate(self, member: Any, player: Any) -> tuple[Gate, bool]:
         """A porta da rádio ao vivo e se ela entraria no lugar de músicas (então quem só começou o player não é DJ, núcleo 4b). O estado é
         lido depois da única espera, então a porta vale para o player de agora."""
-        from empiremuse.utils.db import DBModel
         from empiremuse.utils.music.checks import can_act_as_dj
 
-        guild_data = await player.bot.get_data(player.guild.id, db_name=DBModel.guilds)
+        guild_data = await self._guild_data(player.bot, player.guild.id)
         state = self.state_of(player)
         songs = over_songs(state, Target.LIVE)
+        if self._only_dj(member, player, player.bot, player.guild_id, guild_data):
+            return Gate(Decision.DENY, DJ_ONLY), songs
         if songs:
             is_dj = real_dj(read_standing(member, player, bot_channel(player.bot, player.guild_id), guild_data))
         else:
@@ -897,6 +927,7 @@ class JukeboxRadio(JukeboxStationMixin):
             if vote.target is Target.LIVE and vote.uuid is not None:
                 await self._entry_checks(player.guild.id, channel_id, player.bot)
                 station = await self._look_up(vote.author_id, vote.uuid, self.hub.directory.fresh_for_play)
+                await self._check_vote_allowed(player, vote)
                 if not self._passes(player, vote):
                     # durante as leituras alguém que votou saiu, ou entraram músicas que a call não votou tirar
                     raise Refused("jukebox.radio.vote.expired")

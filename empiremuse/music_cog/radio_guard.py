@@ -219,6 +219,8 @@ async def _ask_for_song(
         return RadioPass(getattr(player, "radio_epoch", None))
     tr = player.tr
     member = player.guild.get_member(inter.author.id) or inter.author
+    if await pool.player_control.needs_approval(player, member):
+        return RadioPass(player.radio_epoch)  # o pedido vai esperar o DJ, e um pedido assim não para a rádio
     try:
         decision = await jukebox.leave_preview(member, player)
     except RadioRefused as refused:
@@ -248,12 +250,30 @@ def _alive(player: Any) -> bool:
 
 
 async def enqueue_songs(
-    service: Any, actor: Actor, inter: Any, player: Any, passed: RadioPass, tracks: Sequence[Any], **order: Any
+    service: Any,
+    actor: Actor,
+    inter: Any,
+    player: Any,
+    passed: RadioPass,
+    tracks: Sequence[Any],
+    *,
+    announce: Callable[[Any, Any], Awaitable[None]],
+    answer: Optional[Callable[[dict[str, Any]], Awaitable[Any]]] = None,
+    **order: Any,
 ) -> bool:
-    """O pedido de um comando ou botão que passou pela porta (``order``: o resto do ``enqueue``). ``True`` = foi aceito; ``False`` = abriu
-    a votação da rádio, e o passo já disse. Uma recusa levanta o erro dela, com o passo fechado."""
+    """O pedido de um comando ou botão que passou pela porta (``order``: o resto do ``enqueue``). ``True`` = as músicas entraram;
+    ``False`` = abriu a votação da rádio, e o passo já disse, ou o pedido espera o DJ: aí a resposta é "pedido enviado", por ``answer``, e
+    não o ``announce``. Uma recusa levanta o erro dela, com o passo fechado."""
     from empiremuse.music_cog.player_control import finish
     from empiremuse.utils.music.checks import drop_dj
+    from empiremuse.utils.music.request_ui import sent_payload
+
+    async def say(player: Any, done: Any) -> None:
+        if done.fields["placed"] != "request":
+            await announce(player, done)
+            return
+        payload = sent_payload(player.tr, done.fields["requested"], player.bot.user.id)
+        await (answer(payload) if answer is not None else _send(inter, payload))
 
     result = None
     try:
@@ -263,6 +283,7 @@ async def enqueue_songs(
             leave_radio=passed.click is not None,
             radio_epoch=passed.epoch,
             request=request_of(inter),
+            announce=say,
             **order,
         )
     finally:
@@ -273,7 +294,7 @@ async def enqueue_songs(
         drop_dj(inter)
         return False
     await finish(inter, player, result)
-    return True
+    return result.fields["placed"] != "request"
 
 
 def _outcome(player: Any, voting: bool) -> str:

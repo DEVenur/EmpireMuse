@@ -36,6 +36,13 @@ def refill(items: Any, tracks: Iterable[Any]) -> None:
     items.extend(tracks)
 
 
+def forget_history(player: Any, ids: set[str]) -> None:
+    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só."""
+    for items in (player.played, player.failed_tracks):
+        if any(track.unique_id in ids for track in items):
+            refill(items, [track for track in items if track.unique_id not in ids])
+
+
 def list_with(player: Any, track_ids: Collection[str]) -> tuple[Any, bool]:
     """A lista onde estas músicas estão, a fila ou as sugestões do autoplay, e se ela é a das sugestões."""
     if any(track.unique_id in track_ids for track in player.queue):
@@ -71,6 +78,7 @@ class QueueOps:
     now: Callable[[], float]
     _guarded: Callable[..., Awaitable[Result]]
     _commit: Callable[..., Awaitable[Result]]
+    forget_requests: Callable[[int], None]
 
     async def queue_remove(self, actor: Actor, track_ids: Collection[str], *, on_wait: OnWait = None) -> Result:
         """Tira estas músicas; se uma delas não é de quem pede e ele não é DJ de verdade, nenhuma sai."""
@@ -243,7 +251,9 @@ class QueueOps:
         return queue_room(len(ctx.player.queue), option, owner=owner)
 
     def forget_user(self, user_id: int) -> None:
-        """O apagamento de dados da pessoa: some a volta que ela tinha e a que guarda músicas pedidas por ela (PT-33)."""
+        """O apagamento de dados da pessoa: some a volta que ela tinha, a que guarda músicas pedidas por ela e os pedidos dela que
+        esperam o DJ (PT-33)."""
+        self.forget_requests(user_id)
         for bot in self.pool.get_all_bots():
             for player in list(bot.music.players.values()):
                 undo = getattr(player, "queue_undo", None)

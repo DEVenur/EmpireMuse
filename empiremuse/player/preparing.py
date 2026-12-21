@@ -22,10 +22,11 @@ def request_of(inter: Any) -> Hashable:
 
 
 def _idle(player: Any) -> bool:
-    """Um player que ninguém ouve nem espera: sem música, fila, rádio ou estação, e que não fica na call à espera de música."""
+    """Um player que ninguém ouve nem espera: sem música, fila, pedido, rádio ou estação, e que não fica na call à espera de música."""
     return (
         player.current is None
         and not player.queue
+        and not player.requests.items
         and not (player.is_closing or player.locked or player.keep_connected)
         and player.radio_mode is None
         and player.station is None

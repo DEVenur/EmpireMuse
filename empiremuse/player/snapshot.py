@@ -13,8 +13,10 @@ from urllib.parse import urlsplit
 
 from empiremuse.player.authority import Door, EndAction, Standing, control_power, end_door, radio_back, real_dj
 from empiremuse.player.call import Call, call_has_dj, read_standing
+from empiremuse.player.requests import Request, visible_to
 from empiremuse.player.service import in_radio, nothing_on, track_id_of
 from empiremuse.player.votes import call_listeners, nothing_before
+from empiremuse.rules.servers import approval_on
 from empiremuse.rules.skip_vote import Action, eligible_voters, recount, tally, votes_needed
 from empiremuse.rules.text import clean_legacy_text, has_control_or_format, stored_text, visible_text
 from empiremuse.rules.usage import clean_text
@@ -84,10 +86,13 @@ def _avatar(user: Any) -> Optional[str]:
 
 
 def _requester(track: Any, scene: Scene) -> Optional[dict[str, Any]]:
-    """Quem pediu; ``None`` na música que o bot escolheu. O id fica mesmo se a pessoa saiu do servidor."""
+    """Quem pediu; ``None`` na música que o bot escolheu."""
     user_id = track.requester
-    if not user_id or user_id == scene.call.bot.user.id:
-        return None
+    return None if not user_id or user_id == scene.call.bot.user.id else _person(user_id, scene)
+
+
+def _person(user_id: int, scene: Scene) -> dict[str, Any]:
+    """O id fica mesmo se a pessoa saiu do servidor."""
     member = scene.guild.get_member(user_id)
     name = plain(member.display_name, NAME_MAX) if member is not None else None
     return {"id": str(user_id), "name": name, "avatar": _avatar(member)}
@@ -239,7 +244,7 @@ def common_sections(pool: Any, scene: Scene) -> dict[str, Any]:
             "autoplay": bool(player.autoplay),
             "volume": int(player.volume),
             "restricted": bool(player.restrict_mode),
-            "approval": False,
+            "approval": approval_on(scene.guild_data),
         },
     }
 
@@ -258,8 +263,27 @@ def _back(scene: Scene, standing: Standing, control: bool, words: dict[Door, str
     return words[door]
 
 
+def _request(request: Request, scene: Scene) -> dict[str, Any]:
+    """Um pedido na tela: a primeira música e quantas são. A capa só existe para o que toca ou está na fila (PT-40)."""
+    return {
+        "id": request.id,
+        "track": {
+            **track_fields(request.tracks[0]),
+            "requester": _person(request.user_id, scene),
+            "has_cover": False,
+        },
+        "total": len(request.tracks),
+    }
+
+
+def _add(scene: Scene, *, dj: bool, control: bool) -> str:
+    if not control:
+        return "no"
+    return "ask" if approval_on(scene.guild_data) and not dj else "queue"
+
+
 def me_section(scene: Scene, member: Any, *, others_in_queue: bool) -> dict[str, Any]:
-    """``voted`` e ``can`` da pessoa. ``others_in_queue`` é a conta de ``call.others_in_queue``, que percorre a fila: quem manda a guarda
+    """``voted`` e ``can`` da pessoa, e os pedidos que ela pode ver: todos para o DJ de verdade, só os próprios para os outros. ``others_in_queue`` é a conta de ``call.others_in_queue``, que percorre a fila: quem manda a guarda
     por versão da fila. ``no`` em ``skip``, ``back`` e ``stop`` é não poder nem votar agora; quem já votou vê isso em ``voted``."""
     player, votes = scene.player, _votes(scene)
     standing = read_standing(member, player, scene.channel, scene.guild_data)
@@ -271,6 +295,9 @@ def me_section(scene: Scene, member: Any, *, others_in_queue: bool) -> dict[str,
     else:
         stop = words[end_door(EndAction.STOP, standing, others_in_queue=others_in_queue)]
     skip = "no" if player.current is None else words[end_door(EndAction.SKIP, standing, others_in_queue=False)]
+    dj = real_dj(standing)
+    requests = visible_to(player, scene.channel, member.id, dj=dj)
+    asking = {"requests": [_request(request, scene) for request in requests]}
     return {
         "voted": sorted(ballot.action.value for ballot in votes.ballots if ballot.user_id == member.id),
         "can": {
@@ -278,7 +305,8 @@ def me_section(scene: Scene, member: Any, *, others_in_queue: bool) -> dict[str,
             "skip": skip,
             "back": _back(scene, standing, control, words),
             "stop": stop,
-            "queue": real_dj(standing),
-            "add": "queue" if control else "no",
+            "queue": dj,
+            "add": _add(scene, dj=dj, control=control),
         },
+        **(asking if requests or approval_on(scene.guild_data) else {}),
     }
