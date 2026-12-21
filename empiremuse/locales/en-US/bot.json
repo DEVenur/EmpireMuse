@@ -1505,6 +1505,8 @@
   "skin.custom_rejected_other": "{count} custom skins of this server are in an incompatible format and were ignored.",
   "skin.command_log": "{mention} changed the player skin.",
   "player.control.busy": "**Another player action is in progress.** Try again in a moment.",
+  "player.control.dj_limit": "**This player's DJ list is full** (`{limit}` people). Remove someone with `/remove_dj` first.",
+  "player.control.stop_needs_vote": "**The player did not stop:** someone else just added a song, so stopping now needs a vote. Use `/stop` again to vote.",
   "player.control.track_changed": "**The song changed before your request.** Check the player and try again.",
   "player.control.bot_unavailable": "**I'm reconnecting to Discord.** Try again in a moment.",
   "player.control.refused": "**That can't be done right now.**"

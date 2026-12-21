@@ -956,11 +956,13 @@ def radio_call(*, played=1, **kw):
 
     world = World(people=2, current=None, dj_role={1}, **kw)
     player = world.player
-    player.current = player.last_track = mark_live(song("ao-vivo", requester=900))
+    live = song("ao-vivo", requester=900)
+    mark_live(live)
+    player.current = player.last_track = live
     player.played.extend(song(f"antes{n}", 2) for n in range(played))
     player.radio_mode = object()
 
-    async def leave(player):
+    async def leave(player, still_valid):
         player.done.append("radio_off")
         player.radio_mode = player.current = player.last_track = None
 

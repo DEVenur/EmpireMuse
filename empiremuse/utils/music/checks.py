@@ -868,20 +868,30 @@ def drop_dj(source) -> None:
     _DJ_GRANTS.pop(_request_id(source), None)
 
 
-async def accept_dj(source, *, by_command: bool = False) -> None:
-    """A ação do pedido foi até o fim: se ela passou por ``check_player_perm`` numa call sem DJ, quem agiu entra em ``player.dj``.
+def promote_dj(source, *, by_command: bool = False) -> Optional[DjGrant]:
+    """A ação do pedido foi feita: se ela passou por ``check_player_perm`` numa call sem DJ, quem agiu entra em ``player.dj``. Sem espera:
+    pode vir antes da resposta. Devolve a promoção que ``announce_dj`` avisa.
     ``by_command``: só o fim do comando foi visto, o que não basta para quem pode terminar sem agir (o ``/play`` cancelado)."""
     grant = _DJ_GRANTS.pop(_request_id(source), None)
     if grant is None or (by_command and not grant.by_command):
-        return
+        return None
     if grant.bot.music.players.get(grant.guild_id) is not grant.player:
-        return
-    voice = bot_channel(grant.bot, grant.guild_id)
-    if call_has_dj(grant.player, voice or grant.player.last_channel):
-        return  # alguém virou DJ enquanto a ação corria
+        return None
+    if call_has_dj(grant.player, bot_channel(grant.bot, grant.guild_id) or grant.player.last_channel):
+        return None  # alguém virou DJ enquanto a ação corria
     grant.player.dj.add(grant.user.id)
+    return grant
+
+
+async def announce_dj(grant: Optional[DjGrant]) -> None:
+    voice = bot_channel(grant.bot, grant.guild_id) if grant is not None else None
     if voice is not None:
         await post_dj_added(grant.player, grant.channel, grant.user, voice.id)
+
+
+async def accept_dj(source, *, by_command: bool = False) -> None:
+    """A ação do pedido foi até o fim: a promoção e o aviso dela."""
+    await announce_dj(promote_dj(source, by_command=by_command))
 
 
 async def post_dj_added(player: LavalinkPlayer, channel, user: disnake.abc.User, voice_id: int) -> None:

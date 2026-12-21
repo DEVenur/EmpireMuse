@@ -7,7 +7,7 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.rules.i18n import Translator, fit
-from empiremuse.utils.music.checks import accept_dj
+from empiremuse.utils.music.checks import accept_dj, announce_dj, promote_dj
 from empiremuse.utils.music.converters import time_format, fix_characters, md_link
 from empiremuse.utils.music.models import LavalinkPlayer, LavalinkTrack
 from empiremuse.utils.others import (
@@ -202,7 +202,7 @@ class QueueInteraction(disnake.ui.View):
 
                 player: LavalinkPlayer = self.bot.music.players[self.user.guild.id]
 
-                move_func = None
+                move_func, granted = None, None
                 before = [*player.queue, *player.queue_autoplay]
 
                 try:
@@ -219,7 +219,9 @@ class QueueInteraction(disnake.ui.View):
                     move_func((int(inter.text_values["queue_move_position"]) or 1) - 1, self.current_track)
                     player.update = True
                     if before != [*player.queue, *player.queue_autoplay]:
-                        await accept_dj(inter)
+                        granted = promote_dj(
+                            inter
+                        )  # antes da resposta, que pode falhar depois de a música já ter mudado de lugar
 
                 self.update_pages(reset_page=False)
 
@@ -232,6 +234,8 @@ class QueueInteraction(disnake.ui.View):
                     await inter.response.edit_message(embed=self.embed, view=self)
                 else:
                     await inter.edit_original_message(embed=self.embed, view=self)
+
+                await announce_dj(granted)  # depois da resposta: é outra mensagem
 
             else:
                 await inter.send(tr("views.queue.not_implemented", custom_id=str(inter.data.custom_id)), ephemeral=True)
@@ -319,22 +323,18 @@ class QueueInteraction(disnake.ui.View):
     async def restart(self, interaction: disnake.MessageInteraction, player, track_id: str):
         """O "tocar" sobre a música que já toca: recomeça pela mesma porta dos outros controles, só se ela ainda é a escolhida."""
         # aqui dentro: o módulo dos cogs importa este pacote
-        from empiremuse.music_cog.player_control import Reply, actor_of, finish
+        from empiremuse.music_cog.player_control import actor_of, finish
 
         interaction.music_bot = self.bot
         interaction.music_guild = self.user.guild
+        await interaction.response.defer()  # antes das leituras do servidor e do aviso de DJ
         await check_cmd(self.bot.get_slash_command("seek"), interaction)
-        reply = Reply(self.bot.get_cog("Music"), interaction)
-        result = await self.bot.pool.player_control.seek(
-            actor_of(interaction), 0, expected_track=track_id, on_wait=reply.wait
-        )
+        result = await self.bot.pool.player_control.seek(actor_of(interaction), 0, expected_track=track_id)
         await finish(interaction, player, result)
         player.set_command_log(
             emoji="⏪", text=player.tr("views.queue.log.restart", mention=str(interaction.author.mention))
         )
         player.update = True
-        if not reply.deferred:
-            await interaction.response.defer()
 
     async def invoke_command(self, interaction: disnake.MessageInteraction):
         tr = await guild_translator(self.bot, self.user.guild)
