@@ -576,6 +576,19 @@ async def test_a_request_refused_after_the_click_leaves_the_radio_playing(monkey
 
 
 @pytest.mark.regression
+async def test_the_confirmation_does_not_stop_the_radio_of_the_player_that_took_the_place(monkeypatch):
+    """O ``radio_epoch`` conta as rádios de um player: o do novo pode ser igual ao do que perguntou."""
+    world = World(people=3, current=None)
+    left, asked = confirmed_radio(world, monkeypatch), world.player
+    passed = await radio_guard.confirm_leave_radio(world.pool, world.bot, world.inter(1), asked)
+    other = world.bot.music.players[1] = Player(world, None, [], radio_mode=object())
+    with pytest.raises(GenericError) as error:
+        await radio_guard.enqueue_songs(world.service, ME, world.inter(1), asked, passed, new(), announce=AsyncMock())
+    assert error.value.text == asked.tr("jukebox.radio.discarded") and passed.epoch == other.radio_epoch
+    assert left == [] and other.radio_mode is not None and not other.queue
+
+
+@pytest.mark.regression
 async def test_a_confirmed_request_goes_on_when_the_radio_ended_by_itself_after_the_click(monkeypatch):
     world = World(people=3, current=None)
     left, settings, reads = confirmed_radio(world, monkeypatch), world.bot.get_data.return_value, []

@@ -215,8 +215,14 @@ class UserBans:
         return True
 
     async def _cut_access(self, user_id: int) -> tuple[str, ...]:
-        """Sessões do painel (memória e banco, C2) e conexão RPC do banido; cada falha vira ``failed`` (parcial), nunca impede a outra."""
+        """Pedidos ao DJ, sessões do painel (memória e banco, C2) e conexão RPC do banido; cada falha vira ``failed`` (parcial), nunca impede a
+        outra. Os pedidos só vão ao log: o banido já não pode ser aceito, e eles vencem sozinhos."""
         failed: list[str] = []
+        try:
+            if (control := getattr(self.pool, "player_control", None)) is not None:
+                control.forget_requests(user_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Banimento: pedidos ao DJ não retirados (%s)", type(exc).__name__)
         try:
             sessions = getattr(self.pool, "panel_sessions", None)
             if sessions is not None:

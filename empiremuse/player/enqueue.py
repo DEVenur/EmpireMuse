@@ -47,7 +47,8 @@ Answer = Optional[Callable[[Any, Done], Awaitable[Any]]]
 @dataclass(frozen=True)
 class Order:
     """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``leave_radio``: ela confirmou que a rádio pare.
-    ``radio_epoch``: o do player quando ela pediu ou confirmou; uma rádio que começou depois descarta o pedido e continua. ``on_write``: chamado
+    ``radio_epoch``: o do player quando ela pediu ou confirmou; uma rádio que começou depois descarta o pedido e continua. ``radio_player``:
+    o player de que são as duas respostas; noutro que tomou o lugar dele elas não valem. ``on_write``: chamado
     com ``True`` logo antes de a fila ou os pedidos mudarem e com ``False`` se tudo o que entrou saiu
     sem tocar: nada do pedido ficou."""
 
@@ -57,6 +58,7 @@ class Order:
     replace: bool = False
     leave_radio: bool = False
     radio_epoch: Optional[int] = None
+    radio_player: Any = None
     on_write: Optional[Callable[[bool], Any]] = None
     asking: Optional[Asking] = None
 
@@ -90,6 +92,7 @@ class EnqueueOps:
         replace: bool = False,
         leave_radio: bool = False,
         radio_epoch: Optional[int] = None,
+        radio_player: Any = None,
         expected_queue: Optional[str] = None,
         connect: Optional[Connect] = None,
         request: Optional[Hashable] = None,
@@ -109,7 +112,7 @@ class EnqueueOps:
         request, refused = object() if request is None else request, True
         asking = Asking(frozenset({actor.user_id, *(track.requester for track in tracks)}))
         self._asking.add(asking)
-        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch, on_write, asking)
+        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch, radio_player, on_write, asking)
         run = (actor, order, expected_queue, connect, announce, on_wait)
         guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self.pool, actor.user_id)
         try:
@@ -273,6 +276,9 @@ class EnqueueOps:
             return refused
         if approval_on(ctx.guild_data) and not dj:
             return await self._ask_dj(ctx, order)
+        if order.radio_player is not None and order.radio_player is not player:
+            # outro player no lugar do que perguntou: a rádio dele continua e descarta o pedido, mesmo com o ``radio_epoch`` igual
+            order = replace(order, leave_radio=False, radio_epoch=player.radio_epoch)
         power = control_power(ctx.standing, call_has_dj=ctx.has_dj)
         if player.radio_mode is not None and not order.leave_radio and order.radio_epoch is None:
             return confirm_leaving(player)

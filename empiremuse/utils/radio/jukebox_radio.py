@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 import disnake
 
 from empiremuse.player.authority import real_dj
-from empiremuse.player.call import bot_channel, read_standing
+from empiremuse.player.call import bot_channel, read_guild_data, read_standing
 from empiremuse.player.preparing import request_of
 from empiremuse.rules.icy import TITLE_LIMIT as ICY_TITLE_LIMIT
 from empiremuse.rules.radio_mode import (
@@ -212,9 +212,11 @@ class JukeboxRadio(JukeboxStationMixin):
 
     @staticmethod
     async def _guild_data(bot: Any, guild_id: int) -> Any:
-        from empiremuse.utils.db import DBModel
-
-        return await bot.get_data(guild_id, db_name=DBModel.guilds)
+        """A configuração do servidor, com prazo: quem lê segura o ``radio_lock`` ou a vaga de criação do player."""
+        try:
+            return await read_guild_data(bot, guild_id)
+        except TimeoutError:
+            raise Refused("player.control.bot_unavailable") from None
 
     async def _actor(self, member: Any, player: Any, guild_data: Any = None) -> Actor:
         from empiremuse.utils.music.checks import can_act_as_dj
@@ -410,7 +412,6 @@ class JukeboxRadio(JukeboxStationMixin):
     async def _create_player(self, inter: Any, bot: Any, voice: Any, *, local: bool = True) -> Any:
         """O player novo da Jukebox conectado na call de quem pediu; no nó local para o ao vivo (o relay só atende o Lavalink deste host),
         no melhor nó para a estação (``local=False``)."""
-        from empiremuse.utils.db import DBModel
         from empiremuse.utils.music.checks import update_attr
 
         cog = bot.get_cog("Music")
@@ -418,7 +419,7 @@ class JukeboxRadio(JukeboxStationMixin):
         if cog is None or guild is None:
             raise Refused("player.all_music_bots_are_in")
         update_attr(inter, bot, guild)
-        guild_data = await bot.get_data(guild.id, db_name=DBModel.guilds)
+        guild_data = await self._guild_data(bot, guild.id)
         channel = bot.get_channel(inter.channel_id) or inter.channel
         player = await cog.create_player(
             inter=inter,
