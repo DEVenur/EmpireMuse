@@ -125,7 +125,14 @@ class TestDraw:
 
 
 @pytest.mark.parametrize(
-    ("typed", "known"), [("beatles", "The Beatles"), ("joao gomes", "João Gomes"), ("acdc", "AC/DC"), ("!!!", "!!!")]
+    ("typed", "known"),
+    [
+        ("beatles", "The Beatles"),
+        ("joao gomes", "João Gomes"),
+        ("acdc", "AC/DC"),
+        ("Zé Neto e Cristiano", "Zé Neto & Cristiano"),
+        ("!!!", "!!!"),
+    ],
 )
 def test_a_typed_artist_is_the_known_one(typed, known):
     assert artist_key(typed) == artist_key(known) != artist_key("Outro")

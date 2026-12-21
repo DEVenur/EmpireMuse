@@ -80,6 +80,7 @@ _NOISE = re.compile(
 
 
 _ARTICLE = re.compile(r"^the\s+", re.IGNORECASE)
+_AND = re.compile(r"\s+(?:e|y|and|&)\s+", re.IGNORECASE)  # as duplas: cada um escreve de um jeito
 
 
 def song_title(title: str) -> str:
@@ -99,8 +100,8 @@ def fold(text: str) -> str:
 
 
 def artist_key(name: str) -> str:
-    """O nome de um artista para comparar: "beatles" e "The Beatles", "joao gomes" e "João Gomes" são o mesmo."""
-    return fold(_ARTICLE.sub("", name.strip())) or name.strip().casefold()
+    """O nome de um artista para comparar: "beatles" e "The Beatles", "joao gomes" e "João Gomes", "Jorge e Mateus" e "Jorge & Mateus" são o mesmo."""
+    return fold(_AND.sub(" ", _ARTICLE.sub("", name.strip()))) or name.strip().casefold()
 
 
 def wanted_song(title: str, accepts: Collection[str] = ()) -> bool:

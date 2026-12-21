@@ -362,7 +362,7 @@ class TestTheHitsAreRenewedOnAir:
         clock = [1000.0]
         ports = object.__new__(CustomRadioPorts)
         ports.now = lambda: clock[0]
-        ports.station = SimpleNamespace(kind=kind, source={"genre": "rock"})
+        ports.station = SimpleNamespace(kind=kind, source={"genre": "rock"}, unknown=())
         ports.session = SimpleNamespace(pool=[Track("Velha", "1")], weights={}, history=[Track("Velha", "1")])
         ports.renew_at, ports._renew_task = 1000.0 + 86_400, None
         ports.pool = SimpleNamespace(radio=SimpleNamespace(deezer=SimpleNamespace(genre_tracks=genre_tracks)))
@@ -489,6 +489,26 @@ class TestTheHitsAreRenewedOnAir:
         await ports.prepare()
 
         assert ports.session.weights == {("a", "1"): 4.0, ("b", "2"): 1.0} and ports.renew_at == clock[0] + after
+
+    @pytest.mark.asyncio
+    async def test_a_source_out_does_not_erase_the_warning_of_an_unknown_artist(self):
+        """T-1146: com o Deezer fora no início da rádio, o ⚠️ gravado sumia; a leitura seguinte, completa, é que diz quem falta."""
+        reads = [FeedResult([Track("A", "1")], (), False), FeedResult([Track("A", "1")], ("Xyzzy", "Novo"))]
+        ports, clock = self.make_ports(None, kind="artists")
+        ports.pool.radio.artists = SimpleNamespace(artists_tracks=AsyncMock(side_effect=reads))
+        ports.radio = SimpleNamespace(guild_id=5, source={"station": "x"})
+        vars(ports.station).update(unknown=("Xyzzy",), source={"artists": ["A"]}, guild_id=5, id="x")
+        saved = AsyncMock()
+        ports.pool.radio.stations = SimpleNamespace(get=AsyncMock(return_value=ports.station), set_unknown=saved)
+        ports.pool.radio.resolved = None
+
+        await ports.prepare()
+        assert ports.unknown == ("Xyzzy",)
+        saved.assert_not_awaited()
+
+        clock[0] += 600
+        await self.step(ports)
+        saved.assert_awaited_once_with(5, "x", ("Xyzzy", "Novo"))
 
 
 class TestABrokenSourceWaitsTenMinutes:
