@@ -213,13 +213,12 @@ async def test_the_shared_bucket_counts_skip_jump_and_back_together():
 @pytest.mark.critical
 async def test_named_djs_survive_a_restart_and_an_old_session_loads_none(monkeypatch):
     from tests.support.formato_sessao import gravar
-    from tests.support.formatos_reais import DJ_A, jogador_falso
+    from tests.support.formatos_reais import DJ_A, cog_de_sessoes, jogador_falso
     from tests.support.sessoes import sessao_minima, session
-    from empiremuse.cogs.player_resume import PlayerSession
 
     player = jogador_falso()
     player.named_dj = {DJ_A}
-    saved = await gravar(PlayerSession.__new__(PlayerSession), player)
+    saved = await gravar(cog_de_sessoes(), player)
     assert session.validate_session(saved | {"_id": saved["_id"]})["named_dj"] == [DJ_A]
     old = sessao_minima()
     old.pop("named_dj", None)

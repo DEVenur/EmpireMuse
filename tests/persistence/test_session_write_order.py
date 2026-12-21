@@ -6,7 +6,6 @@ import asyncio
 
 import pytest
 
-from empiremuse import paths
 from empiremuse.cogs import player_resume
 from empiremuse.utils.music import session_store
 from tests.support.formatos_reais import BOT_ID, MongoEmMemoria, cog_de_sessoes, jogador_falso
@@ -22,7 +21,7 @@ async def settle():
 class Store:
     def __init__(self, kind, monkeypatch, tmp_path):
         self.pending, self.writes, loop = [], 0, asyncio.get_running_loop()
-        monkeypatch.setattr(paths, "RUNTIME_DIR", tmp_path)
+        monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
         self.mongo = MongoEmMemoria() if kind == "mongo" else None
         self.cog = cog_de_sessoes(mongo=self.mongo)
 
