@@ -8,6 +8,7 @@ from empiremuse.music_cog.player_control import Reply, actor_of, control_of, fin
 from empiremuse.player.results import Result
 from empiremuse.utils.music.jukebox_ui import server_station_md
 from empiremuse.utils.music.checks import (
+    accept_dj,
     check_voice,
     has_player,
     is_dj,
@@ -100,6 +101,12 @@ class PlayerModesMixin:
         # só estar na call, sem a regra de DJ; o intervalo e uma ação por vez são do serviço
         result = await control_of(self).autoplay(actor_of(inter), announce=announce, on_wait=reply.wait)
         await finish(inter, player, result)
+
+    @commands.Cog.listener("on_slash_command_completion")
+    @commands.Cog.listener("on_command_completion")
+    async def accept_dj_after_command(self, source):
+        """A promoção a DJ de quem age numa call sem DJ só vale depois que o comando terminou sem erro."""
+        await accept_dj(source, by_command=True)
 
     async def announce_autoplay(self, reply: Reply, player: LavalinkPlayer, result: Result):
         inter = reply.inter

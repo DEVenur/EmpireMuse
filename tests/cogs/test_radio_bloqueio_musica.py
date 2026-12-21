@@ -16,7 +16,13 @@ GID = 500
 
 
 def make_bot(bot_id, identifier, *, call=None, radio=False):
-    channel = SimpleNamespace(id=call, name=f"call-{call}")
+    channel = SimpleNamespace(
+        id=call,
+        name=f"call-{call}",
+        members=[],
+        voice_states={},
+        permissions_for=lambda _m: disnake.Permissions.none(),
+    )
     guild = SimpleNamespace(
         id=GID, me=SimpleNamespace(voice=SimpleNamespace(channel=channel) if call else None), get_member=lambda _i: None
     )
@@ -32,6 +38,7 @@ def make_bot(bot_id, identifier, *, call=None, radio=False):
         music=SimpleNamespace(players={GID: player} if player else {}),
         get_guild=lambda gid: guild if gid == GID else None,
         pool=SimpleNamespace(i18n=SimpleNamespace(for_guild=AsyncMock(return_value=lambda key, **k: key))),
+        get_data=AsyncMock(return_value={"djroles": []}),
     )
 
 
@@ -47,7 +54,7 @@ def member(call=None):
 def inter_for(*, manage_channels):
     guild = MagicMock(spec=disnake.Guild)
     guild.id = GID
-    author = SimpleNamespace(id=7, guild_permissions=SimpleNamespace(manage_channels=manage_channels))
+    author = SimpleNamespace(id=7, guild_permissions=disnake.Permissions(manage_channels=manage_channels))
     return SimpleNamespace(guild_id=GID, guild=guild, author=author)
 
 

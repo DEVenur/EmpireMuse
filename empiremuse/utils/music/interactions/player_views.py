@@ -7,6 +7,7 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.rules.i18n import Translator, fit
+from empiremuse.utils.music.checks import accept_dj
 from empiremuse.utils.music.converters import time_format, fix_characters, md_link
 from empiremuse.utils.music.models import LavalinkPlayer, LavalinkTrack
 from empiremuse.utils.others import (
@@ -216,6 +217,7 @@ class QueueInteraction(disnake.ui.View):
                 if move_func:
                     move_func((int(inter.text_values["queue_move_position"]) or 1) - 1, self.current_track)
                     player.update = True
+                    await accept_dj(inter)
 
                 self.update_pages(reset_page=False)
 
@@ -372,6 +374,7 @@ class QueueInteraction(disnake.ui.View):
 
             await check_cmd(command, interaction)
             await command(interaction, **kwargs)
+            await accept_dj(interaction, by_command=True)
 
             if update_inter:
                 self.update_pages()

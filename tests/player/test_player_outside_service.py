@@ -1,4 +1,5 @@
-"""As portas das pessoas fora dos comandos do serviço: o "tocar" da lista de fila sobre a música atual e a resposta adiada de quem esperou o lock."""
+"""As portas das pessoas fora dos comandos do serviço: o "tocar" da lista de fila sobre a música atual, a regra de DJ dos outros comandos
+(``check_player_perm``), a promoção só depois da ação aceita e a resposta adiada de quem esperou o lock."""
 
 import asyncio
 from contextlib import AsyncExitStack
@@ -11,7 +12,10 @@ import pytest
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog.player_control import actor_of, refusal
 from empiremuse.player.results import Refused
+from empiremuse.utils.music import checks
+from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.interactions.player_views import QueueInteraction
+from empiremuse.utils.others import CustomContext
 from tests.player.test_player_commands_match_service import STATES, build, same_error, snapshot
 from tests.support.player_world import World, song
 
@@ -71,6 +75,78 @@ async def test_the_queue_list_does_not_restart_a_song_that_took_the_place_of_the
 
     seek = NS(checks=[ends], _buckets=NS(_cooldown=None))
     assert "A música mudou" in str(await press_play(world, click(world, 1), seek)) and world.player.done == []
+
+
+# ---------------------------------------------------------------------- a regra de DJ dos outros comandos
+
+
+def rule_world(who, restricted):
+    world = World(people=3, requester=2, restrict_mode=restricted, movers={3} if restricted else ())
+    if who == "named":
+        world.player.named_dj.add(1)
+    if who == "manage_guild":
+        world.people[1].guild_permissions.manage_guild = True
+    return world
+
+
+async def ask(world, inter=None, **kwargs):
+    return await checks.check_player_perm(inter or click(world, 1), world.bot, NS(send=AsyncMock()), **kwargs)
+
+
+@pytest.mark.parametrize("who", ["named", "manage_guild", "nobody"])
+async def test_the_other_commands_follow_the_same_dj_rule_in_restricted_mode(who):
+    world = rule_world(who, restricted=True)
+    if who == "nobody":
+        with pytest.raises(GenericError):
+            await ask(world)
+    else:
+        assert await ask(world) is True
+    assert world.player.dj == set()
+
+
+@pytest.mark.parametrize("by_command", [True, False])
+async def test_who_acts_in_a_call_without_a_dj_becomes_one_only_after_the_action(by_command):
+    world = rule_world("nobody", restricted=False)
+    inter = click(world, 1)
+    await ask(world, inter, by_command=by_command)
+    assert world.player.dj == set()  # conferir não promove
+    await checks.accept_dj(inter, by_command=True)
+    assert world.player.dj == ({1} if by_command else set())  # o /play cancelado também termina sem erro
+    await checks.accept_dj(inter)
+    assert world.player.dj == ({1} if by_command else set())  # cada pedido conta uma vez
+
+
+async def test_a_prefix_command_and_a_typed_request_are_found_by_their_message():
+    world = rule_world("nobody", restricted=False)
+    context = Mock(spec=CustomContext, guild=world.guild, author=world.people[1], message=NS(id=77))
+    del context.guild_id
+    context.guild.id = 1
+    await ask(world, context, by_command=True)
+    await checks.accept_dj(NS(id=None, message=NS(id=77)), by_command=True)
+    assert world.player.dj == {1}
+
+
+@pytest.mark.parametrize("change", ["another_dj", "new_player"])
+async def test_nobody_is_promoted_when_the_call_got_a_dj_or_another_player_meanwhile(change):
+    world = rule_world("nobody", restricted=False)
+    player, inter = world.player, click(world, 1)
+    await ask(world, inter)
+    if change == "another_dj":
+        player.dj.add(2)
+    else:
+        world.bot.music.players[1] = NS()
+    await checks.accept_dj(inter)
+    assert 1 not in player.dj
+
+
+async def test_the_end_of_a_command_is_what_promotes():
+    names = Music.accept_dj_after_command.__cog_listener_names__
+    assert set(names) == {"on_slash_command_completion", "on_command_completion"}
+    world = rule_world("nobody", restricted=False)
+    inter = click(world, 1)
+    await ask(world, inter, by_command=True)
+    await Music.accept_dj_after_command(world.cog(Music), inter)
+    assert world.player.dj == {1}
 
 
 # ---------------------------------------------------------------------- a resposta adiada

@@ -3,7 +3,6 @@ transformada no erro que o comando já mostrava. Nada aqui decide quem pode: iss
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Callable, Optional
 
 import disnake
@@ -11,11 +10,9 @@ from disnake.ext import commands
 
 from empiremuse.player.call import bot_channel
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
-from empiremuse.utils.music.checks import get_available_bots_info
+from empiremuse.utils.music.checks import get_available_bots_info, post_dj_added
 from empiremuse.utils.music.converters import time_format
 from empiremuse.utils.music.errors import DiffVoiceChannel, GenericError, NoPlayer, NoSource, NoVoice, NotDJorStaff
-
-logger = logging.getLogger(__name__)
 
 Translate = Callable[..., str]
 
@@ -173,9 +170,4 @@ async def post_dj_granted(inter: Any, player: Any) -> None:
         channel = bot.get_channel(inter.channel.id)
     except AttributeError:
         channel = inter.channel
-    voice = bot_channel(player.bot, player.guild_id)
-    text = player.tr("legacy.checks.dj_added", user=inter.author.mention, channel=getattr(voice, "id", 0))
-    try:
-        await channel.send(embed=disnake.Embed(description=text, color=player.bot.get_color()), delete_after=10)
-    except (AttributeError, disnake.HTTPException) as error:
-        logger.debug("Aviso de DJ não enviado: %s", type(error).__name__)
+    await post_dj_added(player, channel, inter.author, getattr(bot_channel(player.bot, player.guild_id), "id", 0))

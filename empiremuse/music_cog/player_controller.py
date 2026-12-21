@@ -13,6 +13,7 @@ from empiremuse.rules.favorites import save_track
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
+    accept_dj,
     is_dj,
     can_connect,
     check_player_perm,
@@ -96,6 +97,8 @@ class PlayerControllerMixin:
                     await _pc_embed_find_track(self, req)
 
                     await _pc_embed_track(self, req)
+
+                await accept_dj(req.interaction)
 
             except Exception as e:
                 self.bot.dispatch("interaction_player_error", req.interaction, e)
@@ -197,6 +200,7 @@ class PlayerControllerMixin:
                     f"a mini-fila do player.",
                 )
                 await req.player.invoke_np(interaction=req.interaction)
+                await accept_dj(req.interaction)
                 return
 
             if req.control != PlayerControls.queue:
