@@ -22,6 +22,7 @@ PLAYLISTS_READ_PER_MINUTE = 60
 PLAYLISTS_WRITE_PER_MINUTE = 30
 PLAYLISTS_EXPORT_PER_MINUTE = 5
 DISCOVER_PER_MINUTE = 30  # as três listas juntas
+FAVORITES_CHECK_PER_MINUTE = 60
 SESSIONS_PER_MINUTE = 120
 KEY_FAILURES_PER_MINUTE = 30
 WARN_WINDOW_SECONDS = 60
@@ -50,6 +51,8 @@ class ApiLimits:
         self.playlists_write = RateLimiter(PLAYLISTS_WRITE_PER_MINUTE, clock=clock)
         self.playlists_export = RateLimiter(PLAYLISTS_EXPORT_PER_MINUTE, clock=clock)
         self.discover = RateLimiter(DISCOVER_PER_MINUTE, clock=clock)
+        # a tela confere as estrelas a cada mudança da fila: quem mexe nela não gasta as leituras dos outros
+        self.favorites_check = RateLimiter(FAVORITES_CHECK_PER_MINUTE, clock=clock)
         self.sessions = RateLimiter(SESSIONS_PER_MINUTE, clock=clock)
         self.key_failures = RateLimiter(KEY_FAILURES_PER_MINUTE, clock=clock)
         self._clock = clock

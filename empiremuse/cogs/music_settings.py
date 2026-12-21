@@ -93,6 +93,7 @@ class PlayerSettings(disnake.ui.View):
         self.enable_autoplay = data["autoplay"]
         self.check_other_bots_in_vc = data["check_other_bots_in_vc"]
         self.enable_restrict_mode = data["enable_restrict_mode"]
+        self.queue_approval = data["queue_approval"]
         self.default_player_volume = data["default_player_volume"]
         self._initial = self._current()  # o que a tela abriu mostrando: só o que o usuário mudar é gravado
         self.message: Optional[disnake.Message] = None
@@ -103,6 +104,7 @@ class PlayerSettings(disnake.ui.View):
             "autoplay": self.enable_autoplay,
             "check_other_bots_in_vc": self.check_other_bots_in_vc,
             "enable_restrict_mode": self.enable_restrict_mode,
+            "queue_approval": self.queue_approval,
             "default_player_volume": int(self.default_player_volume),
         }
 
@@ -137,6 +139,10 @@ class PlayerSettings(disnake.ui.View):
         restrict_mode_button.callback = self.restrict_mode_callback
         self.add_item(restrict_mode_button)
 
+        approval_button = disnake.ui.Button(label="DJ aprova as músicas", emoji="✅" if self.queue_approval else "🚫")
+        approval_button.callback = self.approval_callback
+        self.add_item(approval_button)
+
         check_autoplay_button = disnake.ui.Button(label="Autoplay.", emoji="✅" if self.enable_autoplay else "🚫")
         check_autoplay_button.callback = self.autoplay_callback
         self.add_item(check_autoplay_button)
@@ -152,6 +158,11 @@ class PlayerSettings(disnake.ui.View):
 
     async def restrict_mode_callback(self, interaction: disnake.MessageInteraction):
         self.enable_restrict_mode = not self.enable_restrict_mode
+        self.load_buttons()
+        await interaction.response.edit_message(view=self)
+
+    async def approval_callback(self, interaction: disnake.MessageInteraction):
+        self.queue_approval = not self.queue_approval
         self.load_buttons()
         await interaction.response.edit_message(view=self)
 

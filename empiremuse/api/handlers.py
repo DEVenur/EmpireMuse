@@ -42,6 +42,7 @@ FEATURES = [
     "member-favorites",
     "player",
     "player-actions",
+    "player-approval",
 ]
 PLAYLISTS_FEATURE = "player-playlists"  # só com ``USER_PLAYLISTS`` ligada
 DISCOVER_FEATURE = "player-discover"  # só com ``PLAYER_DISCOVER`` ligada

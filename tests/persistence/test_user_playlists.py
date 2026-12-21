@@ -6,7 +6,19 @@ import pytest
 import pytest_asyncio
 
 from empiremuse.rules.erasure import ErasureStatus
-from empiremuse.rules.user_playlists import Item, Limits, Remove, Rename, apply_ops
+from empiremuse.rules.user_playlists import (
+    FAVORITES,
+    NO_FAVORITES,
+    Add,
+    Item,
+    Limits,
+    PlaylistFull,
+    Remove,
+    Rename,
+    apply_ops,
+    favorites_key,
+)
+from empiremuse.utils.user_locks import UserLocks
 from empiremuse.utils.user_playlists import (
     PLAYLISTS_DB,
     PlaylistConflict,
@@ -21,6 +33,7 @@ from tests.support.erasure_world import ALVO, PREFIXO_DO_ALVO, gravar, ids_da_co
 pytestmark = [pytest.mark.critical, pytest.mark.asyncio]
 
 OTHER = PREFIXO_DO_ALVO
+MINE = favorites_key(ALVO)
 SONG = Item("a" * 16, "youtube", "Música", "Artista", 1000, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
 
@@ -41,6 +54,18 @@ async def world(tmp_path, monkeypatch):
     for task in list(world.service._tasks):
         task.cancel()
     await asyncio.gather(*world.service._tasks, return_exceptions=True)
+
+
+def song(n):
+    return Item(f"{n:016x}", "youtube", f"Música {n}", "Artista", 1000, f"https://www.youtube.com/watch?v=video{n:06d}")
+
+
+def star(world, n, on=True, by=None):
+    return world.store.star(by or writer(world), song(n), on)
+
+
+async def starred(world):
+    return [item.title for item in (await world.store.favorites(ALVO)).items]
 
 
 def writer(world, user_id=ALVO, alive=lambda: True):
@@ -76,10 +101,12 @@ async def test_the_list_brings_what_the_screen_shows_in_order(world):
     world.parede.avancar(1)
     second = await world.store.create(writer(world), "Segunda")
 
-    assert [found.name for found in await world.store.summaries(ALVO)] == ["Primeira", "Segunda"]
+    favorites, *others = await world.store.summaries(ALVO)
+    assert (favorites, [found.name for found in others]) == (NO_FAVORITES, ["Primeira", "Segunda"])
     changed = await world.store.change(
         writer(world), first.id, 1, lambda playlist: apply_ops(playlist, [Remove(SONG.item_id)], 5)
     )
+    changed = changed.playlist
     assert (changed.items, changed.rev, changed.created_at) == ((), 2, first.created_at)
     assert changed.updated_at == second.created_at
 
@@ -230,3 +257,146 @@ async def test_the_second_pass_takes_what_came_back_and_keeps_what_is_new(world)
     await world.service.wait_rechecks()
 
     assert await saved(world) == {new.id}
+
+
+# ---------------------------------------------------------------------- favoritas
+
+
+async def test_reading_the_favourites_writes_nothing_and_the_first_star_creates_them(world):
+    await world.store.summaries(ALVO)
+    assert (await world.store.get(ALVO, FAVORITES), await world.store.all(ALVO)) == (NO_FAVORITES, [])
+    assert await saved(world) == set()
+
+    first = await star(world, 1)
+
+    assert (first.playlist.id, first.playlist.rev, first.playlist.created_at > 0) == (FAVORITES, 1, True)
+    assert (await saved(world), await starred(world)) == ({MINE}, ["Música 1"])
+    assert await world.store.favorites(OTHER) == NO_FAVORITES
+
+
+async def test_two_first_stars_at_once_make_one_document_with_both(world):
+    await asyncio.gather(star(world, 1), star(world, 2))
+    assert (await saved(world), await starred(world)) == ({MINE}, ["Música 1", "Música 2"])
+
+
+@pytest.mark.parametrize("before", [[], [9]], ids=["first star", "later star"])
+async def test_a_star_by_another_process_in_between_is_kept(world, monkeypatch, before):
+    for n in before:
+        await star(world, n)
+    save = world.database.save_doc_cas
+    elsewhere = UserPlaylists(world.pool, world.store.limits, wall_clock=world.parede)
+
+    async def late(key, doc, **kwargs):
+        monkeypatch.setattr(world.database, "save_doc_cas", save)
+        monkeypatch.setattr(world.pool, "user_locks", UserLocks())  # o lock é de cada processo
+        await elsewhere.star(writer(world), song(1), True)
+        return await save(key, doc, **kwargs)
+
+    monkeypatch.setattr(world.database, "save_doc_cas", late)
+    await star(world, 2)
+
+    assert await starred(world) == [f"Música {n}" for n in (*before, 1, 2)]
+
+
+async def test_the_second_failure_gives_up_without_writing_over(world, monkeypatch):
+    await star(world, 1)
+    tries = []
+
+    async def lost(key, doc, **kwargs):
+        tries.append(kwargs["expected_rev"])
+        return False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(world.database, "save_doc_cas", lost)
+        with pytest.raises(PlaylistsUnavailable):
+            await star(world, 2)
+    assert (tries, await starred(world)) == ([1, 1], ["Música 1"])
+
+
+async def test_the_same_state_writes_nothing(world):
+    await star(world, 1)
+    for on, n in ((True, 1), (False, 2)):
+        assert (await star(world, n, on)).playlist.rev == 1
+    add = await world.store.change(writer(world), FAVORITES, 1, lambda mine: apply_ops(mine, [Add(song(1))], 5))
+    off = await star(world, 1, False)
+
+    assert (add.playlist.rev, off.playlist.rev, off.playlist.items) == (1, 2, ())
+    assert [gone.item.title for gone in off.removed] == ["Música 1"]
+
+
+async def test_the_favourites_do_not_count_in_the_limit_and_do_not_pass_the_one_of_songs(world):
+    await star(world, 0)
+    for _ in range(3):
+        await world.store.create(writer(world), "Minha")
+    for n in range(1, 5):
+        await star(world, n)
+
+    with pytest.raises(PlaylistFull):
+        await star(world, 5)
+    assert len(await starred(world)) == 5
+    with pytest.raises(TooManyPlaylists):
+        await world.store.copy(writer(world), FAVORITES)
+
+
+async def test_the_copy_of_the_favourites_is_an_ordinary_playlist(world):
+    await star(world, 1)
+
+    copy = await world.store.copy(writer(world), FAVORITES)
+
+    assert (copy.name, copy.favorites, copy.items) == ("Minhas favoritas (2)", False, (song(1),))
+
+
+async def test_the_database_id_of_the_favourites_is_not_an_id(world):
+    await star(world, 1)
+    for user_id in (ALVO, OTHER):
+        with pytest.raises(PlaylistNotFound):
+            await world.store.get(user_id, MINE)
+
+
+async def test_damaged_favourites_stay_as_they_are_and_out_of_the_lists(world, caplog):
+    kept = await world.store.create(writer(world), "Festa")
+    await star(world, 1)
+    doc = await world.database.find_doc(MINE, db_name=PLAYLISTS_DB, collection="global")
+    broken = {**doc, "items": [*doc["items"], "lixo"]}
+    await gravar(world, "global", PLAYLISTS_DB, MINE, dict(broken))
+
+    for attempt in (star(world, 2), world.store.favorites(ALVO), world.store.copy(writer(world), FAVORITES)):
+        with pytest.raises(PlaylistsUnavailable):
+            await attempt
+    assert await world.store.summaries(ALVO) == await world.store.all(ALVO) == [kept]
+    assert (await world.database.find_doc(MINE, db_name=PLAYLISTS_DB, collection="global"))["items"] == broken["items"]
+    assert MINE not in caplog.text and str(ALVO) not in caplog.text
+
+
+async def test_a_star_begun_before_the_erasure_leaves_nothing_and_a_later_one_stays(world):
+    await star(world, 1)
+    late = writer(world)
+    report = await world.service.erase_user(ALVO, source="slash")
+    assert report.counts[PLAYLISTS_DB] == 1
+
+    with pytest.raises(PlaylistWriteDropped):
+        await star(world, 2, by=late)
+    assert await saved(world) == set()
+
+    world.parede.avancar(1)
+    world.relogio.avancar(1)
+    await star(world, 3)
+    world.gate.set()
+    await world.service.wait_rechecks()
+    assert await starred(world) == ["Música 3"]
+
+
+async def test_an_erasure_between_the_two_tries_of_a_star_leaves_nothing(world, monkeypatch):
+    erasing = []
+
+    async def lost(key, doc, **kwargs):
+        erasing.append(asyncio.ensure_future(world.service.erase_user(ALVO, source="slash")))
+        await asyncio.sleep(0)  # o apagamento entra na fila do lock antes da segunda tentativa
+        return False
+
+    monkeypatch.setattr(world.database, "save_doc_cas", lost)
+
+    with pytest.raises(PlaylistWriteDropped):
+        await star(world, 1)
+    await asyncio.gather(*erasing)
+    assert (len(erasing), await saved(world)) == (1, set())

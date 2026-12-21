@@ -96,6 +96,7 @@ class TestEveryRealFormIsRegistered:
             "autoplay",
             "check_other_bots_in_vc",
             "enable_restrict_mode",
+            "queue_approval",
         }
         assert player["extras"]["volumes"][0] == 5
 

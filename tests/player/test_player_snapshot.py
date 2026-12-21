@@ -299,3 +299,26 @@ async def test_the_scene_is_gone_with_the_gateway_down():
 
     assert snapshot.read_scene(call, {}) is None
     assert look(call, ME) == "bot_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("live", "station", "expected"),
+    [
+        ("0b8a2f9c-5f0a-4c55-9d2e-1f7a3c1b2d4e", None, ("live", "0b8a2f9c-5f0a-4c55-9d2e-1f7a3c1b2d4e")),
+        ("a" * 24, None, ("live", None)),  # a estação do servidor
+        ("g:lofi", None, ("live", None)),
+        (None, "Rádio 24 h", ("station", None)),
+        (None, None, None),
+    ],
+)
+async def test_the_radio_says_which_station_of_the_directory_it_is(live, station, expected):
+    world = LiveWorld((1,), radio_mode=NS(name="Rádio", title=""))
+    on = {"name": "Rádio", "since": 1.0}
+    world.pool.radio.jukebox = NS(
+        view=lambda player: live and NS(**on, uuid=live, on_air=True, vote=None),
+        station_view=lambda player: station and NS(**on, playing=True),
+    )
+
+    radio = snapshot.common_sections(world.pool, scene_of(world))["radio"]
+
+    assert (radio and (radio["kind"], radio["station_id"])) == expected

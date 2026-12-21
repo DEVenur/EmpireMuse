@@ -186,7 +186,8 @@ def named(source, **info):
 
 async def test_each_song_comes_from_its_own_search():
     links = [named("soundcloud", uri=f"https://example.invalid/{name}") for name in "ab"]
-    codes = [named("spotify", isrc=isrc) for isrc in ("c", "d")]
+    isrcs = ["BRABC2600001", "BRABC2600002"]
+    codes = [named("spotify", isrc=isrc) for isrc in isrcs]
     text = named("soundcloud", title="https://example.invalid/a")
     players = [resolver(None), resolver(None)]
     shared = players[0].bot = players[1].bot
@@ -207,10 +208,25 @@ async def test_each_song_comes_from_its_own_search():
         await PlayerAutoqueueMixin.resolve_track(player, track)
 
     assert [track.id for track in links] == [track.uri for track in links]
-    assert [track.id for track in codes] == ["c", "d"]
+    assert [track.id for track in codes] == isrcs
     assert text.id == "scsearch:https://example.invalid/a"
     assert (again.id, linked.node.get_tracks.await_count) == (links[0].id, 2)  # o mesmo link é buscado uma vez
     assert len(shared.pool.partial_track_cache) == 5
+
+
+@pytest.mark.parametrize(
+    "isrc",
+    ['BRABC26"0001', "BRABC26000012", "BRABC2600001\n", "BRABC260000\u0661", "\u0131RABC2600001", {"$ne": 1}, 5, None],
+)
+async def test_a_broken_recording_code_never_reaches_the_node(isrc):
+    player, track = resolver(None), named("spotify", isrc=isrc)
+    player.node.get_tracks = AsyncMock(side_effect=lambda query, **kw: [candidate(query)])
+    player.node.partial_providers = ['ytsearch:"{isrc}"', "scsearch:{title}"]
+    player.node.only_use_native_search_providers = False
+
+    await PlayerAutoqueueMixin.resolve_track(player, track)
+
+    assert [call.args[0] for call in player.node.get_tracks.await_args_list] == ["scsearch:Song"]
 
 
 @pytest.mark.regression

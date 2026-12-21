@@ -7,12 +7,17 @@ objetos ``Guild``, e um guardado ficaria velho. Com o shard do servidor fora (``
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 from empiremuse.player.authority import Standing
+from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore, BotPool
+
+GUILD_DATA_DEADLINE_S = 1.0
 
 
 class Sighting(NamedTuple):
@@ -51,6 +56,12 @@ class Place(NamedTuple):
 
     member: Any
     channel: Any
+
+
+async def read_guild_data(bot: Any, guild_id: int) -> Any:
+    """A configuração do servidor, com prazo (``TimeoutError``): passado ele a leitura é cancelada e solta a trava do servidor."""
+    async with asyncio.timeout(GUILD_DATA_DEADLINE_S):
+        return await bot.get_data(guild_id, db_name=DBModel.guilds)
 
 
 def bot_channel(bot: Any, guild_id: int) -> Any:
@@ -144,6 +155,16 @@ def resolve_call(
     if guild_id is not None and any(voice_channel(bot, guild_id, user_id) is not None for bot in bots):
         return "no_player"
     return "not_in_voice"
+
+
+def call_songs(pool: BotPool, user_id: int, guild_id: Optional[int], wanted: Collection[str]) -> dict[str, Any]:
+    """Destas músicas, as que estão agora na call da pessoa (a atual e a fila), por id, numa passada só. É a única porta de um ``track_id``
+    que veio da tela: o de outra call, o da rádio 24 h e qualquer um com o gateway fora não são achados."""
+    call = resolve_call(pool, user_id, guild_id) if wanted else "no_player"
+    if isinstance(call, str):
+        return {}
+    songs = (call.player.current, *call.player.queue)
+    return {song.unique_id: song for song in reversed(songs) if song is not None and song.unique_id in wanted}
 
 
 def look(call: Call, user_id: int) -> Union[Place, str]:

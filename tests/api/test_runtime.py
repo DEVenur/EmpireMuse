@@ -4,7 +4,7 @@ import asyncio
 import json
 import socket
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from tornado.httpclient import AsyncHTTPClient
@@ -14,6 +14,7 @@ from empiremuse import web_app
 from empiremuse.api.idempotency import Reply
 from empiremuse.api.runtime import start_external_api
 from empiremuse.panel.state import ensure_panel_state
+from empiremuse.player.requests import Request, RequestBook
 from empiremuse.player.service import PlayerControlService
 from empiremuse.utils.track_counts import TrackCounts
 from tests.api.helpers import NOW, SERVICE_KEY, external_config
@@ -29,7 +30,7 @@ def free_port() -> int:
 
 
 def new_pool():
-    pool = SimpleNamespace(bots=[], database=None)
+    pool = SimpleNamespace(bots=[], database=None, get_all_bots=lambda: [])
     pool.player_control = PlayerControlService(pool)
     return pool
 
@@ -94,6 +95,21 @@ def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
         status.server.stop()
 
 
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_o_que_a_pessoa_achou_sai_da_memoria_no_prazo_sem_novo_pedido(pool):
+    status, _ = start(pool)
+    try:
+        refs = status.server.request_callback.settings["default_handler_args"]["ctx"].player_refs
+        waits = []
+        with patch.object(asyncio.get_running_loop(), "call_later", lambda wait, call: waits.append(wait)):
+            refs.keep(1001, [SimpleNamespace()])
+
+        assert [round(wait) for wait in waits] == [15 * 60]
+    finally:
+        status.server.stop()
+
+
 def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(pool):
     status, _ = start(pool)
     try:
@@ -103,6 +119,23 @@ def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(p
         pool.panel_sessions.destroy_user("1001")  # o mesmo gancho do apagamento de dados
 
         assert idempotency.claim("1001", "chave-0001", "f").replay is None
+    finally:
+        status.server.stop()
+
+
+def test_destruir_o_usuario_tira_os_pedidos_dele_que_esperam_o_dj(pool):
+    status, _ = start(pool)
+    player = SimpleNamespace(requests=RequestBook())
+    player.requests.items = tuple(Request(str(uid), uid, (), float("inf"), 0) for uid in (1001, 2))
+    pool.get_all_bots = lambda: [SimpleNamespace(music=SimpleNamespace(players={1: player}))]
+
+    async def destroy():  # o apagamento sempre corre no loop do bot
+        pool.panel_sessions.destroy_user("1001")
+
+    try:
+        asyncio.run(destroy())
+
+        assert [request.user_id for request in player.requests.items] == [2]
     finally:
         status.server.stop()
 

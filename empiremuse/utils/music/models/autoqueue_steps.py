@@ -10,6 +10,7 @@ import disnake
 from aiohttp import ClientConnectionError, ClientError, ClientResponseError
 
 import empiremuse.wavelink as wavelink
+from empiremuse.rules.isrc import valid_isrc
 from empiremuse.utils.music.converters import fix_characters, md_link, md_code
 from empiremuse.utils.music.errors import (
     code_suffix,
@@ -457,7 +458,7 @@ def _rt_cache_key(track, direct):
     source = track.info["sourceName"]
     if direct:
         return ("link", source, track.uri)
-    return ("text", source, tuple(track.authors), track.single_title, track.info.get("isrc"))
+    return ("text", source, tuple(track.authors), track.single_title, valid_isrc(track.info.get("isrc")))
 
 
 def _rt_provider_queries(self, track):
@@ -467,7 +468,7 @@ def _rt_provider_queries(self, track):
             continue
 
         if "{isrc}" in sp:
-            if isrc := track.info.get("isrc"):
+            if isrc := valid_isrc(track.info.get("isrc")):
                 search_queries.append(sp.replace("{isrc}", isrc))
             continue
         search_queries.append(sp.replace("{title}", track.single_title).replace("{author}", ", ".join(track.authors)))

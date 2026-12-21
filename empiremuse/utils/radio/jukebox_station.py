@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 from empiremuse.player.preparing import request_of
-from empiremuse.rules.radio_mode import Decision, PlayerState, Target, gate, switch_wait
+from empiremuse.rules.radio_mode import Decision, Gate, PlayerState, Target, gate, switch_wait
 from empiremuse.rules.radio_shuffle import Track, track_key
 from empiremuse.rules.radio_station import is_genre, valid_station_id
 from empiremuse.rules.text import external_text
@@ -33,7 +33,7 @@ from empiremuse.utils.radio.custom_source import (
     TransientResolve,
     load_pool,
 )
-from empiremuse.utils.radio.jukebox_errors import Refused, Reply
+from empiremuse.utils.radio.jukebox_errors import DJ_ONLY, Refused, Reply
 from empiremuse.utils.radio.lastfm_feed import LastFmMissing, LastFmUnavailable
 from empiremuse.utils.radio.playlist_tracks import PlaylistsUnavailable, radio_playlist_tracks
 
@@ -144,9 +144,16 @@ class JukeboxStationMixin:
         name = tr(f"radio.genre.{station.source.get('genre')}") if is_genre(station.id) else station.name
         return external_text(name, NAME_LIMIT, markdown=False)
 
+    async def _station_gate(self: JukeboxRadio, member: Any, player: Any) -> Gate:
+        guild_data = await self._guild_data(player.bot, player.guild.id)
+        if self._only_dj(member, player, player.bot, player.guild_id, guild_data):
+            return Gate(Decision.DENY, DJ_ONLY)
+        actor = await self._actor(member, player, guild_data)
+        return gate(actor, self.station_state(player, member.id), Target.STATION)
+
     async def station_preview(self: JukeboxRadio, member: Any, player: Any) -> bool:
         """O aviso ``warn.vote`` antes de "Tocar estação": ``True`` se o clique abriria uma votação que não passa no ato. Só prévia."""
-        decision = gate(await self._actor(member, player), self.station_state(player, member.id), Target.STATION)
+        decision = await self._station_gate(member, player)
         return decision.decision is Decision.VOTE and self._needed(player) > 1
 
     # ------------------------------------------------------------------ pré-condições
@@ -212,6 +219,7 @@ class JukeboxStationMixin:
         station = await self._station_of(guild_id, ref)
         player = bot.music.players.get(guild_id)
         if player is None or player.is_closing:  # o que está saindo libera a vaga de criação quando acaba
+            await self.check_dj(member, bot, guild_id)
             player = await self._create_player(inter, bot, voice, local=False)
         else:
             self.pool.player_control.preparing.mark(player, request_of(inter))
@@ -269,7 +277,7 @@ class JukeboxStationMixin:
         channel_id = self._requester_channel(member, player)
         if switch_wait(player.radio_switched_at, self.now()) > 0:
             raise Refused("jukebox.radio.switch_wait")  # [s1]
-        decision = gate(await self._actor(member, player), self.station_state(player, member.id), Target.STATION)
+        decision = await self._station_gate(member, player)
         if decision.decision is Decision.DENY:
             raise Refused(decision.reason)
         if decision.decision is Decision.VOTE:
@@ -304,6 +312,7 @@ class JukeboxStationMixin:
                     raise Refused("jukebox.radio.vote.expired")
                 await self._station_checks(player.guild.id, self._player_channel_id(player))
                 self._same_source(station, await self._station_of(player.guild.id, station.id))
+                await self._check_vote_allowed(player, vote)
                 if not self._passes(player, vote):
                     raise Refused("jukebox.radio.vote.expired")  # quem votou saiu da call durante a carga
                 name = self.station_name(tr, station)

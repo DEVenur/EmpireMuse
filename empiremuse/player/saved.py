@@ -6,30 +6,36 @@ A faixa vai para a fila sem os dados do Lavalink (``PartialTrack``); o player os
 
 from __future__ import annotations
 
-import secrets
 from typing import Any, Optional
 
 from empiremuse.player.snapshot import cover_link, plain, safe_link, track_fields
 from empiremuse.rules.node_links import YOUTUBE
-from empiremuse.rules.player_links import DESTINATION_MAX, read_track_link
-from empiremuse.rules.user_playlists import Item
+from empiremuse.rules.isrc import valid_isrc
+from empiremuse.rules.player_links import DESTINATION_MAX, PlayerLink, read_track_link
+from empiremuse.rules.user_playlists import Item, new_id
 from empiremuse.utils.music.models import PartialTrack
+
+
+def track_link(track: Any) -> Optional[PlayerLink]:
+    """O link da faixa como ele é guardado; ``None`` se não é o de uma faixa dos sites aceitos (o do ao vivo é o endereço local)."""
+    return read_track_link(track.uri, DESTINATION_MAX)  # o nó junta a playlist ao link, que depois sai dele
 
 
 def item_of(track: Any) -> Optional[Item]:
     """A ficha para guardar, ou ``None`` se o link da faixa não é o de uma faixa dos sites aceitos."""
-    link = read_track_link(track.uri, DESTINATION_MAX)  # o nó junta a playlist ao link, que depois sai dele
+    link = track_link(track)
     if link is None:
         return None
     fields = track_fields(track)
     return Item(
-        secrets.token_hex(8),
+        new_id(),
         link.source,
         fields["title"],
         fields["author"],
         fields["duration_ms"],
         link.url,
         cover_link(track),
+        valid_isrc(track.info.get("isrc")),
     )
 
 
@@ -70,4 +76,6 @@ def track_of(item: Item, user_id: int) -> Optional[PartialTrack]:
         ytid=video,
     )
     track.info["isStream"] = item.duration_ms is None
+    if item.isrc is not None:
+        track.info["isrc"] = item.isrc
     return track

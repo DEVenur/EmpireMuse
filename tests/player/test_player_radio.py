@@ -318,7 +318,7 @@ def empty_call(monkeypatch, *, refuses=None):
     monkeypatch.setattr(live_play, "local_node", lambda bot: "LOCAL")
     check = AsyncMock(side_effect=RadioRefused(refuses) if refuses else None)
     play = AsyncMock(return_value=("jukebox.radio.started", {"station": "Rádio Boa"}))
-    world.pool.radio.jukebox = NS(check_live=check, play_live=play, find_station=AsyncMock())
+    world.pool.radio.jukebox = NS(check_live=check, check_dj=AsyncMock(), play_live=play, find_station=AsyncMock())
     return world, play
 
 

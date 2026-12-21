@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -90,7 +91,7 @@ def start_external_api(
         session_clock=wall_clock,  # C3: o store (e as datas da API) no relógio de parede
         session_secret=SessionSecret(SIGNING_SECRET_KEY, settings.signing_secret),
     )
-    refs = RefStore(clock)
+    refs = RefStore(clock, lambda wait, call: asyncio.get_running_loop().call_later(wait, call))
     search = PlayerSearch(pool, refs)
     counts: Optional[TrackCounts] = getattr(pool, "track_counts", None)
     ctx = ApiContext(
@@ -139,6 +140,8 @@ def start_external_api(
         )
         return ExternalApiStatus(blocked=True)
     register_user_listeners(state.session_store, ctx)  # só com o listener aberto
+    # o banido não fica na lista do DJ (o apagamento de dados já chama o ``forget_user`` do serviço)
+    state.session_store.add_user_listener(lambda user_id: pool.player_control.forget_requests(int(user_id)))
     # a tela ao vivo vê cada ação sem esperar o próximo segundo
     pool.player_control.add_change_listener(ctx.live_links.poke)
     pool.panel_api_server = server

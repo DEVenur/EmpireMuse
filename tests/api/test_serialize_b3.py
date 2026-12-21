@@ -16,6 +16,7 @@ def player_form(volume):
         "autoplay": False,
         "check_other_bots_in_vc": False,
         "enable_restrict_mode": False,
+        "queue_approval": False,
     }
     return Formulario(key="player", form_id="f", template="t", acao="/x", versao="0" * 16, valores=values)
 

@@ -288,7 +288,8 @@ async def _ciclo_playlists_de_cada_pessoa(monkeypatch):
         await playlists.create(playlists.writer(2, lambda: True), "De outra pessoa")
         assert "owner_1" in await banco._connect[nome][store.PLAYLISTS_DB].index_information()
 
-        [resumo] = await playlists.summaries(1)
+        favoritas, resumo = await playlists.summaries(1)
+        assert (favoritas.favorites, favoritas.rev) == (True, 0)  # vêm sempre, e nada delas está no banco
         assert (resumo.items[0].title, resumo.items[0].duration_ms, resumo.items[0].cover_url) == (
             "",
             1000,

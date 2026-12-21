@@ -61,6 +61,7 @@ db_models = {
         },
         "autoplay": False,
         "check_other_bots_in_vc": False,
+        "queue_approval": False,
         "enable_restrict_mode": False,
         "default_player_volume": 100,
         "djroles": [],
