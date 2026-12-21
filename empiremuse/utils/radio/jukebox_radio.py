@@ -517,6 +517,8 @@ class JukeboxRadio(JukeboxStationMixin):
         """Para o que toca e leva o player ao nó LOCAL (o relay só atende o Lavalink deste host, R-8)."""
         if player.current is not None:
             await player.stop()  # o fim (STOPPED) é consumido pelo modo rádio: nada de próxima música
+            if player.current is not None:
+                await player.stop()  # uma música que já carregava começou durante a parada, e ``stop`` não a tira
             player.votes = SongVotes()  # os que chegaram durante a parada eram do que tocava
         if player.node is None or player.node.identifier != LOCAL_NODE:
             local_node(player.bot)
