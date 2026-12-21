@@ -7,13 +7,15 @@ from unittest.mock import AsyncMock
 
 import disnake
 import pytest
+from disnake.ext import commands
 
 from empiremuse.cogs.music import Music
-from empiremuse.music_cog import controller_embed, jukebox_steps
+from empiremuse.music_cog import controller_embed, jukebox_steps, radio_guard
 from empiremuse.music_cog.play_state import PlayState
 from empiremuse.player import bring
 from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, arrange
 from empiremuse.player.results import Actor, Done
+from empiremuse.rules.radio_mode import Decision
 from empiremuse.utils.music.errors import GenericError, NoVoice
 from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.others import PlayerControls
@@ -352,6 +354,58 @@ async def test_who_leaves_the_call_while_the_radio_stops_puts_no_song(monkeypatc
     result = await world.do.enqueue(ME, new(), leave_radio=True)
     assert kind(result) == "refused:other_call" and not world.player.queue and world.player.done == []
     idle.assert_awaited_once_with(world.player)  # a rádio já parou: o tempo ocioso começa
+
+
+def confirmed_radio(world, monkeypatch):
+    """A rádio toca e quem pede confirma que ela pare; ``left`` conta as vezes em que ela parou."""
+    left, player = [], world.player
+
+    async def leave(member, _):
+        left.append(member.id)
+        player.radio_mode, player.radio_epoch = None, player.radio_epoch + 1
+
+    player.radio_mode = object()
+    world.pool.radio.jukebox = NS(leave_preview=AsyncMock(return_value=Decision.DIRECT), leave_for_music=leave)
+    monkeypatch.setattr(radio_guard, "_ask", AsyncMock(return_value=NS(author=world.people[1])))
+    monkeypatch.setattr(radio_guard, "_close", AsyncMock())
+    return left
+
+
+ASKED_IN_RADIO = {"embed": lambda w: embed(w, PlayerControls.embed_enqueue_track), "readd": readd}
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("door", list(ASKED_IN_RADIO))
+async def test_a_request_refused_by_the_interval_leaves_the_radio_playing(monkeypatch, door):
+    world = World(people=3, current=None)
+    for uid in "abc":  # os 3 pedidos que cabem em 12 s
+        await world.do.enqueue(ME, new(uid))
+    left, before = confirmed_radio(world, monkeypatch), queue_of(world)
+    with pytest.raises(commands.CommandOnCooldown):
+        await ASKED_IN_RADIO[door](world)
+    assert left == [] and world.player.radio_mode is not None and queue_of(world) == before
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("door", list(ASKED_IN_RADIO))
+async def test_a_request_that_stops_the_radio_spends_the_interval_once(monkeypatch, door):
+    world = World(people=3, current=None)
+    for uid in "ab":
+        await world.do.enqueue(ME, new(uid))
+    left = confirmed_radio(world, monkeypatch)
+    await ASKED_IN_RADIO[door](world)
+    assert left == [1] and queue_of(world) == "bx"
+    assert kind(await world.do.enqueue(ME, new("y"))).startswith("refused:cooldown")
+
+
+@pytest.mark.regression
+async def test_playing_now_in_a_locked_stage_leaves_the_radio_playing(monkeypatch):
+    world = World(people=3, current=None, dj_role={1})
+    left = confirmed_radio(world, monkeypatch)
+    monkeypatch.setattr("empiremuse.utils.music.checks.voice_status_lock_remaining", lambda *_: 30)
+    with pytest.raises(GenericError):
+        await embed(world, PlayerControls.embed_forceplay)
+    assert left == [] and world.player.radio_mode is not None and not world.player.queue
 
 
 # ---------------------------------------------------------------------- sem player: traz o bot

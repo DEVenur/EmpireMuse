@@ -257,7 +257,7 @@ async def _pc_embed_track(self, req):
             )
         await self.check_player_queue(interaction.author, bot, interaction.guild_id)
         if not await confirm_leave_radio(
-            self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain"
+            self.bot.pool, self.bot, interaction, player, stopped_key="jukebox.radio.leave.stopped_plain", now=now
         ):
             return  # a porta do modo rádio logo antes de enfileirar (Alicerce N-m1)
 

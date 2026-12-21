@@ -302,7 +302,9 @@ class PlayEnqueueMixin:
             )
 
         # o ponto único do pedido em R (T-434 §2.2): o passo de confirmação e a porta; cancelado, expirado ou votação aberta param aqui
-        if not await confirm_leave_radio(self.bot.pool, getattr(inter, "bot", None) or bot, inter, player):
+        if not await confirm_leave_radio(
+            self.bot.pool, getattr(inter, "bot", None) or bot, inter, player, now=req.force_play == "yes"
+        ):
             return True
         # [m3] lido DEPOIS da porta: uma transição até o ``enqueue`` muda o epoch e ele recusa; depois dele, o ``_warn_discarded`` avisa
         # quem pediu (Alicerce s5)

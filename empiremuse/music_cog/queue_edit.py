@@ -7,6 +7,7 @@ from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.i18n import localized
+from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Done, Refused
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -160,6 +161,7 @@ class QueueEditMixin:
             actor_of(inter),
             [*reversed(player.failed_tracks), *reversed(player.played)],
             radio_epoch=player.radio_epoch,
+            request=request_of(inter),
             announce=announce,
             on_wait=reply.wait,
         )

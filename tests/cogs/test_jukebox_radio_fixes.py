@@ -461,10 +461,10 @@ def confirm_world(preview, *, radio=True):
         tr=tr,
         guild=NS(id=1, get_member=lambda i: None),
     )
-    player.bot = NS(music=NS(players={1: player}))  # o player vivo da guild
+    player.bot = NS(user=NS(id=900), music=NS(players={1: player}))  # o player vivo da guild
     sent = NS(edit=AsyncMock())
     inter = NS(id=555, author=NS(id=10), message=NS(reply=AsyncMock(return_value=sent)))  # prefixo: resposta à mensagem
-    return NS(radio=NS(jukebox=jukebox)), player, inter, sent
+    return NS(radio=NS(jukebox=jukebox), player_control=NS(admit=AsyncMock(return_value=None))), player, inter, sent
 
 
 def click(choice, author=10):
@@ -871,7 +871,7 @@ async def test_the_radio_gone_with_the_player_destroyed_during_the_wait_does_not
 
 def real_confirm(world):
     """O passo de confirmação com o controlador de verdade (prévia, porta e lock reais)."""
-    return NS(radio=NS(jukebox=world.radio))
+    return NS(radio=NS(jukebox=world.radio), player_control=NS(admit=AsyncMock(return_value=None)))
 
 
 def prefix_request(world, someone, request_id=555):
