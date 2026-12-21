@@ -35,6 +35,7 @@ class Radio:
 
     def __init__(self, songs=60):
         self.songs, self.few, self.down, self.searched = songs, set(), False, []
+        self.partial = set()  # os gêneros cuja lista veio sem a parte de algum artista
         self.loop = asyncio.get_running_loop()
         self.pool = NS(radio=NS(deezer=NS(genre_tracks=self.genre_tracks)), deezer_songs=NS(find=self.find))
         self.pool.deezer_gate = NS(rest_left=lambda: REST_S)
@@ -44,7 +45,8 @@ class Radio:
         if self.down == "lists":
             raise FeedUnavailable
         count = 10 if genre.id in self.few else self.songs
-        return FeedResult([Track(f"{genre.id} artista {n // 3}", f"{genre.id} música {n}") for n in range(count)])
+        tracks = [Track(f"{genre.id} artista {n // 3}", f"{genre.id} música {n}") for n in range(count)]
+        return FeedResult(tracks, complete=genre.id not in self.partial)
 
     async def find(self, name, turn, wait_s):
         assert turn is Turn.REFRESH  # nunca na frente de quem ouve ou olha
@@ -190,6 +192,24 @@ def test_the_day_that_turns_in_the_middle_starts_the_next_one():
 
     assert before[0] == "2026-12-21" and before[1]
     assert after[0] == "2026-12-22" and len(after[1]) == 8
+
+
+@pytest.mark.regression
+def test_a_genre_short_because_its_list_came_incomplete_is_tried_again():
+    """PR 324 (CodeRabbit): a lista curta por uma falha deixava o gênero de fora o dia inteiro, mesmo depois de a fonte voltar."""
+
+    async def scene(world):
+        world.few = world.partial = {genre.id for genre in CATALOG}
+        world.mixes.start(world.loop)
+        await asyncio.sleep(120)
+        before = world.shown()[1]
+        world.few = world.partial = set()
+        await asyncio.sleep(RETRY_AFTER_S + 600)
+        return before, world.shown()[1]
+
+    before, after = run(scene)
+
+    assert before == [] and len(after) == 8
 
 
 @pytest.mark.parametrize("down", ["lists", "searches"])

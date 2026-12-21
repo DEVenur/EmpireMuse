@@ -70,6 +70,7 @@ async def test_the_lists_in_the_background_take_one_a_second_and_the_autoplay_do
     assert dict(world.asked)["agora"] == 1000.0
 
 
+@pytest.mark.regression
 async def test_slow_lists_leave_a_place_and_four_ask_at_a_time():
     world = World()
     world.held.clear()
@@ -82,8 +83,10 @@ async def test_slow_lists_leave_a_place_and_four_ask_at_a_time():
     assert world.open == AT_ONCE and world.paths()[-1] == "agora"
 
     world.held.set()
-    await asyncio.gather(*slow, *now)
+    done = await asyncio.gather(*slow, *now, return_exceptions=True)
     assert world.most == AT_ONCE
+    # PR 324 (CodeRabbit): a espera pela vaga conta no prazo; as duas que esperavam o Deezer preso desistem nele
+    assert [type(answer) for answer in done] == [dict] * 5 + [DeezerBusy] * 2
 
 
 class SlowWorld(World):
@@ -103,7 +106,8 @@ class SlowWorld(World):
             await spin()
             if self._wakes:
                 self.now, _, wake = heapq.heappop(self._wakes)
-                wake.set_result(None)
+                if not wake.done():  # a espera de quem já desistiu (a vaga chegou antes do prazo)
+                    wake.set_result(None)
 
 
 async def test_with_a_slow_deezer_the_autoplay_does_not_wait_behind_the_screen_searches():
@@ -119,6 +123,18 @@ async def test_with_a_slow_deezer_the_autoplay_does_not_wait_behind_the_screen_s
     await world.tick(work)
 
     assert (await work)[-1] <= 5.0
+
+
+@pytest.mark.regression
+async def test_the_lists_that_waited_for_a_place_still_leave_one_a_second():
+    """PR 324 (CodeRabbit): a ficha das listas era tirada na entrada; as que esperavam a vaga saíam juntas quando ela abria."""
+    world = SlowWorld(answer_s=3.0)
+    screen = [world.ask(f"parecida {n}", Turn.SIMILAR, 60) for n in range(3)]
+    work = asyncio.gather(*screen, *(world.ask(f"lista {n}", Turn.REFRESH) for n in range(3)))
+    await world.tick(work)
+
+    lists = [at for path, at in world.asked if path.startswith("lista")]
+    assert lists[0] >= 1003.0 and all(later - at >= 1 for at, later in zip(lists, lists[1:], strict=False))
 
 
 def refused(status):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from empiremuse.player.votes import call_listeners
@@ -17,6 +18,16 @@ from empiremuse.rules.group_taste import Taste, drop_song, forget_person, group_
 from empiremuse.rules.song_names import SongKey, song_key
 from empiremuse.utils.music.models.helpers import logger
 from empiremuse.utils.music.models.next_song import Choice, choose_song, chosen_by_bot, names_of, song_of, title_of
+
+# na faixa (e na sessão gravada): o pedido de quem apagou os dados não volta ao gosto na retomada
+FORGOTTEN = "taste_forgotten"
+
+
+def apply_group_taste(pool: Any) -> None:
+    """Depois de recarregar a configuração: com ``GROUP_TASTE`` desligado, os players esquecem os pedidos que já guardavam."""
+    for bot in pool.get_all_bots():
+        for player in list(bot.music.players.values()):
+            player.apply_group_taste()
 
 
 class PlayerTasteMixin:
@@ -45,7 +56,8 @@ class PlayerTasteMixin:
         if (names := names_of(track)) is None:
             return
         asked_by = None
-        if self.group_taste() and not chosen_by_bot(self, track) and song_of(track) is not None:
+        forgotten = (track.info.get("extra") or {}).get(FORGOTTEN)
+        if self.group_taste() and not forgotten and not chosen_by_bot(self, track) and song_of(track) is not None:
             asked_by = track.requester
         self.taste = song_played(self.taste, names, asked_by if isinstance(asked_by, int) else None)
         self._keep_asked({**self.asked_tracks, song_key(names): track})
@@ -66,6 +78,7 @@ class PlayerTasteMixin:
     def song_resumed(self: Any, track: Any) -> None:
         """A música de antes do reinício continua: entra na memória, e a sugestão que a sessão trouxe fica."""
         self._last_started = track.unique_id
+        self._handed_over = None  # a retomada sem música pega a sugestão; ela está tocando, não foi entregue sem tocar
         self._remember(track)
         self.prepare_suggestion()
 
@@ -75,8 +88,17 @@ class PlayerTasteMixin:
         for track in tracks:
             self._remember(track)
 
+    def apply_group_taste(self: Any) -> None:
+        """``GROUP_TASTE`` desligado: os pedidos de cada pessoa saem da memória e a próxima é escolhida de novo; o que tocou fica."""
+        if not self.group_taste() and (self.taste.asked or self.asked_tracks):
+            self.taste, self.asked_tracks = replace(self.taste, asked=()), {}
+            self.renew_suggestion()
+
     def forget_person(self: Any, user_id: int) -> None:
-        """O apagamento de dados da pessoa: o que ela pediu deixa de contar."""
+        """O apagamento de dados da pessoa: o que ela pediu deixa de contar, também na retomada (a marca vai com a faixa na sessão)."""
+        for track in (self.current, *self.played):
+            if track is not None and track.requester == user_id:
+                track.info.setdefault("extra", {})[FORGOTTEN] = True
         if user_id in self._suggested_for or any(entry.user_id == user_id for entry in self.taste.asked):
             self.taste = forget_person(self.taste, user_id)
             self._keep_asked(self.asked_tracks)

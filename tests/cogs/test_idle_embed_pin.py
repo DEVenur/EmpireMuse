@@ -153,6 +153,7 @@ async def test_reloading_the_config_refreshes_the_static_default_the_idle_reads(
     pool.player_static_skins = {"default": object(), "muse_jukebox": object()}
     pool.load_cfg = lambda: {"DEFAULT_STATIC_SKIN": configured}
     pool.refresh_default_static_skin = lambda: BotPool.refresh_default_static_skin(pool)
+    pool.get_all_bots = lambda: []  # o recarregamento também passa pelos players (GROUP_TASTE)
     cog = Owner.__new__(Owner)
     cog.bot = bot
 

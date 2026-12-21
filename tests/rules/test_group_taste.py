@@ -231,6 +231,13 @@ class TestWindows:
         assert open_songs([*played, song("nova")], taste, (), None) == [song("nova"), *reversed(played)]
         assert open_songs(played[:1], taste, {song_key(played[0])}, None) == []  # a da fila não abre nunca
 
+    @pytest.mark.regression
+    def test_a_song_without_artist_waits_like_the_one_that_played_with_artist(self):
+        """PR 324 (CodeRabbit): a recomendação do SoundCloud vem sem artista e passava pela janela da mesma música que acabou de tocar."""
+        taste = song_played(Taste(), Track("Djavan", "Oceano"), None)
+
+        assert open_songs([Track("", "Oceano")], taste, ()) == []
+
     def test_without_windows_the_songs_of_one_artist_take_turns(self):
         first, second = Track("Dupla", "Primeira"), Track("Dupla", "Segunda")
         taste = song_played(song_played(Taste(), first, None), second, None)

@@ -53,8 +53,10 @@ class _Lists:
     def __init__(self, size: int, clock: Callable[[], float]) -> None:
         self._kept: TLRUCache = TLRUCache(size, ttu=lambda _key, kept, now: now + kept.for_s, timer=clock)
         self._reading = OneAtATime()
+        self._cleared = 0  # cada ``clear``: a leitura que começou antes dele não grava depois
 
     def clear(self) -> None:
+        self._cleared += 1
         self._kept.clear()
 
     def known(self, key: Hashable) -> SimilarList:
@@ -68,9 +70,12 @@ class _Lists:
         async with self._reading.reading(key, turn):
             kept = self._kept.get(key)
             if kept is None:
+                cleared = self._cleared
                 found = await ask()
                 known_for = FAILED_FOR_S if found is None else KNOWN_FOR_S if found.songs else EMPTY_FOR_S
-                kept = self._kept[key] = _Kept(found, known_for)
+                kept = _Kept(found, known_for)
+                if cleared == self._cleared:
+                    self._kept[key] = kept
         return kept.found
 
 

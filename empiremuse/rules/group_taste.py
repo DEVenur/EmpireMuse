@@ -260,6 +260,7 @@ def open_songs(
             left, key=lambda song: (songs_at.get(song_key(song), -1), artists_at.get(artist_key(song.artist), -1))
         )
     played = {song_key(song) for song in taste.recent[-windows.songs :]}
+    played |= {("", title) for _, title in played}
     near = {artist_key(song.artist) for song in taste.recent[-windows.artists :]} - {""}
     return [song for song in left if song_key(song) not in played and artist_key(song.artist) not in near]
 

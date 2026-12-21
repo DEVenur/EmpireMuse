@@ -1,5 +1,7 @@
 """O autoplay sem o Last.fm (T-1135): as listas do Deezer, com a porta, a memória, a regra e o player de verdade. Só a resposta do Deezer é um dublê."""
 
+from collections import deque
+
 import pytest
 
 from empiremuse.utils.music.models.next_song import song_of
@@ -102,12 +104,14 @@ async def test_a_refusal_does_not_silence_the_list_of_the_request():
 async def test_the_reserve_starts_from_the_requests_even_after_they_left_the_history():
     """T-1134: a reserva partia da música do próprio bot e se afastava do pedido. ``played`` só guarda 20 músicas; o pedido vale mais que isso."""
     world = DeezerWorld({})
+    world.player.played = deque(maxlen=20)  # como no player de verdade
     world.node = [f"Reserva {n}" for n in range(60)]
     await world.asks(BIA, "Bia", "Da Bia")
     await world.asks(ANA, "Ana", "Da Ana")
     for n in range(25):
         await world.plays(by(f"Bot {n}", f"Do bot {n}"))
     world.searched.clear()
+    assert not {"Da Ana", "Da Bia"} & {track.info["title"] for track in world.player.played}
 
     await world.next()
 
