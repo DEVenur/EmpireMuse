@@ -135,16 +135,9 @@ def _utf16(char: str) -> int:
     return 2 if ord(char) > 0xFFFF else 1
 
 
-def external_text(value: Any, limit: int, *, markdown: bool = True) -> str:
-    """O ÚNICO caminho do texto vindo de fora (nome e tags de estação, ``StreamTitle``, nome de playlist) até o que o bot publica.
-
-    Em ordem: NFKC (``ｄｉｓｃｏｒｄ．ｇｇ`` vira ``discord.gg`` antes da detecção); tira controle (``Cc``, inclusive quebra de linha, que vira espaço),
-    formatação (``Cf``), bidi, invisíveis e o que passa de 4 marcas combinantes seguidas; neutraliza ``@everyone``/``@here``, ``<@``, ``<@&``,
-    ``<#``, ``</``, ``<id:``, ``<:``, ``<a:`` e links (``://``, ``www.``, ``](`` e domínio nu, o que cobre ``discord.gg``, ``dsc.gg`` e
-    ``discord.com/invite``); escapa o markdown (``markdown=False`` para destinos de texto puro, como status de voz e tópico de palco); corta
-    em ``limit`` unidades UTF-16 com reticências. Nunca devolve menção viva nem link clicável.
-    """
-    text = unicodedata.normalize("NFKC", "" if value is None else str(value))
+def visible_text(text: str) -> str:
+    """Uma linha só com o que aparece: controle e quebra de linha viram espaço; formatação, bidi, surrogate isolado, caracteres em branco
+    (U+2800, U+3164) e o que passa de 4 marcas combinantes seguidas somem."""
     kept: list[str] = []
     run = 0
     for char in text:
@@ -159,7 +152,19 @@ def external_text(value: Any, limit: int, *, markdown: bool = True) -> str:
         if run > _EXT_COMBINING_RUN:
             continue
         kept.append(char)
-    text = " ".join("".join(kept).split())
+    return " ".join("".join(kept).split())
+
+
+def external_text(value: Any, limit: int, *, markdown: bool = True) -> str:
+    """O ÚNICO caminho do texto vindo de fora (nome e tags de estação, ``StreamTitle``, nome de playlist) até o que o bot publica.
+
+    Em ordem: NFKC (``ｄｉｓｃｏｒｄ．ｇｇ`` vira ``discord.gg`` antes da detecção); tira controle (``Cc``, inclusive quebra de linha, que vira espaço),
+    formatação (``Cf``), bidi, invisíveis e o que passa de 4 marcas combinantes seguidas; neutraliza ``@everyone``/``@here``, ``<@``, ``<@&``,
+    ``<#``, ``</``, ``<id:``, ``<:``, ``<a:`` e links (``://``, ``www.``, ``](`` e domínio nu, o que cobre ``discord.gg``, ``dsc.gg`` e
+    ``discord.com/invite``); escapa o markdown (``markdown=False`` para destinos de texto puro, como status de voz e tópico de palco); corta
+    em ``limit`` unidades UTF-16 com reticências. Nunca devolve menção viva nem link clicável.
+    """
+    text = visible_text(unicodedata.normalize("NFKC", "" if value is None else str(value)))
     text = _EXT_MENTION.sub(lambda m: "@" + _EXT_ONE_DOT + m.group(1), text)
     text = _EXT_ANGLE.sub("\u2039", text)
     text = text.replace("://", "\u2236//").replace("](", "] (")

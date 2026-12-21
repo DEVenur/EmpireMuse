@@ -124,6 +124,19 @@ async def test_reading_changes_nothing_in_the_player():
 HOSTILE = "<img src=x onerror=alert(1)>\u202egpj.exe\u200b\n\x1b[31m @everyone \ud800" + "x" * 200
 
 
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("a\u2800\u3164\u115fb", "ab"),  # caracteres em branco
+        ("a" + "\u0301" * 60 + "b", "a" + "\u0301" * 4 + "b"),  # marcas empilhadas
+        ("\u3164" * 300 + "Nome", "Nome"),  # o que não aparece não gasta o limite
+        ("Canção 日本語 🎵", "Canção 日本語 🎵"),
+    ],
+)
+async def test_text_that_draws_nothing_or_over_the_neighbours_is_removed(raw, shown):
+    assert snapshot.plain(raw) == shown
+
+
 async def test_hostile_text_is_one_clean_line_within_the_limit():
     world = LiveWorld((1,), current=tune("a", title=HOSTILE, author=HOSTILE), queue=[tune("b", title=HOSTILE)])
     world.people[1].display_name = world.guild.name = world.channel.name = world.bot.user.name = HOSTILE
@@ -244,6 +257,15 @@ async def test_the_clock_follows_the_filter_speed_and_stops_at_the_end():
     end = snapshot.clock_section(world.player, world.wall_ms + 900_000)
 
     assert (clock["rate"], clock["position_ms"], end["position_ms"]) == (3.0, 13_000, 200_000)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_the_clock_waits_where_the_song_starts_until_the_node_reports(stream):
+    world = LiveWorld((1,), current=tune("a", stream=stream), last_position=7_000, last_update=0)
+
+    clock = snapshot.clock_section(world.player, world.wall_ms)
+
+    assert (clock["position_ms"], clock["at_ms"]) == (7_000, world.wall_ms)
 
 
 async def test_the_scene_is_gone_with_the_gateway_down():

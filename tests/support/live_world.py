@@ -21,7 +21,8 @@ def tune(uid, requester=1, *, title=None, author="Artista", url=None, thumb="htt
 class LivePlayer(Player):
     def __init__(self, world, current, queue, **state):
         super().__init__(world, current, queue, **{"volume": 100, "filters": {}, "last_position": 0, **state})
-        self.last_update = world.wall_ms
+        if "last_update" not in state:  # 0: o nó ainda não mandou a posição desta música
+            self.last_update = world.wall_ms
 
     @property
     def position(self):

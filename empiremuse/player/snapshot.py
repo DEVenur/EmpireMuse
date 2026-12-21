@@ -16,7 +16,7 @@ from empiremuse.player.call import Call, call_has_dj, read_standing
 from empiremuse.player.service import PlayerControlService, in_radio, track_id_of
 from empiremuse.player.votes import call_listeners, nothing_before
 from empiremuse.rules.skip_vote import Action, eligible_voters, recount, tally, votes_needed
-from empiremuse.rules.text import clean_legacy_text, has_control_or_format, stored_text
+from empiremuse.rules.text import clean_legacy_text, has_control_or_format, stored_text, visible_text
 from empiremuse.rules.usage import clean_text
 from empiremuse.utils.music.live_mark import is_live
 
@@ -58,8 +58,10 @@ def read_scene(call: Call, guild_data: Any) -> Optional[Scene]:
 
 
 def plain(value: Any, limit: int = TEXT_MAX) -> str:
-    """Texto de fora para a tela: uma linha, sem controle, formatação nem surrogate isolado, até ``limit`` caracteres."""
-    return clean_text(clean_legacy_text("" if value is None else str(value)), limit)
+    """Texto de fora para a tela: uma linha, só com o que aparece (``visible_text``), até ``limit`` caracteres."""
+    raw = clean_legacy_text("" if value is None else str(value))
+    text = clean_text(raw, len(raw))  # as cores de terminal saem inteiras, antes de o ESC virar espaço
+    return clean_text(text if text.isascii() else visible_text(text), limit)
 
 
 def safe_link(url: Any) -> Optional[str]:
@@ -140,14 +142,15 @@ def queue_section(scene: Scene, offset: int = 0) -> dict[str, Any]:
 
 
 def clock_section(player: Any, now_ms: int) -> Optional[dict[str, Any]]:
-    """A posição em ``at_ms``: a tela soma o tempo que passou vezes ``rate``."""
+    """A posição em ``at_ms``: a tela soma o tempo que passou vezes ``rate``. ``last_update`` 0 é a música que o nó ainda não relatou:
+    ela está onde começa."""
     current = player.current
     if current is None:
         return None
     speed = player.filters.get("timescale") or {}
     rate = float(speed.get("speed", 1.0)) * float(speed.get("rate", 1.0))
     position = float(player.last_position)
-    if not player.paused:
+    if not player.paused and player.last_update:
         position += (now_ms - player.last_update) * rate
     limited = position if current.is_stream else min(position, current.duration)
     return {"position_ms": max(0, int(limited)), "at_ms": now_ms, "rate": rate, "paused": bool(player.paused)}
