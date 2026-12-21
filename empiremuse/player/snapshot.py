@@ -279,9 +279,11 @@ def _add(scene: Scene, *, dj: bool, control: bool) -> str:
     return "ask" if approval_on(scene.guild_data) and not dj else "queue"
 
 
-def me_section(scene: Scene, member: Any, *, others_in_queue: bool) -> dict[str, Any]:
+def me_section(scene: Scene, member: Any, *, others_in_queue: bool, roles_known: bool = True) -> dict[str, Any]:
     """``voted`` e ``can`` da pessoa, e os pedidos que ela pode ver: todos para o DJ de verdade, só os próprios para os outros. ``others_in_queue`` é a conta de ``call.others_in_queue``, que percorre a fila: quem manda a guarda
-    por versão da fila. ``no`` em ``skip``, ``back`` e ``stop`` é não poder nem votar agora; quem já votou vê isso em ``voted``."""
+    por versão da fila. ``roles_known``: a configuração do servidor foi lida agora há pouco; sem isso o cargo DJ não mostra os pedidos dos
+    outros.
+    ``no`` em ``skip``, ``back`` e ``stop`` é não poder nem votar agora; quem já votou vê isso em ``voted``."""
     player, votes = scene.player, _votes(scene)
     standing = read_standing(member, player, scene.channel, scene.guild_data)
     control = control_power(standing, call_has_dj=scene.has_dj).allowed
@@ -293,7 +295,8 @@ def me_section(scene: Scene, member: Any, *, others_in_queue: bool) -> dict[str,
         stop = words[end_door(EndAction.STOP, standing, others_in_queue=others_in_queue)]
     skip = "no" if player.current is None else words[end_door(EndAction.SKIP, standing, others_in_queue=False)]
     dj = real_dj(standing)
-    requests = visible_to(player, scene.channel, member.id, dj=dj)
+    sees_all = dj if roles_known else real_dj(standing._replace(dj_role=False))
+    requests = visible_to(player, scene.channel, member.id, dj=sees_all)
     asking = {"requests": [_request(request, scene) for request in requests]}
     return {
         "voted": sorted(ballot.action.value for ballot in votes.ballots if ballot.user_id == member.id),

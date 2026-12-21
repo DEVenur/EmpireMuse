@@ -700,6 +700,24 @@ class RequestsTest(PlayerWriteCase):
         assert (denied.code, body_of(denied)["error"]["details"]) == (403, {"reason": "not_dj"})
         assert withdrawn.code == 200 and len(self.world.player.queue) == 3
 
+    @pytest.mark.regression
+    def test_a_mesma_chave_em_outro_servidor_nao_repete_a_decisao_do_primeiro(self):
+        request = self.waiting(dj_role={ME})
+        headers = {"Idempotency-Key": "chave-da-decisao-1"}
+        here, there = self.new_activity_session(guild_id=1), self.new_activity_session(guild_id=2)
+
+        first = self.decide(request, session=here, headers=headers)
+        other = self.decide(request, session=there, headers=headers)
+
+        assert (first.code, other.code, error_code(other)) == (200, 409, "conflict")
+
+    @pytest.mark.regression
+    def test_um_pedido_que_espera_o_dj_nao_diz_que_a_musica_carrega(self):
+        self.waiting(current=None, queue=[], locked=True)  # outra música carrega
+        answer = body_of(self.ask(*self.refs("y")))
+
+        assert (answer["placed"], answer["pending"], answer["queue_version"]) == ("request", False, None)
+
     def test_o_corpo_so_diz_sim_ou_nao(self):
         request = self.waiting(dj_role={ME})
         for body, field in (({"approve": 1}, "approve"), ({"approve": True, "user_id": 2}, "user_id")):

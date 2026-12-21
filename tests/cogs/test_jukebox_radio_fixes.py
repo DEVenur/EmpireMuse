@@ -20,6 +20,7 @@ from empiremuse.music_cog.nodes import NodesMixin
 from empiremuse.music_cog.radio_guard import RadioPass
 from empiremuse.player.results import Done
 from empiremuse.player.results import Refused as ServiceRefused
+from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.radio_mode import LIVE_RETRY_S, SWITCH_COOLDOWN_S, VOTE_TTL_S, Decision
 from empiremuse.rules.skip_vote import Action, Ballot, SongVotes
 from empiremuse.rules.voice_status import voice_status_value
@@ -45,6 +46,7 @@ from tests.cogs.test_jukebox_radio_mode import (
 )
 from tests.support.formato_sessao import gravar
 from tests.support.formatos_reais import cog_de_sessoes, faixa_youtube, jogador_falso
+from tests.support.player_world import Player as CallPlayer
 from tests.support.player_world import World as PlayerWorld
 
 RELAY_URL = "http://127.0.0.1:9/r/tok1"
@@ -537,7 +539,7 @@ async def test_the_confirmation_step_closes_with_what_the_request_did(result, af
     _, player, inter, _ = confirm_world(Decision.DIRECT)
     player.text_channel, answer = NS(id=60), click("go")
 
-    async def enqueue(actor, tracks, *, leave_radio, radio_epoch, request, announce):
+    async def enqueue(actor, tracks, *, leave_radio, radio_epoch, radio_player, request, announce):
         assert (leave_radio, radio_epoch, request) == (True, 1, 555)
         for name, value in after.items():
             setattr(player, name, value)
@@ -1040,6 +1042,25 @@ async def test_back_in_radio_mode_stops_the_radio_only_after_the_dj_confirms(mon
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
+async def test_the_confirmation_of_back_does_not_stop_the_radio_of_another_player(monkeypatch):
+    world = radio_call()
+    asked = world.player
+
+    async def ask(*_, **__):
+        other = world.player = world.bot.music.players[1] = CallPlayer(world, asked.current, [], radio_mode=object())
+        other.queue = TrackQueue(epoch=2)
+        other.played.append(asked.played[-1])
+        return True
+
+    with pytest.raises(GenericError) as error:
+        await press_back(world, monkeypatch, ask)
+    assert error.value.text == asked.tr("player.control.queue_changed")
+    assert world.player is not asked and world.player.done == [] and world.player.radio_mode is not None
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost", ["antes do pedido", "durante a confirmação"])
 async def test_back_with_nothing_to_play_refuses_and_the_radio_goes_on(monkeypatch, lost):
     """CodeRabbit (skip.py:285): em R o histórico pode estar vazio, no pedido ou depois do passo; o pedido não para a rádio por nada."""
@@ -1482,7 +1503,7 @@ async def test_readd_with_nothing_to_play_refuses_before_stopping_the_radio(monk
 async def test_a_radio_opened_during_go_idle_gets_no_idle_timer():
     """CodeRabbit (playback_steps.py:103): ``release`` solta o lock antes de ``go_idle``; uma rádio que abre durante o ``stop`` não pode
     herdar o temporizador de ociosidade."""
-    player = NS(is_closing=False, radio_mode=None, idle_task=None)
+    player = NS(is_closing=False, radio_mode=None, idle_task=None, current=object())
 
     async def stop():
         player.radio_mode = object()  # outra pessoa abriu uma rádio enquanto o player parava

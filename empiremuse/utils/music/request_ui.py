@@ -23,6 +23,8 @@ PREFIX = "muse:req:v1:"
 LIST, PICK, ACCEPT, REFUSE, WITHDRAW = "list", "pick", "yes", "no", "drop"
 TITLE_LIMIT = 80
 NOTICE_GAP_S = 60  # pedir e retirar em série não enche o chat de avisos
+DELETE_RETRY_S = 30
+DELETE_TRIES = 3  # depois disto a mensagem fica no chat: o bot deve ter perdido o canal
 
 logger = logging.getLogger(__name__)
 
@@ -105,14 +107,11 @@ def notice_payload(tr: Tr, bot_id: int) -> dict[str, Any]:
 
 
 async def sync_notice(player: Any, now: float) -> Optional[float]:
-    """O aviso existe só enquanto há pedidos: sai com o último, e o próximo pedido manda um novo, que chama a atenção do DJ. Entre dois avisos
-    novos passam ``NOTICE_GAP_S``; devolve quanto falta para o que ainda espera por isso, também para
+    """O aviso existe só enquanto há pedidos: sai com o último (``clear_messages``), e o próximo pedido manda um novo, que chama a atenção
+    do DJ. Entre dois avisos novos passam ``NOTICE_GAP_S``; devolve quanto falta para o que ainda espera por isso, também para
     tentar de novo o que não saiu. Falhar aqui nunca estraga um pedido."""
     book = player.requests
-    if book.closed or not book.items:
-        notice, book.notice = book.notice, None
-        await _delete(notice)
-    elif book.notice is None:
+    if book.items and not book.closed and book.notice is None:
         if (left := book.next_notice - now) > 0:
             return left
         book.next_notice = now + NOTICE_GAP_S
@@ -126,18 +125,41 @@ async def sync_notice(player: Any, now: float) -> Optional[float]:
     return None
 
 
-async def drop_answers(book: Any) -> None:
-    """Apaga as respostas dos pedidos que acabaram (``tie_answer``)."""
+async def clear_messages(book: Any, now: float) -> Optional[float]:
+    """Apaga o aviso sem pedidos e as respostas dos pedidos que acabaram (``tie_answer``). A mensagem que não saiu continua guardada, para não
+    nascer outro aviso ao lado dela; devolve quanto falta para tentar de novo, ou ``None`` se não há mais o que tentar."""
     waiting = {request.id for request in book.items}
-    for request_id in [request_id for request_id in book.answers if request_id not in waiting]:
-        await _delete(book.answers.pop(request_id))
+    ended = [request_id for request_id in book.answers if request_id not in waiting]
+    idle = book.notice is not None and (book.closed or not book.items)
+    if not ended and not idle:
+        book.failed_deletes, book.next_delete = 0, float("-inf")
+        return None
+    if (left := book.next_delete - now) > 0:
+        return left
+    last = book.failed_deletes + 1 >= DELETE_TRIES
+    kept = False
+    if idle:
+        if await _delete(book.notice) or last:
+            book.notice = None
+        else:
+            kept = True
+    for request_id in ended:
+        if await _delete(book.answers[request_id]) or last:
+            del book.answers[request_id]
+        else:
+            kept = True
+    book.failed_deletes = book.failed_deletes + 1 if kept else 0
+    book.next_delete = now + DELETE_RETRY_S if kept else float("-inf")
+    return DELETE_RETRY_S if kept else None
 
 
-async def _delete(message: Any) -> None:
+async def _delete(message: Any) -> bool:
+    """``True`` se a mensagem não está mais no chat."""
     try:
-        if message is not None:
-            await message.delete()
+        await message.delete()
     except disnake.NotFound:
         pass  # alguém já apagou
     except Exception as error:  # noqa: BLE001 - só a limpeza falhou; só o tipo vai ao log
         logger.warning("Mensagem de pedido não apagada (%s)", type(error).__name__)
+        return False
+    return True

@@ -92,8 +92,9 @@ def enqueue_reply(result: Result) -> Reply:
         raise refusal(result) if isinstance(result, Refused) else ApiError(500, BOT_UNAVAILABLE)
     fields = result.fields
     body: dict[str, Any] = {name: fields[name] for name in ("added", "skipped", "placed")}
-    body["pending"] = result.pending
-    if not result.pending:
+    # um pedido que espera o DJ não carrega nada: o que carrega é outra música do player
+    body["pending"] = result.pending and fields["placed"] != "request"
+    if not body["pending"]:
         body["queue_version"] = result.queue_version
     body.update({name: fields[name] for name in ("position", "undo", "request") if name in fields})
     return Reply(200, body)
