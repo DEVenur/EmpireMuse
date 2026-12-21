@@ -13,6 +13,7 @@ from empiremuse.rules.favorites import save_track
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
+    accept_dj,
     is_dj,
     can_connect,
     check_player_perm,
@@ -59,6 +60,7 @@ from empiremuse.music_cog.controller_buttons import (
     _pc_command_args,
 )
 from empiremuse.music_cog.controller_state import ControllerState
+from empiremuse.music_cog.player_control import remember_seen
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,8 @@ logger = logging.getLogger(__name__)
 class PlayerControllerMixin:
     async def player_controller(self, interaction: disnake.MessageInteraction, control: str, **kwargs):
         req = ControllerState(interaction=interaction, control=control)
+        if interaction.guild_id:
+            remember_seen(self.bot, interaction)
         if not self.bot.bot_ready or not self.bot.is_ready():
             await req.interaction.send(
                 await guild_text(self.bot, req.interaction.guild, "legacy.controller.starting"), ephemeral=True
@@ -96,6 +100,8 @@ class PlayerControllerMixin:
                     await _pc_embed_find_track(self, req)
 
                     await _pc_embed_track(self, req)
+
+                await accept_dj(req.interaction)
 
             except Exception as e:
                 self.bot.dispatch("interaction_player_error", req.interaction, e)
@@ -181,7 +187,9 @@ class PlayerControllerMixin:
                 await _pc_help_button(self, req)
                 return
 
-            if not req.interaction.author.voice or req.interaction.author.voice.channel != req.vc:
+            if req.vc is not None and (
+                not req.interaction.author.voice or req.interaction.author.voice.channel != req.vc
+            ):
                 raise GenericError(
                     await guild_text(
                         self.bot, req.interaction.guild, "legacy.controller.join_channel", channel=req.vc.id
@@ -197,6 +205,7 @@ class PlayerControllerMixin:
                     f"a mini-fila do player.",
                 )
                 await req.player.invoke_np(interaction=req.interaction)
+                await accept_dj(req.interaction)
                 return
 
             if req.control != PlayerControls.queue:

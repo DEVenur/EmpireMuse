@@ -1,0 +1,183 @@
+"""Achar a call de quem controla o player e conferir que a pessoa ainda está nela (núcleo 2, PT-02, PT-04, PT-05).
+
+Servidor, membro, canal e quem vota vêm sempre de ``bot.get_guild`` do bot que toca, lidos de novo a cada vez: um READY novo troca os
+objetos ``Guild`` e o ``player.guild`` guardado fica velho. Com o shard do servidor fora (``gateway_up``) o cache pode estar velho: nada
+é lido como estado e toda ação é recusada.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
+
+from empiremuse.player.authority import Standing
+
+if TYPE_CHECKING:
+    from empiremuse.utils.client import BotCore, BotPool
+
+
+class Sighting(NamedTuple):
+    """Um bot que vê a pessoa na call em que ele toca."""
+
+    bot_id: int
+    guild_id: int
+    channel_id: int
+
+
+AMBIGUOUS = Sighting(0, 0, 0)
+
+
+def choose_call(sightings: list[Sighting]) -> Optional[Sighting]:
+    """A call da pessoa. Dois players na mesma call: o primeiro bot (a ordem é a do ``identifier``). Duas calls diferentes (caches
+    que discordam, ou voz em outro servidor): ``AMBIGUOUS``."""
+    if not sightings:
+        return None
+    calls = {(sighting.guild_id, sighting.channel_id) for sighting in sightings}
+    return sightings[0] if len(calls) == 1 else AMBIGUOUS
+
+
+class Call(NamedTuple):
+    """O player achado. ``channel_id`` é a call do bot; ``None`` só no ``stop`` com o bot fora da call."""
+
+    bot: BotCore
+    guild_id: int
+    player: Any
+    channel_id: Optional[int]
+
+
+class Place(NamedTuple):
+    """A pessoa e a call lidas agora do cache do bot que toca."""
+
+    member: Any
+    channel: Any
+
+
+def bot_channel(bot: Any, guild_id: int) -> Any:
+    """A call em que o bot está agora neste servidor, ou ``None``."""
+    guild = bot.get_guild(guild_id)
+    return getattr(getattr(getattr(guild, "me", None), "voice", None), "channel", None)
+
+
+def _players(bot: Any, guild_id: Optional[int]) -> list[tuple[int, Any]]:
+    """Os players deste bot que uma pessoa controla (o da rádio 24 h não é controlado por aqui)."""
+    players = bot.music.players
+    found = list(players.items()) if guild_id is None else [(guild_id, players.get(guild_id))]
+    return [(gid, player) for gid, player in found if player is not None and getattr(player, "radio_id", None) is None]
+
+
+def _voice_channel(bot: Any, guild_id: int, user_id: int) -> Any:
+    guild = bot.get_guild(guild_id)
+    member = guild.get_member(user_id) if guild is not None else None
+    return getattr(getattr(member, "voice", None), "channel", None)
+
+
+def _away(bots: list[Any], user_id: int, guild_id: Optional[int]) -> Optional[Call]:
+    """O player vivo com o bot fora da call, para quem está em alguma call daquele servidor (só o ``stop`` aceita)."""
+    for bot in bots:
+        for gid, player in _players(bot, guild_id):
+            if bot.gateway_up(gid) and bot_channel(bot, gid) is None and _voice_channel(bot, gid, user_id) is not None:
+                return Call(bot, gid, player, None)
+    return None
+
+
+def resolve_call(
+    pool: BotPool,
+    user_id: int,
+    guild_id: Optional[int] = None,
+    *,
+    bot_id: Optional[int] = None,
+    bot_away: bool = False,
+) -> Union[Call, str]:
+    """O player da call em que ``user_id`` está, ou o código da recusa. Os comandos passam o servidor e o bot que já resolveram
+    (``bot_id``: com dois bots na mesma call, vale o da mensagem apertada); sem eles (painel) decide a voz vista pelos gateways, e duas
+    calls diferentes são ``ambiguous_call``. ``bot_away``: aceita o player com o bot fora da call."""
+    bots = [
+        bot
+        for bot in sorted(pool.get_all_bots(), key=lambda b: b.identifier)
+        if bot.user and bot_id in (None, bot.user.id)
+    ]
+    found: dict[Sighting, Call] = {}
+    unreadable = False
+    for bot in bots:
+        for gid, player in _players(bot, guild_id):
+            if not bot.gateway_up(gid) or bot.get_guild(gid) is None:
+                unreadable = True  # o cache deste servidor pode estar velho: não conta como estado
+                continue
+            channel = bot_channel(bot, gid)
+            if channel is not None and user_id in channel.voice_states:
+                found[Sighting(bot.user.id, gid, channel.id)] = Call(bot, gid, player, channel.id)
+    chosen = choose_call(list(found))
+    if chosen == AMBIGUOUS:
+        return "ambiguous_call"
+    if chosen is not None:
+        return found[chosen]
+    if unreadable:
+        return "bot_unavailable"
+    if bot_away and bot_id is not None and (call := _away(bots, user_id, guild_id)) is not None:
+        return call
+    if guild_id is not None and any(_voice_channel(bot, guild_id, user_id) is not None for bot in bots):
+        return "no_player"
+    return "not_in_voice"
+
+
+def look(call: Call, user_id: int) -> Union[Place, str]:
+    """A pessoa e a call agora, se ela ainda está na call do player e o bot ainda a vê (``still_in_call`` do contrato); senão, o código.
+    Lido dentro do lock antes de cada efeito, e de novo depois da resposta."""
+    bot, guild_id, player, channel_id = call
+    guild = bot.get_guild(guild_id)
+    if not bot.gateway_up(guild_id) or guild is None:
+        return "bot_unavailable"
+    if getattr(player, "is_closing", False) or bot.music.players.get(guild_id) is not player:
+        return "no_player"
+    channel = bot_channel(bot, guild_id)
+    if getattr(channel, "id", None) != channel_id:
+        return "no_player"
+    member = guild.get_member(user_id)
+    if channel is None:
+        if getattr(getattr(member, "voice", None), "channel", None) is None:
+            return "not_in_voice"
+        last = getattr(player, "last_channel", None)
+        return Place(member, guild.get_channel(last.id) if last is not None else None)
+    if member is None or user_id not in channel.voice_states:
+        return "other_call"
+    return Place(member, channel)
+
+
+def _has_dj_role(member: Any, guild_data: Optional[dict]) -> bool:
+    roles = {getattr(role, "id", None) for role in getattr(member, "roles", ())}
+    return any(str(role).isdecimal() and int(role) in roles for role in (guild_data or {}).get("djroles") or ())
+
+
+def read_standing(member: Any, player: Any, channel: Any, guild_data: Optional[dict]) -> Standing:
+    """O ``Standing`` do membro, lido sem efeito colateral."""
+    perms = getattr(member, "guild_permissions", None)
+    current = getattr(player, "current", None)
+    return Standing(
+        staff=bool(perms and (perms.administrator or perms.manage_guild or perms.manage_channels)),
+        move_members=bool(channel is not None and channel.permissions_for(member).move_members),
+        dj_role=_has_dj_role(member, guild_data),
+        named=member.id in getattr(player, "named_dj", ()),
+        creator=member.id == getattr(player, "player_creator", None),
+        auto_dj=member.id in getattr(player, "dj", ()),
+        requester=current is not None and getattr(current, "requester", None) == member.id,
+        restricted=bool(getattr(player, "restrict_mode", False)),
+    )
+
+
+def call_has_dj(player: Any, channel: Any) -> bool:
+    """Alguém na call tem poder de DJ (então ninguém é promovido): como hoje, mais os nomeados."""
+    for member in getattr(channel, "members", ()):
+        if member.bot:
+            continue
+        if member.id in player.dj or member.id in player.named_dj or member.id == player.player_creator:
+            return True
+        if channel.permissions_for(member).move_members:
+            return True
+    return False
+
+
+def others_in_queue(player: Any, user_id: int) -> bool:
+    """A fila tem música pedida por outra pessoa? Autoplay e estação (o bot é quem pede) não são de ninguém."""
+    bot_id = getattr(getattr(getattr(player, "bot", None), "user", None), "id", None)
+    return any(
+        not getattr(track, "autoplay", False) and track.requester not in (user_id, bot_id) for track in player.queue
+    )

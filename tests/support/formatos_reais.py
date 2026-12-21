@@ -152,6 +152,7 @@ def jogador_falso(*, atual=None, fila=(), tocadas=(), autoplay=(), falhas=(), **
         nightcore=True,
         position=45123.5,
         dj={DJ_A, DJ_B},
+        named_dj=set(),
         player_creator=DONO,
         static=False,
         paused=True,

@@ -13,6 +13,8 @@ import disnake
 import empiremuse.wavelink as wavelink
 from empiremuse.i18n.payload import fit_payload
 from empiremuse.logs.webhook import minimal_embed, minimal_report_text
+from empiremuse.player.control_lock import ControlLock
+from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.rules.voice_status import DEFAULT_VOICE_TEMPLATE
 from empiremuse.utils.music import v2
@@ -67,7 +69,7 @@ class LavalinkPlayer(
         self.skin_static: str = kwargs.pop("skin_static", None) or self.bot.pool.default_static_skin
         self.custom_skin_data = kwargs.pop("custom_skin_data", {})
         self.custom_skin_static_data = kwargs.pop("custom_skin_static_data", {})
-        self.queue: deque = deque()
+        self.queue: TrackQueue = TrackQueue()  # criada uma vez e nunca trocada: a versão dela diz se mudou
         self.played: deque = deque(maxlen=20)
         self.queue_autoplay: deque = deque(maxlen=30)
         self.failed_tracks: deque = deque(maxlen=30)
@@ -80,7 +82,9 @@ class LavalinkPlayer(
         self.is_previows_music: bool = False
         self.interaction_cooldown: bool = False
         self.votes = SongVotes()  # a votação da música atual (``rules/skip_vote``)
-        self.dj: set = set()
+        self.dj: set = set()  # a promoção automática de quem agiu numa call sem DJ
+        self.named_dj: set = set()  # os nomeados por ``/add_dj``: DJ de verdade (núcleo 4b)
+        self.control_lock = ControlLock()  # toda ação de uma pessoa roda sob ele; sempre antes do ``radio_lock``
         # Modo rádio da Jukebox (T-434 J2a): só memória, nunca gravado. NUNCA ``radio_id`` (esse é o player da rádio 24 h, §0.1).
         self.radio_mode: Any = None  # ``jukebox_radio.RadioMode`` enquanto toca o ao vivo
         self.station: Any = None  # ``jukebox_station.ActiveStation`` com a estação da Jukebox ligada (J2b; nunca junto com ``radio_mode``)

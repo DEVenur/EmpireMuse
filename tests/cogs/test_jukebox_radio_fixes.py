@@ -709,13 +709,12 @@ async def test_the_vote_warning_shows_only_when_the_click_would_open_a_vote(worl
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["back", "readd", "embed_enqueue", "embed_forceplay", "embed_playlist"])
-async def test_back_readd_and_embed_requests_in_radio_mode_stop_at_the_gate(monkeypatch, surface):
-    """Sentinela Minor 1 + Alicerce N-m1: ⏮, ``/readd`` e os botões do embed (adicionar, tocar agora, playlist) passam pela porta; no embed,
-    depois da busca e logo antes de enfileirar."""
-    from empiremuse.music_cog import controller_embed, queue_edit, skip
+@pytest.mark.parametrize("surface", ["readd", "embed_enqueue", "embed_forceplay", "embed_playlist"])
+async def test_readd_and_embed_requests_in_radio_mode_stop_at_the_gate(monkeypatch, surface):
+    """Sentinela Minor 1 + Alicerce N-m1: ``/readd`` e os botões do embed (adicionar, tocar agora, playlist) passam pela porta; no embed,
+    depois da busca e logo antes de enfileirar. O ⏮ está em ``test_back_in_radio_mode_stops_at_the_gate``."""
+    from empiremuse.music_cog import controller_embed, queue_edit
     from empiremuse.music_cog.queue_edit import QueueEditMixin
-    from empiremuse.music_cog.skip import SkipMixin
     from empiremuse.utils.others import PlayerControls
 
     live = live_track()
@@ -739,10 +738,7 @@ async def test_back_readd_and_embed_requests_in_radio_mode_stop_at_the_gate(monk
 
     inter = NS(music_bot=bot, guild_id=1, guild=NS(id=1), author=NS(id=10, mention="<@10>"))
     cog = NS(bot=bot)
-    if surface == "back":
-        monkeypatch.setattr(skip, "confirm_leave_radio", gate)
-        await SkipMixin.back.callback(cog, inter)
-    elif surface == "readd":
+    if surface == "readd":
         monkeypatch.setattr(queue_edit, "confirm_leave_radio", gate)
         await QueueEditMixin.readd_songs.callback(cog, inter)
     else:
@@ -954,36 +950,99 @@ async def test_a_hostile_station_and_title_stay_inert_in_the_stage_topic(world):
     assert "127.0.0.1" not in text and "/r/" not in text and "‮" not in text
 
 
-@pytest.mark.critical
-@pytest.mark.regression
-@pytest.mark.asyncio
-async def test_back_in_radio_mode_with_the_gate_passing_never_requeues_the_live_track(monkeypatch):
-    """Crivo S1 (MA1 a): ⏮ com o passo passando; a faixa ao vivo atual não volta à fila, a anterior toca."""
+def radio_call(*, played=1, **kw):
+    """A call no modo rádio com o ⏮ de um DJ (pessoa 1, cargo DJ) e a faixa ao vivo tocando."""
+    from tests.support.player_world import World, song
+
+    world = World(people=2, current=None, dj_role={1}, **kw)
+    player = world.player
+    live = song("ao-vivo", requester=900)
+    mark_live(live)
+    player.current = player.last_track = live
+    player.played.extend(song(f"antes{n}", 2) for n in range(played))
+    player.radio_mode = object()
+
+    async def leave(player, still_valid):
+        player.done.append("radio_off")
+        player.radio_mode = player.current = player.last_track = None
+
+    world.pool.radio.jukebox = NS(leave_for_back=leave)
+    return world
+
+
+async def press_back(world, monkeypatch, ask):
     from empiremuse.music_cog import skip
     from empiremuse.music_cog.skip import SkipMixin
 
-    live, previous = live_track(), faixa_youtube(1)
-    player = NS(
-        radio_mode=None,
-        current=live,
-        queue=deque(),
-        played=deque([previous]),
-        queue_autoplay=deque(),
-        keep_connected=False,
-        autoplay=False,
-        loop=False,
-        last_track=live,
-        is_previows_music=False,
-        ignore_np_once=False,
-        track_end=AsyncMock(),
-        process_next=AsyncMock(),
-    )
-    bot = NS(music=NS(players={1: player}), pool=NS())
-    monkeypatch.setattr(skip, "confirm_leave_radio", AsyncMock(return_value=True))
-    cog = NS(bot=bot, interaction_message=AsyncMock())
-    await SkipMixin.back.callback(cog, NS(music_bot=bot, guild_id=1, author=NS(mention="<@10>")))
-    assert list(player.queue) == [previous] and not is_live(player.queue[0])
-    player.process_next.assert_awaited_once()
+    monkeypatch.setattr(skip, "ask_leave_radio", ask)
+    await SkipMixin.back.callback(world.cog(SkipMixin), world.inter(1))
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_back_in_radio_mode_stops_the_radio_only_after_the_dj_confirms(monkeypatch, confirmed):
+    """O passo só pergunta: recusado, nada muda; confirmado, a rádio para e a anterior toca na mesma ação, sem a ao vivo voltar à fila."""
+    world = radio_call()
+    live, previous = world.player.current, world.player.played[-1]
+    ask = AsyncMock(return_value=confirmed)
+    await press_back(world, monkeypatch, ask)
+    ask.assert_awaited_once()
+    assert world.player.done == (["radio_off", "next"] if confirmed else [])
+    assert world.player.current is (previous if confirmed else live)
+    assert not any(is_live(t) for t in world.player.queue)
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["antes do pedido", "durante a confirmação"])
+async def test_back_with_nothing_to_play_refuses_and_the_radio_goes_on(monkeypatch, lost):
+    """CodeRabbit (skip.py:285): em R o histórico pode estar vazio, no pedido ou depois do passo; o pedido não para a rádio por nada."""
+    world = radio_call(played=int(lost != "antes do pedido"))
+
+    async def ask(*args, **kwargs):
+        world.player.played.clear()
+        return True
+
+    with pytest.raises(GenericError) as error:
+        await press_back(world, monkeypatch, ask)
+    assert error.value.text == world.player.tr("legacy.queue.no_played")
+    assert world.player.done == [] and world.player.radio_mode is not None
+
+
+@pytest.mark.critical
+@pytest.mark.asyncio
+async def test_asking_to_leave_the_radio_leaves_it_playing(monkeypatch):
+    """``ask_leave_radio`` não passa pela porta da rádio nem a para: só o clique do autor em confirmar devolve ``True``."""
+    monkeypatch.setattr(radio_guard, "_send", AsyncMock(return_value=NS(edit=AsyncMock())))
+    author = NS(id=10)
+    player = NS(tr=tr, guild=NS(get_member=lambda uid: author), radio_mode=object())
+    pool = NS(radio=NS(jukebox=NS(view=lambda player: None)))  # sem ``leave_preview`` nem ``leave_for_music``
+    for choice, expected in (("cancel", False), ("go", True)):
+        click = NS(
+            author=author,
+            data=NS(custom_id=f"jbx:7:{choice}"),
+            response=NS(edit_message=AsyncMock()),
+            edit_original_message=AsyncMock(),
+        )
+        wait_for = AsyncMock(return_value=click)
+        assert (
+            await radio_guard.ask_leave_radio(pool, NS(), NS(id=7, author=author), player, wait_for=wait_for)
+            is expected
+        )
+    assert player.radio_mode is not None
+
+
+@pytest.mark.critical
+@pytest.mark.asyncio
+async def test_the_back_already_decided_leaves_the_radio_without_another_gate(world):
+    player = await on_air(world)
+    await world.radio.leave_for_back(player)
+    assert player.radio_mode is None and world.relay.revoked == ["tok1"] and player.last_track is None
+    await world.radio.leave_for_back(player)  # já fora do modo rádio: nada
+    assert world.relay.revoked == ["tok1"]
 
 
 @pytest.mark.critical
@@ -1311,18 +1370,16 @@ async def test_the_chosen_station_warning_reads_the_vote_preview_at_that_moment(
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["back", "readd"])
-async def test_back_and_readd_with_nothing_to_play_refuse_before_stopping_the_radio(monkeypatch, surface):
-    """CodeRabbit (skip.py:285, queue_edit.py:148): em R o histórico pode estar vazio; o pedido não para a rádio por nada."""
-    from empiremuse.music_cog import queue_edit, skip
+async def test_readd_with_nothing_to_play_refuses_before_stopping_the_radio(monkeypatch):
+    """CodeRabbit (queue_edit.py:148): em R o histórico pode estar vazio; o pedido não para a rádio por nada."""
+    from empiremuse.music_cog import queue_edit
     from empiremuse.music_cog.queue_edit import QueueEditMixin
-    from empiremuse.music_cog.skip import SkipMixin
 
     player = NS(radio_mode=object(), current=live_track(), queue=deque(), played=deque(), failed_tracks=deque())
     player.keep_connected, player.seek = False, AsyncMock()
     bot = NS(music=NS(players={1: player}), pool=NS())
     gate = AsyncMock(return_value=True)
-    module, command = (skip, SkipMixin.back) if surface == "back" else (queue_edit, QueueEditMixin.readd_songs)
+    module, command = queue_edit, QueueEditMixin.readd_songs
     monkeypatch.setattr(module, "confirm_leave_radio", gate)
     monkeypatch.setattr(module, "guild_text", AsyncMock(side_effect=lambda bot, guild, key, **kw: key))
     inter = NS(music_bot=bot, guild_id=1, guild=NS(id=1), author=NS(id=10, mention="<@10>"))
@@ -1330,32 +1387,6 @@ async def test_back_and_readd_with_nothing_to_play_refuse_before_stopping_the_ra
         await command.callback(NS(bot=bot), inter)
     assert error.value.text == "legacy.queue.no_played"
     gate.assert_not_awaited()
-    player.seek.assert_not_awaited()
-
-
-@pytest.mark.critical
-@pytest.mark.regression
-@pytest.mark.asyncio
-async def test_back_after_the_radio_stopped_with_nothing_to_play_never_claims_it_went_back(monkeypatch):
-    """CodeRabbit (skip.py:285): a rádio parou na confirmação e não há música: nada de ``seek(0)`` nem "voltou ao início"."""
-    from empiremuse.music_cog import skip
-    from empiremuse.music_cog.skip import SkipMixin
-
-    # a 1ª checagem só recusa em R; aqui a rádio já parou entre ela e a porta (a 2ª, depois da porta, é a que vale)
-    player = NS(radio_mode=None, current=live_track(), queue=deque(), played=deque(), failed_tracks=deque())
-    player.keep_connected, player.seek = True, AsyncMock()
-    player.played.append(faixa_youtube(1))  # com "manter conectado" o ⏮ volta ao início em vez de tocar a anterior
-
-    async def gate(*args, **kwargs):
-        player.radio_mode, player.current = None, None  # a rádio parou
-        return True
-
-    bot = NS(music=NS(players={1: player}), pool=NS())
-    monkeypatch.setattr(skip, "confirm_leave_radio", gate)
-    monkeypatch.setattr(skip, "guild_text", AsyncMock(side_effect=lambda bot, guild, key, **kw: key))
-    inter = NS(music_bot=bot, guild_id=1, guild=NS(id=1), author=NS(id=10, mention="<@10>"))
-    with pytest.raises(GenericError):
-        await SkipMixin.back.callback(NS(bot=bot), inter)
     player.seek.assert_not_awaited()
 
 

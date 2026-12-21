@@ -9,7 +9,7 @@ from disnake.ext import commands
 from empiremuse.utils.client import BotCore
 from empiremuse.rules.usage import KIND_BUTTON
 from empiremuse.utils.db import DBModel
-from empiremuse.utils.music.checks import pick_request_bot, update_attr, voice_status_lock_remaining
+from empiremuse.utils.music.checks import accept_dj, pick_request_bot, update_attr, voice_status_lock_remaining
 from empiremuse.utils.music.converters import (
     time_format,
 )
@@ -363,6 +363,7 @@ class ControllerDispatchMixin:
         await check_cmd(command, interaction)
 
         await command(interaction, **kwargs)
+        await accept_dj(interaction, by_command=True)
 
         if usage := usage_of(self.bot):
             usage.record_command(KIND_BUTTON, component_name(interaction), interaction, bot=self.bot, ok=True)

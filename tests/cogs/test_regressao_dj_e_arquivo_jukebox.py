@@ -11,6 +11,7 @@ from empiremuse.cogs.music import Music
 from empiremuse.i18n.service import get_i18n
 from empiremuse.music_cog.jukebox_steps import _sr_empty_content
 from empiremuse.utils.music.errors import GenericError
+from tests.support.player_world import World
 
 pytestmark = pytest.mark.regression
 
@@ -25,28 +26,15 @@ def _guild(member):
 
 @pytest.mark.asyncio
 async def test_remove_dj_de_quem_nao_e_dj_e_recusado_e_nao_mexe_na_lista():
-    membro = SimpleNamespace(id=5, mention="<@5>")
-    guild = _guild(membro)
-    player = SimpleNamespace(player_creator=1, dj={7}, static=False, controller_link="")
-    bot = SimpleNamespace(
-        music=SimpleNamespace(players={GUILD_ID: player}),
-        get_channel=lambda _id: None,
-        pool=SimpleNamespace(i18n=get_i18n()),
-    )
-    inter = SimpleNamespace(
-        bot=bot,
-        guild=guild,
-        channel=SimpleNamespace(id=3),
-        author=SimpleNamespace(guild_permissions=SimpleNamespace(manage_guild=False)),
-        send=AsyncMock(),
-    )
-    cog = SimpleNamespace(interaction_message=AsyncMock())
+    world = World(people=5, staff={1})
+    world.player.dj.add(4)
+    cog = world.cog(Music)
 
     with pytest.raises(GenericError, match="não está na lista de DJ"):
-        await Music.remove_dj.callback(cog, inter, user=SimpleNamespace(id=5))
+        await Music.remove_dj.callback(cog, world.inter(1), user=SimpleNamespace(id=5))
 
-    assert player.dj == {7}
-    cog.interaction_message.assert_not_awaited()
+    assert world.player.dj == {4} and world.player.named_dj == set()
+    assert cog.said == []
 
 
 def _mensagem(tipo_arquivo):

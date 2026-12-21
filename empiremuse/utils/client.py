@@ -104,6 +104,7 @@ from empiremuse.utils.music.models import (
 from empiremuse.utils.music.remote_lavalink_serverlist import get_lavalink_servers
 from empiremuse.utils.others import CustomContext
 from empiremuse.utils.owner_panel import PanelView
+from empiremuse.player.service import PlayerControlService
 from empiremuse.web_app import WSClient, start
 
 logger = logging.getLogger(__name__)
@@ -219,6 +220,9 @@ def load_jishaku_if_enabled(bot) -> bool:
     return True
 
 
+GATEWAY_SILENCE_S = 50.0  # o heartbeat é de uns 41 s: 50 s sem nada recebido é conexão morta em silêncio
+
+
 def _is_missing_part_of(module_name: str, missing: object) -> bool:
     """O módulo ausente (``ModuleNotFoundError.name``) é o próprio ``module_name`` ou um pacote do caminho dele?"""
     return (
@@ -318,6 +322,7 @@ class BotPool:
         self.servers = ServerStore(self)
         self.jukebox_panel = JukeboxPanel(self)
         self.radio = RadioHub(self)
+        self.player_control = PlayerControlService(self)  # a única porta que decide as ações do player
         # servidor -> aviso de "sem o principal" já enviado; a validade de 24 h é o limitador único (um aviso por servidor no pool)
         self.join_notices = TTLCache(maxsize=5000, ttl=NOTICE_WINDOW_SECONDS)
         self.logs_task: Optional[asyncio.Task] = None
@@ -1637,6 +1642,7 @@ class BotCore(commands.AutoShardedBot):
         self.identifier = kwargs.pop("identifier", "")
         self.appinfo: Optional[disnake.AppInfo] = None
         self.bot_ready = False
+        self._shards_up: set[int] = set()  # lido por ``gateway_up``
         self.uptime = disnake.utils.utcnow()
         self.env_owner_ids = set()
         self.dm_cooldown = commands.CooldownMapping.from_cooldown(rate=2, per=30, type=commands.BucketType.member)
@@ -1645,6 +1651,8 @@ class BotCore(commands.AutoShardedBot):
         kwargs.setdefault(
             "allowed_mentions", disnake.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True)
         )
+        # depois de tantos segundos sem receber nada o disnake reconecta e avisa a queda do shard (PT-04)
+        kwargs.setdefault("heartbeat_timeout", GATEWAY_SILENCE_S)
         super().__init__(*args, **kwargs)
         self.music: wavelink.Client = music_mode(self)
         self.interaction_id: Optional[int] = None
@@ -1658,6 +1666,44 @@ class BotCore(commands.AutoShardedBot):
     async def on_error(self, event_method: str, *args, **kwargs):
         """Exceção em um tratador de evento: ERROR com o traceback no log de erros (o padrão do disnake imprimiria no stderr)."""
         logging.getLogger("empiremuse.errors").error("Exceção não tratada no evento %s", event_method, exc_info=True)
+
+    def gateway_up(self, guild_id: int) -> bool:
+        """O shard deste servidor está de pé? ``bot_ready`` nunca volta a falso numa queda; com o shard fora o cache de voz pode estar
+        velho e nenhuma ação de player é aceita (PT-04)."""
+        return (guild_id >> 22) % (self.shard_count or 1) in self._shards_up
+
+    async def _shard_is_up(self, shard_id: int, guild_id: Optional[int] = None) -> None:
+        """O shard voltou, ou um servidor dele chegou com ele já de pé (``guild_id``): os votos parados nele são contados de novo."""
+        only = guild_id if shard_id in self._shards_up else None
+        self._shards_up.add(shard_id)
+        shards = self.shard_count or 1
+        await self.pool.player_control.settle_all(
+            player
+            for gid, player in list(self.music.players.items())
+            if (gid == only if only is not None else (gid >> 22) % shards == shard_id)
+        )
+
+    async def on_shard_ready(self, shard_id: int):
+        await self._shard_is_up(shard_id)
+
+    async def on_shard_resumed(self, shard_id: int):
+        await self._shard_is_up(shard_id)
+
+    async def on_shard_disconnect(self, shard_id: int):
+        self._shards_up.discard(shard_id)
+
+    async def _guild_arrived(self, guild: disnake.Guild) -> None:
+        # o disnake só avisa ``shard_ready`` dos shards com servidores recebidos na espera do READY: um que chega depois prova que o shard
+        # está de pé, se a conexão ainda está aberta (o aviso pode vir atrasado, depois de uma queda)
+        shard = self.get_shard(guild.shard_id)
+        if shard is not None and not shard.is_closed():
+            await self._shard_is_up(guild.shard_id, guild.id)
+
+    async def on_guild_available(self, guild: disnake.Guild):
+        await self._guild_arrived(guild)
+
+    async def on_guild_join(self, guild: disnake.Guild):
+        await self._guild_arrived(guild)
 
     async def edit_voice_channel_status(self, status: Optional[str], *, channel_id: int, reason: Optional[str] = None):
         # Obtido do discord.py: https://github.com/Rapptz/discord.py/blob/9ce733321b445db245924bfd21fedf20a01a570b/discord/http.py#L1166

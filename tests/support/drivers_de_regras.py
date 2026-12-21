@@ -314,6 +314,9 @@ class BotDoPlayer(BotDeComandos):
     def dispatch(self, nome, *args):
         self.eventos.append(nome)
 
+    def get_guild(self, gid):
+        return getattr(self.music.players.get(gid), "guild", None)
+
     @property
     def favoritos(self):
         return self.documento("global", "users", AUTOR)["fav_links"]
@@ -362,7 +365,13 @@ async def favoritar_pelo_seletor(bot, titulo, url=URL_DA_MUSICA):
         guild=guild,
         tr=get_i18n().for_locale("pt-BR"),
         current=SimpleNamespace(
-            uri=url, title=titulo, album_url=None, album_name=None, playlist_url=None, playlist_name=None
+            unique_id="faixa",
+            uri=url,
+            title=titulo,
+            album_url=None,
+            album_name=None,
+            playlist_url=None,
+            playlist_name=None,
         ),
     )
     bot.music.players[SERVIDOR_DO_PLAYER] = player

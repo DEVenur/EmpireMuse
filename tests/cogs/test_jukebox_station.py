@@ -518,16 +518,14 @@ async def test_a_refusal_from_the_controller_is_shown_and_the_chooser_closes():
 @pytest.mark.parametrize("station_on", [True, False])
 async def test_the_autoplay_command_turns_the_station_off_instead_of_toggling_autoplay(station_on):
     from empiremuse.music_cog.player_modes import PlayerModesMixin
+    from tests.support.player_world import World
 
-    jukebox = NS(end_station=AsyncMock(return_value="Rock"))
-    player = NS(station=object() if station_on else None, autoplay=False, current=None, tr=tr, process_next=AsyncMock())
-    bot = NS(music=NS(players={1: player}), pool=NS(radio=NS(jukebox=jukebox)))
-    cog = NS(bot=bot, interaction_message=AsyncMock())
-    inter = NS(music_bot=bot, guild_id=1, author=NS(mention="<@10>"))
-    await PlayerModesMixin.autoplay.callback(cog, inter)
-    assert player.autoplay is (not station_on)  # com a estação, o autoplay fica como estava (S → M)
+    world = World(people=1, current=None, station=NS(name="Rock") if station_on else None)
+    jukebox = world.pool.radio.jukebox = NS(end_station=AsyncMock(return_value="Rock"))
+    await PlayerModesMixin.autoplay.callback(world.cog(PlayerModesMixin), world.inter(1))
+    assert world.player.autoplay is (not station_on)  # com a estação, o autoplay fica como estava (S → M)
     assert jukebox.end_station.await_count == int(station_on)
-    player.process_next.assert_awaited_once()
+    assert world.player.done == ["next"]
 
 
 @pytest.mark.critical

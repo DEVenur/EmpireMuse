@@ -20,6 +20,7 @@ from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.checks import (
     can_connect,
+    accept_dj,
     check_player_perm,
     pick_request_bot,
 )
@@ -477,6 +478,8 @@ class JukeboxMessagesMixin:
             await req.player.process_next()
         else:
             await req.player.update_message()
+
+        await accept_dj(req.message)
 
         await asyncio.sleep(1)
 

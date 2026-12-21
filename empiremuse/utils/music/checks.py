@@ -4,12 +4,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 import disnake
+from cachetools import TTLCache
 from disnake.ext import commands
 
 import empiremuse.wavelink as wavelink
+from empiremuse.player.authority import control_power
+from empiremuse.player.call import bot_channel, call_has_dj, read_standing
 from empiremuse.rules.bot_tokens import is_radio_only_identifier
 from empiremuse.rules.jukebox_panel import choose_player
 from empiremuse.rules.voice_status import control_lock_seconds
@@ -627,14 +630,15 @@ def check_queue_loading():
     return commands.check(predicate)
 
 
-def voice_status_lock_remaining(player: LavalinkPlayer) -> int:
+def voice_status_lock_remaining(player: LavalinkPlayer, channel: Optional[disnake.abc.GuildChannel] = None) -> int:
     """Segundos que faltam da trava de comandos com o status do canal ligado (``<= 0`` sem trava); 5 s em voz, 120 s no palco.
+    ``channel``: a call do bot já lida do cache de agora (sem ela, a do ``player.guild``).
 
     Fica aqui o único cálculo da trava: o ``check_stage_topic`` dos comandos e o forceplay do embed usam esta função.
     """
     if not player.stage_title_event or player.start_time is None:
         return 0
-    channel_is_stage = not isinstance(player.guild.me.voice.channel, disnake.VoiceChannel)
+    channel_is_stage = not isinstance(channel or player.guild.me.voice.channel, disnake.VoiceChannel)
     elapsed = int((disnake.utils.utcnow() - player.start_time).total_seconds())
     return control_lock_seconds(channel_is_stage) - elapsed
 
@@ -799,7 +803,29 @@ def can_act_as_dj(member: disnake.Member, player: LavalinkPlayer, guild_data: di
     return any(str(role).isdecimal() and int(role) in roles for role in dj_roles)
 
 
-async def check_player_perm(inter, bot: BotCore, channel, guild_data: dict = None):
+class DjGrant(NamedTuple):
+    """Quem entra em ``player.dj`` se a ação que passou na regra de DJ for até o fim."""
+
+    bot: BotCore
+    guild_id: int
+    player: LavalinkPlayer
+    user: disnake.abc.User
+    channel: Any
+    by_command: bool  # a checagem é do comando inteiro (``is_dj``): terminar sem erro é a ação aceita
+
+
+# pedido -> promoção à espera do fim da ação; quem foi recusado ou desistiu expira sem efeito (o prazo da interação)
+_DJ_GRANTS: TTLCache = TTLCache(maxsize=2000, ttl=15 * 60)
+
+
+def _request_id(source) -> Optional[int]:
+    """O id da interação, ou o da mensagem (comando de prefixo e pedido no canal da Jukebox)."""
+    return getattr(source, "id", None) or getattr(getattr(source, "message", None), "id", None)
+
+
+async def check_player_perm(inter, bot: BotCore, channel, guild_data: dict = None, *, by_command: bool = False):
+    """A regra de DJ (``control_power``, a mesma do ``PlayerControlService``) dos comandos que não passam por ele. Ler nunca promove: a
+    promoção de quem age numa call sem DJ fica guardada até ``accept_dj``, chamado quando a ação termina."""
     try:
         guild_id = inter.guild_id
     except AttributeError:
@@ -812,62 +838,69 @@ async def check_player_perm(inter, bot: BotCore, channel, guild_data: dict = Non
 
     await refuse_radio_player(bot, player)
 
-    try:
-        vc = player.guild.me.voice.channel
-    except AttributeError:
-        vc = player.last_channel
+    voice = bot_channel(bot, guild_id)
+    vc = voice or player.last_channel
 
     if not isinstance(inter.guild, disnake.Guild):
-        inter.author = player.guild.get_member(inter.author.id)
-
-    if inter.author.guild_permissions.manage_channels:
-        return True
-
-    if inter.author.id == player.player_creator or inter.author.id in player.dj:
-        return True
-
-    try:
-        if vc.permissions_for(inter.author).move_members:
-            return True
-    except AttributeError:
-        pass
-
-    user_roles = [r.id for r in inter.author.roles]
+        inter.author = bot.get_guild(guild_id).get_member(inter.author.id)
 
     if not guild_data:
-        guild_data = await bot.get_data(inter.guild_id, db_name=DBModel.guilds)
+        guild_data = await bot.get_data(guild_id, db_name=DBModel.guilds)
 
-    if [r for r in guild_data["djroles"] if int(r) in user_roles]:
-        return True
+    power = control_power(read_standing(inter.author, player, vc, guild_data), call_has_dj=call_has_dj(player, vc))
 
-    if player.restrict_mode:
-        txt, components = get_available_bots_info(bot.pool, player.guild_id, inter.author)
+    if not power.allowed:
+        txt, components = get_available_bots_info(bot.pool, guild_id, inter.author)
 
         raise GenericError(
             await guild_text(bot, inter.guild, "legacy.checks.restrict_mode") + txt,
             components=components,
         )
 
-    if not vc and inter.author.voice:
-        player.dj.add(inter.author.id)
-
-    elif not [
-        m
-        for m in vc.members
-        if not m.bot and (vc.permissions_for(m).move_members or (m.id in player.dj) or m.id == player.player_creator)
-    ]:
-        player.dj.add(inter.author.id)
-        await channel.send(
-            embed=disnake.Embed(
-                description=await guild_text(
-                    bot, inter.guild, "legacy.checks.dj_added", user=inter.author.mention, channel=vc.id
-                ),
-                color=player.bot.get_color(),
-            ),
-            delete_after=10,
-        )
+    if power.would_promote and (request_id := _request_id(inter)) is not None:
+        _DJ_GRANTS[request_id] = DjGrant(bot, guild_id, player, inter.author, channel, by_command)
 
     return True
+
+
+def drop_dj(source) -> None:
+    """O pedido terminou sem erro e sem mudar nada: ninguém entra em ``player.dj`` por ele."""
+    _DJ_GRANTS.pop(_request_id(source), None)
+
+
+def promote_dj(source, *, by_command: bool = False) -> Optional[DjGrant]:
+    """A ação do pedido foi feita: se ela passou por ``check_player_perm`` numa call sem DJ, quem agiu entra em ``player.dj``. Sem espera:
+    pode vir antes da resposta. Devolve a promoção que ``announce_dj`` avisa.
+    ``by_command``: só o fim do comando foi visto, o que não basta para quem pode terminar sem agir (o ``/play`` cancelado)."""
+    grant = _DJ_GRANTS.pop(_request_id(source), None)
+    if grant is None or (by_command and not grant.by_command):
+        return None
+    if grant.bot.music.players.get(grant.guild_id) is not grant.player:
+        return None
+    if call_has_dj(grant.player, bot_channel(grant.bot, grant.guild_id) or grant.player.last_channel):
+        return None  # alguém virou DJ enquanto a ação corria
+    grant.player.dj.add(grant.user.id)
+    return grant
+
+
+async def announce_dj(grant: Optional[DjGrant]) -> None:
+    voice = bot_channel(grant.bot, grant.guild_id) if grant is not None else None
+    if voice is not None:
+        await post_dj_added(grant.player, grant.channel, grant.user, voice.id)
+
+
+async def accept_dj(source, *, by_command: bool = False) -> None:
+    """A ação do pedido foi até o fim: a promoção e o aviso dela."""
+    await announce_dj(promote_dj(source, by_command=by_command))
+
+
+async def post_dj_added(player: LavalinkPlayer, channel, user: disnake.abc.User, voice_id: int) -> None:
+    """O aviso de quem virou DJ por agir numa call sem DJ; a falha em enviar não desfaz a ação."""
+    text = player.tr("legacy.checks.dj_added", user=user.mention, channel=voice_id)
+    try:
+        await channel.send(embed=disnake.Embed(description=text, color=player.bot.get_color()), delete_after=10)
+    except (AttributeError, disnake.HTTPException) as error:
+        logger.debug("Aviso de DJ não enviado: %s", type(error).__name__)
 
 
 async def has_perm(inter):
@@ -878,7 +911,7 @@ async def has_perm(inter):
         bot = inter.bot
         channel = inter.channel
 
-    await check_player_perm(inter=inter, bot=bot, channel=channel)
+    await check_player_perm(inter=inter, bot=bot, channel=channel, by_command=True)
 
     return True
 

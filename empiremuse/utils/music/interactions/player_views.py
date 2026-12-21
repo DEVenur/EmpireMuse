@@ -7,6 +7,7 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.rules.i18n import Translator, fit
+from empiremuse.utils.music.checks import announce_dj, promote_dj
 from empiremuse.utils.music.converters import time_format, fix_characters, md_link
 from empiremuse.utils.music.models import LavalinkPlayer, LavalinkTrack
 from empiremuse.utils.others import (
@@ -201,7 +202,8 @@ class QueueInteraction(disnake.ui.View):
 
                 player: LavalinkPlayer = self.bot.music.players[self.user.guild.id]
 
-                move_func = None
+                move_func, granted = None, None
+                before = [*player.queue, *player.queue_autoplay]
 
                 try:
                     player.queue.remove(self.current_track)
@@ -216,6 +218,10 @@ class QueueInteraction(disnake.ui.View):
                 if move_func:
                     move_func((int(inter.text_values["queue_move_position"]) or 1) - 1, self.current_track)
                     player.update = True
+                    if before != [*player.queue, *player.queue_autoplay]:
+                        granted = promote_dj(
+                            inter
+                        )  # antes da resposta, que pode falhar depois de a música já ter mudado de lugar
 
                 self.update_pages(reset_page=False)
 
@@ -228,6 +234,8 @@ class QueueInteraction(disnake.ui.View):
                     await inter.response.edit_message(embed=self.embed, view=self)
                 else:
                     await inter.edit_original_message(embed=self.embed, view=self)
+
+                await announce_dj(granted)  # depois da resposta: é outra mensagem
 
             else:
                 await inter.send(tr("views.queue.not_implemented", custom_id=str(inter.data.custom_id)), ephemeral=True)
@@ -312,6 +320,22 @@ class QueueInteraction(disnake.ui.View):
         else:
             await interaction.edit_original_message(embed=self.embed, view=self)
 
+    async def restart(self, interaction: disnake.MessageInteraction, player, track_id: str):
+        """O "tocar" sobre a música que já toca: recomeça pela mesma porta dos outros controles, só se ela ainda é a escolhida."""
+        # aqui dentro: o módulo dos cogs importa este pacote
+        from empiremuse.music_cog.player_control import actor_of, finish
+
+        interaction.music_bot = self.bot
+        interaction.music_guild = self.user.guild
+        await interaction.response.defer()  # antes das leituras do servidor e do aviso de DJ
+        await check_cmd(self.bot.get_slash_command("seek"), interaction)
+        result = await self.bot.pool.player_control.seek(actor_of(interaction), 0, expected_track=track_id)
+        await finish(interaction, player, result)
+        player.set_command_log(
+            emoji="⏪", text=player.tr("views.queue.log.restart", mention=str(interaction.author.mention))
+        )
+        player.update = True
+
     async def invoke_command(self, interaction: disnake.MessageInteraction):
         tr = await guild_translator(self.bot, self.user.guild)
         try:
@@ -330,13 +354,7 @@ class QueueInteraction(disnake.ui.View):
 
             if interaction.data.custom_id == "queue_skip":
                 if player.current and player.current.unique_id == self.current_track.unique_id:
-                    await check_cmd(self.bot.get_slash_command("seek"), interaction)
-                    await player.seek(0)
-                    player.set_command_log(
-                        emoji="⏪", text=tr("views.queue.log.restart", mention=str(interaction.author.mention))
-                    )
-                    player.update = True
-                    await interaction.response.defer()
+                    await self.restart(interaction, player, self.current_track.unique_id)
                     return
                 else:
                     command = self.bot.get_slash_command("skip")
@@ -358,6 +376,9 @@ class QueueInteraction(disnake.ui.View):
 
             await check_cmd(command, interaction)
             await command(interaction, **kwargs)
+            granted = promote_dj(
+                interaction, by_command=True
+            )  # antes da resposta, que pode falhar com a fila já mudada
 
             if update_inter:
                 self.update_pages()
@@ -366,6 +387,8 @@ class QueueInteraction(disnake.ui.View):
                     await interaction.response.edit_message(embed=self.embed, view=self)
                 else:
                     await interaction.edit_original_message(embed=self.embed, view=self)
+
+            await announce_dj(granted)  # depois da resposta: é outra mensagem
 
         except Exception as e:
             self.bot.dispatch("interaction_player_error", interaction, e)

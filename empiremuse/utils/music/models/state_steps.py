@@ -101,10 +101,15 @@ async def _cu_close_player_message(self, inter: disnake.MessageInteraction = Non
     return False
 
 
+def _edit_clicked(inter: disnake.MessageInteraction):
+    """Edita a mensagem do botão apertado, também quando a resposta já foi adiada."""
+    return inter.edit_original_response if inter.response.is_done() else inter.response.edit_message
+
+
 def _cu_thread_message_editor(self, inter: disnake.MessageInteraction = None):
     try:
         if inter.message.id == self.message.id:
-            return inter.response.edit_message
+            return _edit_clicked(inter)
         return self.message.edit
     except AttributeError:
         try:
@@ -195,7 +200,7 @@ async def _cu_close_message_from_interaction(self, inter: disnake.MessageInterac
     kw = _cu_lyric_closing_kwargs(self, lambda: _cu_disabled_message_components(self))
 
     if inter.message.id == self.message.id:
-        func = inter.response.edit_message
+        func = _edit_clicked(inter)
         if not kw and _cu_session_older_than_skin_grace(self):
             kw = self.get_skin(disable=True)
             try:

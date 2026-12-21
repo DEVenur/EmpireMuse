@@ -10,6 +10,7 @@ from disnake.ext import commands
 
 from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.utils.music.checks import (
+    drop_dj,
     check_voice,
     has_player,
     is_dj,
@@ -281,6 +282,7 @@ async def _qc_report(self, req):
     duplicated_titles.clear()
 
     if not deleted_tracks:
+        drop_dj(inter)
         await inter.send(await guild_text(req.inter.bot, inter.guild, "legacy.queue.none_found"), ephemeral=True)
         return True
 

@@ -4,11 +4,16 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.i18n import localized
+from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish
+from empiremuse.player.results import Result
 from empiremuse.utils.music.jukebox_ui import server_station_md
 from empiremuse.utils.music.checks import (
+    accept_dj,
+    announce_dj,
     check_voice,
     has_player,
     is_dj,
+    promote_dj,
 )
 from empiremuse.utils.music.models import (
     LavalinkPlayer,
@@ -58,6 +63,7 @@ class PlayerModesMixin:
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
         player.restrict_mode = not player.restrict_mode
+        granted = promote_dj(inter)  # antes da resposta: se ela falhar, quem ligou o modo ainda o desliga
 
         msg = ["ativou", "🔐"] if player.restrict_mode else ["desativou", "🔓"]
 
@@ -67,20 +73,11 @@ class PlayerModesMixin:
         ]
 
         await self.interaction_message(inter, text, emoji=msg[1])
-
-    autoplay_cd = commands.CooldownMapping.from_cooldown(2, 15, commands.BucketType.member)
-
-    autoplay_mc = commands.MaxConcurrency(1, per=commands.BucketType.member, wait=False)
+        await announce_dj(granted)
 
     @has_player()
     @check_voice()
-    @pool_command(
-        name="autoplay",
-        aliases=["ap"],
-        only_voiced=True,
-        cooldown=autoplay_cd,
-        max_concurrency=autoplay_mc,
-    )
+    @pool_command(name="autoplay", aliases=["ap"], only_voiced=True)
     async def autoplay_legacy(self, ctx: CustomContext):
         await self.autoplay.callback(self=self, inter=ctx)
 
@@ -90,8 +87,6 @@ class PlayerModesMixin:
         name="autoplay",
         description=localized("cmd.autoplay.description"),
         extras={"only_voiced": True},
-        cooldown=autoplay_cd,
-        max_concurrency=autoplay_mc,
     )
     @commands.contexts(guild=True)
     async def autoplay(self, inter: disnake.ApplicationCommandInteraction):
@@ -102,27 +97,38 @@ class PlayerModesMixin:
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
-        jukebox = getattr(getattr(self.bot.pool, "radio", None), "jukebox", None)
-        if jukebox is not None and getattr(player, "station", None) is not None:
+        reply = Reply(self, inter)
+
+        async def announce(result: Result) -> None:
+            await self.announce_autoplay(reply, player, result)
+
+        # só estar na call, sem a regra de DJ; o intervalo e uma ação por vez são do serviço
+        result = await control_of(self).autoplay(actor_of(inter), announce=announce, on_wait=reply.wait)
+        await finish(inter, player, result)
+        # a resposta saiu antes da mudança: o botão clicado mostra o estado novo já, sem esperar o ciclo do player
+        await player.update_message(force=isinstance(inter, disnake.MessageInteraction))
+
+    @commands.Cog.listener("on_slash_command_completion")
+    @commands.Cog.listener("on_command_completion")
+    async def accept_dj_after_command(self, source):
+        """A promoção a DJ de quem age numa call sem DJ só vale depois que o comando terminou sem erro."""
+        await accept_dj(source, by_command=True)
+
+    async def announce_autoplay(self, reply: Reply, player: LavalinkPlayer, result: Result):
+        inter = reply.inter
+        if (name := result.fields.get("station")) is not None:
             # com a estação da Jukebox ligada o botão é "📻 Estação: {nome}" e desliga a estação (S → M, A5); o autoplay fica como estava
-            name = await jukebox.end_station(player)
-            if name is not None:
-                station = server_station_md(name)
-                await self.interaction_message(
-                    inter,
-                    [
-                        player.tr("jukebox.station.off_log", station=station),
-                        player.tr("jukebox.station.off", member=inter.author.mention, station=station),
-                    ],
-                    emoji="📻",
-                )
-                if not player.current:
-                    await player.process_next()
-                return
+            station = server_station_md(name)
+            await reply.message(
+                [
+                    player.tr("jukebox.station.off_log", station=station),
+                    player.tr("jukebox.station.off", member=inter.author.mention, station=station),
+                ],
+                emoji="📻",
+            )
+            return
 
-        player.autoplay = not player.autoplay
-
-        msg = ["ativou", "🔄"] if player.autoplay else ["desativou", "❌"]
+        msg = ["ativou", "🔄"] if result.fields["autoplay"] else ["desativou", "❌"]
 
         text = [
             f"{msg[0]} a reprodução automática.",
@@ -130,9 +136,7 @@ class PlayerModesMixin:
         ]
 
         if player.current:
-            await self.interaction_message(inter, txt=text, emoji=msg[1])
+            await reply.message(text, emoji=msg[1])
             return
 
-        await self.interaction_message(inter, text)
-
-        await player.process_next()
+        await reply.message(text)

@@ -1,7 +1,8 @@
 """O ponto único do pedido de música com a Jukebox no modo rádio (T-434 §2.2, P3/Q3): toda superfície que põe música na fila chama isto antes.
 
-``/play`` (barra, prefixo e os componentes que passam por ele), o pedido digitado no canal da Jukebox, "Adicionar na fila" dos embeds, ⏮ e
-``/readd``. Fora de R não faz nada. Em R, antes de qualquer efeito, o autor vê o passo de confirmação (desvio 4 da J2a, P3 "avisa antes"):
+``/play`` (barra, prefixo e os componentes que passam por ele), o pedido digitado no canal da Jukebox, "Adicionar na fila" dos embeds e
+``/readd``. O ⏮ só pergunta por aqui (``ask_leave_radio``): quem decide e para a rádio é o ``PlayerControlService``. Fora de R não faz
+nada. Em R, antes de qualquer efeito, o autor vê o passo de confirmação (desvio 4 da J2a, P3 "avisa antes"):
 
 - variante A (DJ/admin, ou um voto que passaria no ato): "Parar a rádio e tocar" / "Cancelar";
 - variante B (membro, com votação): "Abrir votação" / "Cancelar" (plano B: o voto decide só sair de R; se passar, ele pede de novo);
@@ -91,39 +92,24 @@ async def _close(target: Any, text: str, *, clicked: bool) -> None:
         logger.warning("Passo de confirmação do modo rádio não fechado (%s)", type(error).__name__)
 
 
-async def confirm_leave_radio(
+async def _ask(
     pool: Any,
     bot: Any,
     inter: Any,
     player: Any,
+    member: Any,
+    vote: bool,
     *,
-    wait_for: Optional[Callable[..., Awaitable[Any]]] = None,
-    clock: Callable[[], float] = time.monotonic,
-    stopped_key: str = "jukebox.radio.leave.stopped",
-) -> bool:
-    """``True`` = o pedido segue (fora de R, a rádio parou, ou já tinha parado). ``False`` = parar em silêncio (cancelado, expirado, votação
-    aberta ou recusa no clique: a mensagem já disse). ``GenericError`` = recusa direta, sem confirmação."""
-    from empiremuse.rules.radio_mode import VOTE_TTL_S, Decision
+    wait_for: Optional[Callable[..., Awaitable[Any]]],
+    clock: Callable[[], float],
+) -> Any:
+    """Mostra o passo e espera o autor: o clique em confirmar, ou ``None`` (cancelado ou expirado, com o passo já fechado)."""
+    from empiremuse.rules.radio_mode import VOTE_TTL_S
     from empiremuse.utils.music import jukebox_ui
-    from empiremuse.utils.radio.jukebox_radio import Refused
 
-    jukebox = getattr(getattr(pool, "radio", None), "jukebox", None)
-    if jukebox is None or getattr(player, "radio_mode", None) is None:
-        return True
-    tr = player.tr
-    member = player.guild.get_member(inter.author.id) or inter.author
-    try:
-        decision = await jukebox.leave_preview(member, player)
-    except Refused as refused:
-        key, fields = refused.key, refused.fields  # só a chave e os campos do controlador, nunca o texto de uma exceção
-    else:
-        key, fields = "", {}
-    if key:
-        raise GenericError(tr(key, **fields))
-    if decision is None:
-        return True
+    jukebox, tr = pool.radio.jukebox, player.tr
     view = jukebox.view(player)
-    request_id, vote = _request_id(inter), decision is Decision.VOTE
+    request_id = _request_id(inter)
 
     def payload(disabled: bool = False) -> dict[str, Any]:
         return jukebox_ui.leave_confirm(
@@ -150,7 +136,7 @@ async def confirm_leave_radio(
         )
     except asyncio.TimeoutError:
         await _close(message, tr("jukebox.radio.leave.timeout"), clicked=False)
-        return False
+        return None
     finally:
         _PENDING[request_id] = (
             member.id,
@@ -160,6 +146,79 @@ async def confirm_leave_radio(
     await click.response.edit_message(**payload(disabled=True))  # processando: botões desativados até o resultado
     if choice == jukebox_ui.LEAVE_CANCEL:
         await _close(click, tr("jukebox.radio.leave.cancelled"), clicked=True)
+        return None
+    return click
+
+
+async def ask_leave_radio(
+    pool: Any,
+    bot: Any,
+    inter: Any,
+    player: Any,
+    *,
+    wait_for: Optional[Callable[..., Awaitable[Any]]] = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """O ``back`` de quem o ``PlayerControlService`` já deixou voltar direto: só pergunta. ``True`` = confirmou; quem para a rádio é o
+    serviço, na mesma ação e sem outra porta."""
+    member = player.guild.get_member(inter.author.id) or inter.author
+    click = await _ask(pool, bot, inter, player, member, False, wait_for=wait_for, clock=clock)
+    if click is None:
+        return False
+    await _close(click, player.tr("jukebox.radio.leave.confirmed"), clicked=True)
+    return True
+
+
+async def confirm_leave_radio(
+    pool: Any,
+    bot: Any,
+    inter: Any,
+    player: Any,
+    *,
+    wait_for: Optional[Callable[..., Awaitable[Any]]] = None,
+    clock: Callable[[], float] = time.monotonic,
+    stopped_key: str = "jukebox.radio.leave.stopped",
+) -> bool:
+    """``True`` = o pedido segue (fora de R, a rádio parou, ou já tinha parado). ``False`` = parar em silêncio (cancelado, expirado, votação
+    aberta ou recusa no clique: a mensagem já disse), e o pedido não promove ninguém a DJ. ``GenericError`` = recusa direta, sem confirmação."""
+    from empiremuse.utils.music.checks import drop_dj
+
+    proceed = await _leave_radio(pool, bot, inter, player, wait_for=wait_for, clock=clock, stopped_key=stopped_key)
+    if not proceed:
+        drop_dj(inter)
+    return proceed
+
+
+async def _leave_radio(
+    pool: Any,
+    bot: Any,
+    inter: Any,
+    player: Any,
+    *,
+    wait_for: Optional[Callable[..., Awaitable[Any]]],
+    clock: Callable[[], float],
+    stopped_key: str,
+) -> bool:
+    from empiremuse.rules.radio_mode import Decision
+    from empiremuse.utils.radio.jukebox_radio import Refused
+
+    jukebox = getattr(getattr(pool, "radio", None), "jukebox", None)
+    if jukebox is None or getattr(player, "radio_mode", None) is None:
+        return True
+    tr = player.tr
+    member = player.guild.get_member(inter.author.id) or inter.author
+    try:
+        decision = await jukebox.leave_preview(member, player)
+    except Refused as refused:
+        key, fields = refused.key, refused.fields  # só a chave e os campos do controlador, nunca o texto de uma exceção
+    else:
+        key, fields = "", {}
+    if key:
+        raise GenericError(tr(key, **fields))
+    if decision is None:
+        return True
+    click = await _ask(pool, bot, inter, player, member, decision is Decision.VOTE, wait_for=wait_for, clock=clock)
+    if click is None:
         return False
     if player.radio_mode is None:
         # a rádio acabou nos 45 s; se o player foi destruído no meio, o pedido não segue sobre ele (Sentinela N1)
