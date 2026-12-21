@@ -3,17 +3,21 @@
 import asyncio
 from collections import deque
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from empiremuse.cogs.player_resume import PlayerSession
 from empiremuse.music_cog.skip import SkipMixin
 from empiremuse.player.results import Actor, Done
+from empiremuse.rules.group_taste import Taste
 from empiremuse.rules.song_names import song_key
 from empiremuse.serialization import session
 from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.music.models.next_song import deezer_track
 from empiremuse.utils.music.models.player_autoqueue import PlayerAutoqueueMixin
+from empiremuse.utils.music.models.player_state import PlayerStateMixin
+from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
 from tests.support.formato_sessao import gravar, jogador_completo
 from tests.support.player_world import BOT_ID, Player
 from tests.support.taste_world import TasteWorld, artist_of, deezer_song, track
@@ -62,6 +66,100 @@ async def test_nothing_is_chosen_when_the_autoplay_does_not_choose_the_next(stat
     assert world.ready() == [] and world.asked == []
 
 
+async def test_in_the_24_7_mode_the_next_is_chosen_too_but_not_over_a_song_that_repeats():
+    world = TasteWorld(similar=SIMILAR)
+    world.player.autoplay, world.player.keep_connected = False, True
+    world.player.current.info["extra"]["track_loops"] = 2
+    world.player.song_started(world.player.current)
+    await world.settle()
+    assert world.ready() == []
+
+    world.player.current.info["extra"]["track_loops"] = 0
+    world.player.song_started(world.player.current)
+    await world.settle()
+    assert len(world.ready()) == 1
+
+
+async def test_who_needs_the_next_waits_for_the_choice_in_progress():
+    world = TasteWorld(similar=SIMILAR)
+    world.gate.clear()
+    world.player.song_started(world.player.current)
+    world.player.prepare_suggestion()  # já há uma escolha
+    waiting = asyncio.create_task(world.player.next_suggestion())
+    await asyncio.sleep(0)
+    world.gate.set()
+
+    assert (await waiting).track.info["title"] in SIMILAR["Agora"]
+    await world.settle()
+    assert len(world.searched) == 1 and world.ready() == []
+
+
+async def test_a_new_choice_stops_the_one_in_progress():
+    world = TasteWorld(similar=SIMILAR)
+    world.gate.clear()
+    world.player.song_started(world.player.current)
+    old = world.player._suggestion_task
+    await asyncio.sleep(0)
+    world.player.renew_suggestion()
+    world.gate.set()
+    await world.settle()
+
+    assert old.cancelled() and len(world.ready()) == 1
+
+
+async def test_the_song_that_starts_enters_the_memory_and_brings_the_next():
+    world = TasteWorld(similar=SIMILAR, current=None)
+    player, now = world.player, track("Agora", 1)
+    player.play, player.invoke_np, player.process_hint = AsyncMock(), AsyncMock(), Mock()
+    player.start_message_updater_task, player.auto_pause, player.controller_mode = Mock(), False, True
+    player.is_last_message = lambda: True
+    req = NS(track=now, encoded_track=None, force_np=False, inter=None, start_position=0)
+
+    await playback_steps._pn_start(player, req)
+    await world.settle()
+
+    assert [entry.song.title for entry in player.taste.asked] == ["Agora"] and len(world.ready()) == 1
+
+
+async def test_the_end_of_the_player_forgets_the_taste_and_stops_the_choice():
+    world = await playing()
+    world.gate.clear()
+    world.player.song_started(track("Pedida", 2))
+    choosing = world.player._suggestion_task
+    world.player.guild_id = 404
+    world.player._last_guild = NS(me=None)
+    for task in ("idle_task", "message_updater_task", "members_timeout_task"):
+        setattr(world.player, task, None)
+
+    await PlayerStateMixin.cleanup(world.player)
+    await asyncio.wait({choosing})
+
+    assert choosing.cancelled() and world.player.taste == Taste() and world.ready() == []
+
+
+@pytest.mark.regression
+async def test_turning_the_repeat_off_chooses_the_next():
+    world = TasteWorld(similar=SIMILAR, dj_role={1})
+    world.player.loop = "current"
+    world.player.song_started(world.player.current)
+
+    assert isinstance(await world.do.loop(ME, "off"), Done)
+    await world.settle()
+
+    assert len(world.ready()) == 1
+
+
+async def test_the_queue_that_becomes_empty_chooses_the_next():
+    world = TasteWorld(similar=SIMILAR, queue=[track("Pedida", 1)])
+    world.player.song_started(world.player.current)
+    assert world.ready() == [] and world.player._suggestion_task is None
+
+    await world.do.queue_remove(ME, [world.player.queue[0].unique_id])
+    await world.settle()
+
+    assert len(world.ready()) == 1
+
+
 async def test_a_request_throws_the_suggestion_away():
     world = await playing()
 
@@ -70,7 +168,7 @@ async def test_a_request_throws_the_suggestion_away():
     assert world.ready() == [] and [t.title for t in world.player.queue] == ["Pedida"]
 
 
-@pytest.mark.parametrize("moment", ["request", "radio", "closing"])
+@pytest.mark.parametrize("moment", ["request", "radio", "closing", "another song"])
 async def test_a_choice_that_became_old_is_not_queued(moment):
     world = TasteWorld(similar=SIMILAR)
     world.gate.clear()
@@ -78,6 +176,8 @@ async def test_a_choice_that_became_old_is_not_queued(moment):
     await asyncio.sleep(0)
     if moment == "request":
         world.player.queue.append(track("Pedida"))
+    elif moment == "another song":
+        world.player.current = track("Outra")
     else:
         setattr(world.player, "radio_mode" if moment == "radio" else "is_closing", NS(track=None))
     world.gate.set()
@@ -174,6 +274,20 @@ async def test_what_the_call_did_not_want_is_refused(requester, dj, position, le
 
     assert "next" in world.player.done  # a música saiu nos cinco casos
     assert refused(world) == (["Agora"] if counts else [])
+    assert (world.ready() == []) is counts  # a pronta foi escolhida a partir dela
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("lastfm", [None, LastFmUnavailable()], ids=["up", "down"])
+@pytest.mark.parametrize("leave", [skip_by_dj, skip_by_vote])
+async def test_the_only_song_so_far_was_refused_and_the_autoplay_goes_on(leave, lastfm):
+    world = await playing(2 if leave is skip_by_dj else 3, dj_role={1} if leave is skip_by_dj else ())
+    world.lastfm, world.node = lastfm, ["Agora", "Outra"]
+    world.player.played.append(world.player.current)  # o fim da música, que o player do teste não faz
+    await leave(world)
+
+    assert refused(world) == ["Agora"]
+    assert (await world.player.next_suggestion()).track.title == "Outra"
 
 
 async def test_a_suggestion_taken_out_gives_way_to_another_and_does_not_return():
@@ -258,3 +372,18 @@ async def test_a_session_of_the_version_before_brings_the_taste_and_one_suggesti
     assert world.ready() == ["Velha 1"]
     assert [(e.song.title, e.user_id) for e in world.player.taste.asked] == [("Antes", 2), ("Agora", 1)]
     assert [song.title for song in world.player.taste.recent] == ["Antes", "Sorteada", "Agora"]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("current", [track("Agora"), None])
+async def test_the_resumed_song_enters_the_memory_and_a_session_without_one_does_not_break(current):
+    resumed = Mock()
+    node = NS(update_player=AsyncMock())
+    player = NS(current=current, queue=deque(), autoplay=False, current_encoded="x", volume=100, filters={}, node=node)
+    player.connect, player.guild, player.song_resumed = AsyncMock(), NS(id=1), resumed
+    cog = NS(voice_check=AsyncMock())
+
+    await PlayerSession.update_player(cog, player, NS(id=5), pause=False, position=0, has_members=True)
+
+    node.update_player.assert_awaited_once()
+    assert [call.args for call in resumed.call_args_list] == ([(current,)] if current else [])

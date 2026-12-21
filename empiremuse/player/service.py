@@ -786,6 +786,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
         if mode in ("off", "current"):
             player.current.info["extra"]["track_loops"] = 0
         player.loop = False if mode == "off" else mode
+        player.prepare_suggestion()  # sem a repetição, quem escolhe a próxima pode ser o autoplay
 
     async def autoplay(
         self, actor: Actor, *, on: Optional[bool] = None, announce: Announce = None, on_wait: OnWait = None

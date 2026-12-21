@@ -8,9 +8,8 @@ cada função devolve uma nova, e ela nunca vai ao banco, ao log nem à API.
 from __future__ import annotations
 
 import random
-from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from empiremuse.rules.radio_shuffle import ARTIST_WINDOW, TRACK_WINDOW, Track, track_key, weighted
@@ -62,7 +61,8 @@ class Scored(NamedTuple):
 class Taste:
     asked: tuple[Asked, ...] = ()  # pedidas por pessoas e que começaram a tocar, a mais nova no fim
     recent: tuple[Track, ...] = ()  # as que tocaram, pedidas ou não
-    refused: tuple[Refusal, ...] = ()
+    refused: tuple[Refusal, ...] = ()  # só as que ainda pesam (``REFUSED_FOR``)
+    refusals: Mapping[str, int] = field(default_factory=dict)  # quantas vezes cada artista foi recusado neste player
     gone: frozenset[SongKey] = frozenset()  # não voltam neste player
 
 
@@ -76,17 +76,23 @@ def song_played(taste: Taste, song: Track, asked_by: int | None) -> Taste:
         taste,
         asked=asked,
         recent=(*taste.recent, song)[-RECENT_MAX:],
-        refused=tuple(entry._replace(songs_since=entry.songs_since + 1) for entry in taste.refused),
+        refused=tuple(
+            entry._replace(songs_since=entry.songs_since + 1)
+            for entry in taste.refused
+            if entry.songs_since + 1 < REFUSED_FOR
+        ),
     )
 
 
 def refuse(taste: Taste, song: Track) -> Taste:
     """A call não quis esta música: ela não volta, deixa de ser ponto de partida e pesa contra o artista e o que é parecido."""
     key = song_key(song)
+    artist = key[0]
     return replace(
         taste,
         asked=tuple(entry for entry in taste.asked if song_key(entry.song) != key),
         refused=(*taste.refused, Refusal(song)),
+        refusals={**taste.refusals, artist: taste.refusals.get(artist, 0) + 1},
         gone=taste.gone | {key},
     )
 
@@ -102,7 +108,7 @@ def forget_person(taste: Taste, user_id: int) -> Taste:
 
 def disliked(taste: Taste) -> list[Track]:
     """As recusas que ainda puxam para baixo o que é parecido com elas."""
-    return [entry.song for entry in taste.refused[-REFUSED_LAST:] if entry.songs_since < REFUSED_FOR]
+    return [entry.song for entry in taste.refused[-REFUSED_LAST:]]
 
 
 # ---------------------------------------------------------------------- pontos de partida
@@ -115,7 +121,8 @@ def group_of(taste: Taste, here: Collection[int] | None) -> frozenset[int]:
 
 
 def seeds(now: Track | None, taste: Taste, here: Collection[int] | None) -> list[Seed]:
-    """De onde parte a recomendação: a música de agora e a mais nova de cada pessoa do grupo, que não seja a de agora."""
+    """De onde parte a recomendação: a música de agora e a mais nova de cada pessoa do grupo. Quem pediu a de agora já
+    pesa por ela, e uma mais velha dessa pessoa não entra no lugar."""
     now_key = None if now is None else song_key(now)
     found: list[Seed] = []
     if now is not None:
@@ -125,9 +132,9 @@ def seeds(now: Track | None, taste: Taste, here: Collection[int] | None) -> list
     group = group_of(taste, here)
     newest: dict[int, Track] = {}
     for entry in reversed(taste.asked):
-        if entry.user_id in group and song_key(entry.song) != now_key:
+        if entry.user_id in group:
             newest.setdefault(entry.user_id, entry.song)
-    songs = list(newest.values())[:GROUP_MAX]
+    songs = [song for song in newest.values() if song_key(song) != now_key][:GROUP_MAX]
     return [*found, *(Seed(song, GROUP_WEIGHT / len(songs)) for song in songs)]
 
 
@@ -187,12 +194,8 @@ def ranked(
 def open_songs(songs: Iterable[Track], taste: Taste, out: Collection[SongKey] = ()) -> list[Track]:
     """As que podem tocar agora, na mesma ordem. Fora das recusas e de ``out`` (a de agora, a fila), que nunca abrem, valem as janelas das rádios:
     nenhuma das últimas 50 músicas nem dos últimos 4 artistas, e as janelas caem pela metade enquanto não sobra nenhuma."""
-    times = Counter(artist_key(entry.song.artist) for entry in taste.refused)
-    barred = {
-        artist
-        for entry in taste.refused
-        if times[artist := artist_key(entry.song.artist)] >= ARTIST_OUT_AT or entry.songs_since < REFUSED_FOR
-    }
+    barred = {artist_key(entry.song.artist) for entry in taste.refused}
+    barred |= {artist for artist, times in taste.refusals.items() if times >= ARTIST_OUT_AT}
     left = [
         song
         for song in songs

@@ -72,9 +72,9 @@ class DeezerFeed(TrackFeed):
                 raise DeezerUnavailable
             return Listed(rows)
 
-        listed = await self._rows(f"deezer:{key}", load)
-        # as listas guardadas antes da duração têm 4
-        return [Hit(*row) for row in listed.rows if len(row) in (4, 5)], not listed.stale
+        # ``deezer2``: a versão anterior, que guardava 4 campos em ``deezer:``, não lê as de 5 e ficaria sem músicas por 24 h
+        listed = await self._rows(f"deezer2:{key}", load)
+        return [Hit(*row) for row in listed.rows if len(row) == 5], not listed.stale
 
     async def _chart(self, chart_id: int) -> tuple[list[Hit], bool]:
         return await self._hits(f"chart:{chart_id}", f"chart/{chart_id}/tracks", CHART_LIMIT)

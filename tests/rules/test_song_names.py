@@ -67,3 +67,11 @@ def test_the_recordings_of_a_song_share_one_key():
 )
 def test_the_names_of_a_song_by_where_it_came_from(source, artist, title, names):
     assert read_names(source, artist, title) == (Track(*names) if names else None)
+
+
+@pytest.mark.regression
+def test_a_huge_name_is_cut_before_it_is_read():
+    """Sem o corte, os espaços fazem a leitura custar o quadrado do tamanho, com o laço do bot parado."""
+    assert read_names("http", "Queen" + " " * 300_000 + "x", "One Vision" + " " * 300_000 + "x") == Track(
+        "Queen", "One Vision"
+    )

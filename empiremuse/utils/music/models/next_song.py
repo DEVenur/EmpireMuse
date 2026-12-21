@@ -256,11 +256,11 @@ async def _reserve(player: Any, start: Any, out: set[SongKey]) -> Choice:
 
 
 def _starts(player: Any, now: Any) -> Any | None:
-    """De onde a reserva parte: a música de agora ou, se ela foi recusada (ou não há), a última que tocou."""
-    for track in (now, *reversed(player.played)):
-        if track is not None and not is_live(track) and song_key(_title_only(track)) not in player.taste.gone:
-            return track
-    return None
+    """De onde a reserva parte: a música de agora ou, se ela foi recusada (ou não há), a última que tocou. Se todas foram recusadas, a mais nova
+    delas: a própria e o artista seguem fora (``open_songs``), e o autoplay não para."""
+    songs = [track for track in (now, *reversed(player.played)) if track is not None and not is_live(track)]
+    liked = (track for track in songs if song_key(_title_only(track)) not in player.taste.gone)
+    return next(liked, songs[0] if songs else None)
 
 
 async def choose_song(player: Any, now: Any, rng: random.Random) -> Choice:

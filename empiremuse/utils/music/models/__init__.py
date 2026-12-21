@@ -10,7 +10,7 @@ from empiremuse.utils.music.models.helpers import (
     LAVALINK_MESSAGE_LIMIT as LAVALINK_MESSAGE_LIMIT,
     LAVALINK_LOG_LIMIT as LAVALINK_LOG_LIMIT,
     lavalink_text as lavalink_text,
-    log_lavalink_failure as log_lavalink_failure,
+    log_autoplay_failure as log_autoplay_failure,
     thread_archive_time as thread_archive_time,
     providers_dict as providers_dict,
     native_sources as native_sources,

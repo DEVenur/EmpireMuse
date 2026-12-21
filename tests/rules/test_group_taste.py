@@ -56,7 +56,7 @@ class TestSeeds:
     def test_the_song_now_weighs_more_when_a_person_asked_and_counts_once(self):
         taste = asked((ANA, "velha"), (BIA, "b"), (ANA, "nova"))
 
-        assert weights(seeds(song("nova"), taste, {ANA, BIA})) == {"nova": 2, "velha": 1.5, "b": 1.5}
+        assert weights(seeds(song("nova"), taste, {ANA, BIA})) == {"nova": 2, "b": 3}  # a velha de Ana não entra
 
     def test_only_the_four_who_asked_last_enter(self):
         taste = asked((ANA, "a"), (BIA, "b"), (CAIO, "c"), (DUDA, "d"), (EVA, "e"))
@@ -169,6 +169,14 @@ class TestRefusals:
             taste = song_played(taste, song(str(n)), None)
         assert bool(open_songs([other], taste)) is back
         assert open_songs([Track("Artista x", "Recusada 0")], taste) == []  # a música, nunca
+
+    def test_the_memory_keeps_only_the_refusals_that_still_weigh(self):
+        taste = Taste()
+        for n in range(40):
+            taste = song_played(refuse(taste, song(str(n))), song(f"depois {n}"), n)
+
+        assert (len(taste.refused), len(taste.asked), len(taste.recent)) == (9, 30, 40)
+        assert open_songs([song("0")], taste) == []  # a recusada, nunca
 
     def test_a_suggestion_taken_out_does_not_return_but_says_nothing_of_the_artist(self):
         taste = drop_song(Taste(), song("x"))
