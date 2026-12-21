@@ -10,7 +10,10 @@ if TYPE_CHECKING:
 
 
 def _loading(player: Any) -> bool:
-    """A próxima música ainda é escolhida, ou espera um nó? A tarefa que já trocou a música (``started_by``) só termina de desenhá-la."""
+    """A próxima música ainda é escolhida, ou espera um nó? A tarefa que já trocou a música (``started_by``) só termina de desenhá-la.
+    Sem música e com o player travado, ele se recupera de uma falha e ainda toca de novo ou passa à próxima."""
+    if player.current is None and player.locked:
+        return True
     load, node = (getattr(player, name, None) for name in ("track_load_task", "_new_node_task"))
     if node is not None and not node.done():
         return True
@@ -18,8 +21,11 @@ def _loading(player: Any) -> bool:
 
 
 def state_after(ctx: Ctx) -> dict[str, Any]:
+    return state_of(ctx.player)
+
+
+def state_of(player: Any) -> dict[str, Any]:
     """O estado do player para o resultado: a música e a fila de agora ou, enquanto a próxima carrega, só ``pending``."""
-    player = ctx.player
     if player.is_closing or getattr(player, "closing", None) is not None:  # o ``destroy`` só agenda o fechamento
         return {"track_id": None, "queue_version": None, "pending": False}
     if _loading(player):

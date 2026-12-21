@@ -72,13 +72,13 @@ def _state(result: Done | Voted, pending: bool) -> dict[str, Any]:
 
 
 def action_reply(op: str, result: Result) -> Reply:
-    """``pending``: a música seguinte ainda carrega e o estado novo chega pela conexão ao vivo. A rádio carrega sempre depois da resposta."""
+    """``pending``: a música seguinte ainda carrega e o estado novo chega pela conexão ao vivo. A rádio que começou carrega sempre
+    depois da resposta; a votação aberta não muda o que toca."""
     if isinstance(result, Refused):
         raise refusal(result)
     if isinstance(result, Voted):
-        radio = op in ("radio_play", "radio_leave")
         vote = {"action": result.action, "votes": result.votes, "needed": result.needed}
-        return Reply(200, {"result": "voted", "vote": vote, **_state(result, result.pending or radio)})
+        return Reply(200, {"result": "voted", "vote": vote, **_state(result, result.pending)})
     body: dict[str, Any] = {"result": "done", **_state(result, result.pending or op == "radio_play")}
     body.update({name: result.fields[name] for name in ("undo", "added", "skipped") if name in result.fields})
     if result.dj_granted:
