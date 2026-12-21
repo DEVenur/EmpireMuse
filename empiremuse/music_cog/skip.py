@@ -317,6 +317,8 @@ class SkipMixin:
         if before.channel != after.channel or after.deaf or after.self_deaf:
             # vale também com o bot fora da call, quando não há como recontar
             player.votes = drop(player.votes, member.id)
+        if before.channel != after.channel:
+            player.group_changed()
         await control_of(self).settle(player)
 
     @commands.Cog.listener("on_wavelink_track_start")

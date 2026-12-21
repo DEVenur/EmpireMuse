@@ -2,7 +2,7 @@
 
 (1) o servidor conhecido vai em ``extra={"guild": int}``: com ``LOG_LEVEL=INFO`` e ``LOG_DEBUG_GUILDS={g}``, o ``LevelGate`` só deixa o DEBUG passar
 se ``record.guild`` existir; ``player_resume`` (migração e limpeza de sessão) e ``player_lifecycle`` (``Removendo invite``). ``_id`` não numérico
-nunca levanta e não leva ``extra``. (2) ``LastFmException`` loga TIPO + CÓDIGO, nunca a mensagem. (3) ``_pn_native``: ``exceptions`` é uma lista;
+nunca levanta e não leva ``extra``. (2) O log do autoplay (só o tipo da falha): ``tests/audio/test_autoplay_group.py``. (3) ``_pn_native``: ``exceptions`` é uma lista;
 o aviso traz os TIPOS (``ValueError, KeyError``), não os caracteres, e o traceback só vai para o DEBUG. (4) o ``encerrar_laco`` cancela a ``logs_task``.
 """
 
@@ -20,7 +20,6 @@ from empiremuse.cogs.player_resume import PlayerSession
 from empiremuse.logs.setup import configure_logging
 from empiremuse.logs.settings import LogSettings
 from empiremuse.music_cog.player_lifecycle import PlayerLifecycleMixin
-from empiremuse.utils.music.lastfm_tools import LastFmException
 from empiremuse.utils.music.models import autoqueue_steps, playback_steps
 from tests.logs.apoio import Relogio
 from tests.support.laco_do_pool import encerrar_laco
@@ -94,36 +93,6 @@ def sem_espera(monkeypatch):
 
 class Parou(Exception):
     pass
-
-
-# ============================================================================ (2) Last.FM: tipo e código, nunca a mensagem
-
-
-@pytest.mark.asyncio
-class TestLastFm:
-    async def test_the_lastfm_error_logs_the_type_and_the_code_and_nothing_of_the_message(self, caplog, capsys):
-        erro = LastFmException({"error": 6, "message": "mensagem-secreta-da-api api_key=SEGREDO"})
-        contexto = SimpleNamespace(
-            bot=SimpleNamespace(last_fm=SimpleNamespace(get_similar_artists=AsyncMock(side_effect=erro))),
-            lastfm_artists=[],
-            native_yt=False,
-            node=SimpleNamespace(search_providers=[], get_tracks=AsyncMock(), info={"sourceManagers": []}),
-        )
-        faixa = SimpleNamespace(
-            ytid=None, author="Artista", title="Musica", uri="https://x/y", info={"sourceName": "spotify", "extra": {}}
-        )
-        req = SimpleNamespace(exception=None, t=None, track_data=faixa, tracks=[], tracks_search=[], tracks_ytsearch=[])
-        caplog.set_level(logging.DEBUG)
-
-        await autoqueue_steps._aq_lastfm_tracks(contexto, req)
-
-        avisos = [r for r in caplog.records if r.levelno == logging.WARNING and "Last.FM" in r.getMessage()]
-        assert len(avisos) == 1
-        texto = avisos[0].getMessage()
-        assert "LastFmException" in texto and "6" in texto
-        assert "mensagem-secreta" not in caplog.text and "SEGREDO" not in caplog.text
-        saida = capsys.readouterr()
-        assert "mensagem-secreta" not in saida.out + saida.err and "Traceback" not in saida.out + saida.err
 
 
 # ============================================================================ (3) tipos das exceções, não caracteres

@@ -110,7 +110,7 @@ DEFAULT_CONFIG = {
     "MAX_PLAYLIST_ITEMS": 200,
     # Contas do YouTube e do Spotify de cada pessoa, no painel. Desligadas até a Política de Privacidade que fala delas estar publicada.
     "LINKED_ACCOUNTS": False,
-    # Descobrir, no painel e na Activity: as mais tocadas do bot (que só conta com isto ligado), a parada e "para você". Desligado até a
+    # Descobrir, no painel e na Activity: as mais tocadas do bot (que só conta com isto ligado), a parada, as parecidas e os mixes. Desligado até a
     # Política de Privacidade que fala da contagem estar publicada.
     "PLAYER_DISCOVER": False,
     "EXTRA_HINTS": "",

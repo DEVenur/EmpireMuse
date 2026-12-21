@@ -31,6 +31,8 @@ def build(tmp_path, monkeypatch):
         i18n=get_i18n(),
         radio=SimpleNamespace(manager=manager, forget_all=MagicMock()),
         servers=SimpleNamespace(forget_all=MagicMock()),
+        similar_songs=SimpleNamespace(forget_all=MagicMock()),
+        deezer_songs=SimpleNamespace(forget_all=MagicMock()),
         user_prefix_cache={1: "x"},
         guild_prefix_cache={2: "y"},
     )
@@ -97,6 +99,8 @@ async def test_premium_survives_and_everything_else_is_gone(tmp_path, monkeypatc
     assert w.pool.user_prefix_cache == {} and w.pool.guild_prefix_cache == {}
     w.pool.servers.forget_all.assert_called_once()
     w.pool.radio.forget_all.assert_called_once()
+    w.pool.similar_songs.forget_all.assert_called_once()  # o que as calls ouviram
+    w.pool.deezer_songs.forget_all.assert_called_once()
     assert "premium" in interaction.edit_original_message.await_args.kwargs["content"].lower()
 
 

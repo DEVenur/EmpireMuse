@@ -43,18 +43,18 @@ def lavalink_text(message) -> str:
     return f"`{text}`" if text else ""
 
 
-def log_lavalink_failure(what: str, *, message, cause, severity, node) -> str:
-    """Registra a falha do Lavalink com a causa (só no log do servidor) e devolve o código curto dela."""
+def log_autoplay_failure(error: BaseException, *, node: str, severity: str | None = None) -> str:
+    """Registra por que o autoplay não achou música e devolve o código da falha. Só o tipo: a mensagem do erro traz o endereço da busca, com o que
+    a call ouve. O nó que não carregou uma busca é WARNING; qualquer outra falha é ERROR."""
     code = safe_error_code()
-    logger.warning(
-        "%s%s: servidor=%s, severidade=%s, mensagem=%s, causa=%s",
-        what,
+    logger.log(
+        logging.WARNING if isinstance(error, wavelink.TrackLoadError) else logging.ERROR,
+        "Falha ao obter dados do autoplay%s: %s, servidor=%s, severidade=%s",
         f" [{code}]" if code else "",
+        type(error).__name__,
         node,
         severity,
-        plain_snippet(message, LAVALINK_LOG_LIMIT),
-        plain_snippet(cause, LAVALINK_LOG_LIMIT),
-        # O agregador usa o código para apontar o traceback já impresso (K8/K15).
+        # O agregador usa o código para apontar o que já foi impresso (K8/K15).
         extra={"error_code": code} if code else None,
     )
     return code

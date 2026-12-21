@@ -217,19 +217,6 @@ class LastFM:
             )
         )["toptracks"]["track"]
 
-    async def get_similar_artists(self, artist: str, mbid: str = None):
-        params = {
-            "method": "artist.getSimilar",
-            "api_key": self.api_key,
-            "autocorrect": 1,
-        }
-        if mbid:
-            params["mbid"] = mbid
-        else:
-            params["artist"] = artist
-
-        return (await self.request_lastfm(params))["similarartists"]["artist"]
-
     async def user_info(self, session_key: str):
         # Sem o parâmetro ``user`` é uma chamada autenticada: o Last.FM identifica o usuário pelo sk e exige a assinatura.
         params = {

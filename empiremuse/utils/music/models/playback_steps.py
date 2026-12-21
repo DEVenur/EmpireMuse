@@ -172,6 +172,9 @@ async def _pn_next_track(self, req):
                         return True
                     if _taken_over(self):
                         return await _pn_restart_after_takeover(self, req)
+                    if self.queue:  # um pedido entrou durante a escolha: ele vem antes, e a recomendação sai
+                        self.drop_suggestion()
+                        return await _pn_next_track(self, req)
 
                 if not track:
                     await go_idle(self)
@@ -467,6 +470,8 @@ async def _pn_start(self, req):
             # caminho alternativo, o de outra plataforma), o mesmo que ``play`` calcula: é ele que volta nos eventos da faixa da estação
             self.bot.pool.radio.jukebox.station_track_sent(self, track, encoded_track or track.id)
         await self.play(track, start=start_position, temp_id=encoded_track)
+
+    self.song_started(track)
 
     # TODO: rever essa parte caso adicione função de ativar track loops em músicas da fila
     if self.loop != "current" or force_np or (not self.controller_mode and self.current.track_loops == 0):

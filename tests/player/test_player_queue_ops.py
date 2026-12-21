@@ -182,18 +182,18 @@ async def test_undo_stops_at_the_ceiling_and_says_how_many_did_not_fit(option, l
 
 
 @pytest.mark.regression
-@pytest.mark.parametrize(("ceiling", "added"), [(30, 1), (2, 0)])
-async def test_undo_of_a_suggestion_uses_the_room_of_the_suggestions(ceiling, added):
-    """A fila cheia não conta; a lista de sugestões cheia descartaria outra pela ponta, então nada volta."""
+@pytest.mark.parametrize("another", [False, True])
+async def test_undo_of_a_suggestion_does_not_throw_away_the_one_that_took_its_place(another):
+    """A fila cheia não conta; só há lugar para uma sugestão, e a que já foi escolhida no lugar da tirada fica."""
     world = queue_world()
     world.bot.config["QUEUE_MAX_ENTRIES"] = 4
-    world.player.queue_autoplay = deque([song(uid, 900, autoplay=True) for uid in "st"], maxlen=ceiling)
+    world.player.queue_autoplay = deque([song("s", 900, autoplay=True)], maxlen=1)
     undo_id = (await world.do.queue_remove(ME, ["s"])).fields["undo"]["id"]
-    if not added:
+    if another:
         world.player.queue_autoplay.append(song("u", 900, autoplay=True))
     result = await world.do.queue_undo(ME, undo_id)
-    assert (result.fields["added"], result.fields["skipped"]) == (added, 1 - added)
-    assert "".join(t.unique_id for t in world.player.queue_autoplay) == ("st" if added else "tu")
+    assert (result.fields["added"], result.fields["skipped"]) == ((0, 1) if another else (1, 0))
+    assert [t.unique_id for t in world.player.queue_autoplay] == (["u"] if another else ["s"])
 
 
 async def replaced(world):

@@ -3,7 +3,8 @@
 O escopo é usuário + chave; a impressão guardada junto cobre método, caminho (servidor e rota) e o corpo. A mesma chave
 com outra impressão, ou ainda em andamento, é ``409``: nunca devolve a resposta de outro escopo. Só respostas de sucesso
 são guardadas; um erro (inclusive ``5xx``, que não diz se a escrita ocorreu) libera a chave para a nova tentativa, e a
-versão esperada (CAS) impede que ela grave duas vezes. Uma escrita sem essa versão que parou depois de poder ter gravado fica
+versão esperada (CAS) impede que ela grave duas vezes. A resposta guardada leva dado da pessoa: a vencida sai da memória no prazo, também se
+ninguém usar mais nenhuma chave. Uma escrita sem essa versão que parou depois de poder ter gravado fica
 ``unknown`` até vencer: a repetição é recusada em vez de gravar de novo. No teto global saem primeiro as entradas fechadas.
 """
 
@@ -23,6 +24,9 @@ MAX_KEYS_TOTAL = 2000
 MAX_STORED_BYTES = 32 * 1024
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}", re.ASCII)
 SUCCESS_BELOW = 300
+SWEEP_LEAST_S = 1.0  # entre duas limpezas
+
+Later = Callable[[float, Callable[[], None]], Any]  # chama a função daqui a tantos segundos
 
 
 class Reply(NamedTuple):
@@ -68,8 +72,10 @@ class _Entry:
 
 
 class IdempotencyStore:
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock
+    def __init__(self, clock: Callable[[], float] = time.monotonic, later: Optional[Later] = None) -> None:
+        """``later``: sem ele a vencida só sai da memória quando alguém usa outra chave."""
+        self._clock, self._later = clock, later
+        self._waiting = False  # a próxima limpeza já está marcada
         self._entries: OrderedDict[tuple[str, str], _Entry] = OrderedDict()  # em ordem de criação = de vencimento
         self._user_keys: dict[str, deque[str]] = {}
         self._serial = 0
@@ -88,6 +94,7 @@ class IdempotencyStore:
         self._serial += 1
         self._entries[(user_id, key)] = _Entry(fingerprint, now + TTL_SECONDS, self._serial)
         self._user_keys.setdefault(user_id, deque()).append(key)
+        self._plan_sweep(now)
         return Claim(None, Ticket(user_id, key, self._serial))
 
     def settle(self, ticket: Ticket, reply: Optional[Reply], *, wrote: bool = False) -> None:
@@ -113,6 +120,19 @@ class IdempotencyStore:
         """``hardreset``: descarta tudo, de todos (um pedido que fecha depois não encontra a entrada e não guarda nada)."""
         self._entries.clear()
         self._user_keys.clear()
+
+    def _plan_sweep(self, now: float) -> None:
+        """Marca uma limpeza para quando a mais antiga vence."""
+        if self._later is None or self._waiting or not self._entries:
+            return
+        self._waiting = True
+        self._later(max(next(iter(self._entries.values())).expires_at - now, SWEEP_LEAST_S), self._sweep_on_time)
+
+    def _sweep_on_time(self) -> None:
+        self._waiting = False
+        now = self._clock()
+        self._sweep(now)
+        self._plan_sweep(now)
 
     def _sweep(self, now: float) -> None:
         while self._entries:

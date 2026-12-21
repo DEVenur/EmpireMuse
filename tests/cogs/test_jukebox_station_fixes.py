@@ -525,6 +525,7 @@ async def test_a_station_track_played_through_an_alternative_is_recognized_when_
 
     player.play = play
     player.process_hint = lambda: None
+    player.song_started = lambda track: None
     player.auto_pause = False
     player.loop = "current"  # sem o "Tocando agora" neste teste
     player.controller_mode = True
@@ -778,6 +779,7 @@ async def test_a_fast_failure_of_the_alternative_during_play_still_drops_the_tra
 
     player.play = play
     player.process_hint = lambda: None
+    player.song_started = lambda track: None
     player.auto_pause = False
     player.loop = "current"
     player.controller_mode = True

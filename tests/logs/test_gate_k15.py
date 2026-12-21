@@ -1,7 +1,7 @@
 """Item 7 (P3, gate K15) — (1) todo produtor de ``safe_error_code()`` passa ``extra={"error_code": code}``; (2) o ``logs_loop`` monta as amostras NA THREAD DO LOOP.
 
 (1) Vale para ``_he_log_exception`` (``event_steps``, três caminhos: WARNING, ERROR com ``severity=fault`` e DEBUG de espelhamento) e para
-``log_lavalink_failure`` (``helpers``, usado pelo ``autoqueue_steps``): o registro carrega ``error_code`` igual ao código devolvido quando ele não é
+``log_autoplay_failure`` (``helpers``, usado pelo ``autoqueue_steps``): o registro carrega ``error_code`` igual ao código devolvido quando ele não é
 ``""`` e NÃO tem o atributo quando é ``""``. Ponta a ponta com ``configure_logging`` real: 5 falhas iguais em 60 s não perdem nenhum código.
 (2) Só o ``process_stats`` (psutil) pode rodar em outra thread; iterar ``bot.music.players``/``nodes``/``guilds`` fora do loop quebra com
 "dictionary changed size during iteration". Relógio e ``sleep`` injetados.
@@ -19,7 +19,7 @@ from empiremuse.logs.settings import LogSettings
 from empiremuse.rules.error_code import ERROR_CODE_RE
 from empiremuse.utils.music.models import event_steps, helpers
 from empiremuse.utils.music.models.event_steps import MIRROR_NOT_FOUND_CAUSES, _he_log_exception
-from empiremuse.utils.music.models.helpers import log_lavalink_failure
+from empiremuse.utils.music.models.helpers import log_autoplay_failure
 from tests.logs.apoio import agora_utc, arquivo_do_log, Relogio
 from tests.logs.test_logs_loop_resumo import PYTHON, Bot, Cenario, no_com_stats, pings
 from tests.logs.test_player_events import excecao, jogador
@@ -70,9 +70,9 @@ class TestHeLogException:
         assert ERROR_CODE_RE.fullmatch(codigo) and registro.error_code == codigo and codigo in registro.getMessage()
 
 
-class TestLogLavalinkFailure:
+class TestLogAutoplayFailure:
     def chamar(self):
-        return log_lavalink_failure("Falha ao tocar", message="m", cause="c", severity="common", node="N1")
+        return log_autoplay_failure(RuntimeError("m"), node="N1", severity="common")
 
     def test_the_record_carries_the_returned_code(self, cru):
         codigo = self.chamar()

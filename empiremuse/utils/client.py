@@ -86,6 +86,9 @@ from empiremuse.rules.usage import KIND_PREFIX, KIND_SLASH
 from empiremuse.utils.track_counts import TrackCounts
 from empiremuse.utils.usage import UsageRecorder, usage_of
 from empiremuse.utils.music.audio_sources.deezer import DeezerClient
+from empiremuse.utils.deezer_gate import DeezerGate
+from empiremuse.utils.music.deezer_song import DeezerSongs
+from empiremuse.utils.music.similar_songs import SimilarSongs
 from empiremuse.utils.music.audio_sources.spotify import SpotifyClient
 from empiremuse.utils.music.checks import check_pool_bots
 from empiremuse.utils.music.errors import GenericError, code_suffix, log_unexpected_error
@@ -240,7 +243,7 @@ class BotPool:
     update_watch_task: Optional[asyncio.Task] = None
     usage: Optional[UsageRecorder] = None
     track_counts: Optional[TrackCounts] = None
-    discover: Any = None  # as listas de descobrir da API, quando ela abre com ``PLAYER_DISCOVER``
+    mixes: Any = None  # os mixes da home, montados em segundo plano quando a API abre com ``PLAYER_DISCOVER``
     guild_bans: Optional[GuildBans] = None
     user_bans: Optional[UserBans] = None
     servers: Optional[ServerStore] = None
@@ -327,7 +330,12 @@ class BotPool:
         self.i18n.pool = self
         self.servers = ServerStore(self)
         self.jukebox_panel = JukeboxPanel(self)
+        self.deezer_gate = DeezerGate()  # tudo o que o bot pergunta ao Deezer por conta própria
         self.radio = RadioHub(self)
+        self.deezer_songs = DeezerSongs(self.deezer_gate)  # de um nome para a música do Deezer
+        self.similar_songs = SimilarSongs(
+            self.radio.lastfm, self.deezer_songs
+        )  # parecidas com uma música, para o autoplay
         self.player_control = PlayerControlService(self)  # a única porta que decide as ações do player
         # servidor -> aviso de "sem o principal" já enviado; a validade de 24 h é o limitador único (um aviso por servidor no pool)
         self.join_notices = TTLCache(maxsize=5000, ttl=NOTICE_WINDOW_SECONDS)
@@ -776,6 +784,8 @@ class BotPool:
                 await player_control.aclose()
         except Exception as exc:  # noqa: BLE001 - só o tipo
             logger.warning("Falha ao fechar o serviço do player no encerramento (%s)", type(exc).__name__)
+        if (mixes := getattr(self, "mixes", None)) is not None:  # a montagem em segundo plano dos mixes da home
+            mixes.stop()
         try:  # as capas do player no painel e na Activity, que usam o mesmo processo isolado
             if (player_covers := getattr(self, "player_covers", None)) is not None:
                 await player_covers.aclose()

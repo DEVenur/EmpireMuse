@@ -47,7 +47,7 @@ class ArtistHits:
                 continue
             # o limite é por artista PEDIDO: no Deezer, a lista dele traz participações na música de outros
             songs = build_hits(found, share, share)
-            hits.extend(Hit(0, song.artist, song.title, -place) for place, song in enumerate(songs))
+            hits.extend(Hit(0, song.artist, song.title, -place, song.duration_ms) for place, song in enumerate(songs))
             complete = complete and not listed.stale
             if listed.unknown:
                 unknown.append(artist)

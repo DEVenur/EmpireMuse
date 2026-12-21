@@ -2,6 +2,7 @@
 retomar, economia de recursos, pausar e fechar), só com o nó de mentira."""
 
 import asyncio
+from collections import deque
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -36,8 +37,10 @@ def live(stage, monkeypatch):
     )
     fields.update(paused=False, auto_pause=False, sent_from=None, current=None, current_encoded=None, last_track=None)
     fields.update(last_position=0, last_update=0, loop="current", controller_mode=True, static=False, station=None)
-    fields.update(auto_skip_track_task=None, locked=False, is_closing=False, autoplay=False, radio_mode=None)
-    fields.update(bot=world.bot, queue=world.player.queue, message=None)
+    fields.update(
+        auto_skip_track_task=None, locked=False, is_closing=False, autoplay=False, keep_connected=False, radio_mode=None
+    )
+    fields.update(bot=world.bot, queue=world.player.queue, queue_autoplay=deque(), message=None)
     for name, value in fields.items():
         setattr(player, name, value)
     monkeypatch.setattr(LavalinkPlayer, "process_hint", lambda self: None)

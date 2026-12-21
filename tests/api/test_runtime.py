@@ -92,14 +92,30 @@ def test_as_contas_ligadas_so_ligam_pela_configuracao(pool, config):
         status.server.stop()
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
-    pool.track_counts = TrackCounts(pool, enabled=enabled)
-    status, _ = start(pool)
+@pytest.mark.asyncio
+async def test_descobrir_desligado_deixa_as_cinco_rotas_fora_da_api(pool):
+    pool.track_counts = TrackCounts(pool, enabled=False)
+    status, config = start(pool)
+    try:
+        base = f"http://127.0.0.1:{config['EXTERNAL_PANEL_API_PORT']}/api/v1/discover"
+        for path in ("top", "chart", "similar", "mixes", "mixes/rock"):
+            response = await AsyncHTTPClient().fetch(f"{base}/{path}", raise_error=False)
+            assert response.code == 404, path
+    finally:
+        status.server.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "configured"), [(False, True), (True, False), (True, True)])
+async def test_os_mixes_so_dependem_da_opcao_descobrir(pool, enabled, configured):
+    pool.track_counts, pool.loop = TrackCounts(pool, enabled=enabled), asyncio.get_running_loop()
+    pool.similar_songs = SimpleNamespace(configured=configured)
+    with patch("empiremuse.api.runtime.Mixes.start") as started:
+        status, _ = start(pool)
     try:
         ctx = status.server.request_callback.settings["default_handler_args"]["ctx"]
         assert (ctx.discover is not None) is enabled
-        assert pool.discover is ctx.discover  # por onde o desvínculo do Last.fm limpa "para você"
+        assert started.called is enabled
     finally:
         status.server.stop()
 
@@ -119,7 +135,8 @@ async def test_o_que_a_pessoa_achou_sai_da_memoria_no_prazo_sem_novo_pedido(pool
         status.server.stop()
 
 
-def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(pool):
+@pytest.mark.asyncio
+async def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(pool):
     status, _ = start(pool)
     try:
         idempotency = status.server.request_callback.settings["default_handler_args"]["ctx"].idempotency

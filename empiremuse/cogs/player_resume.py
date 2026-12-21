@@ -243,7 +243,7 @@ class PlayerSession(commands.Cog):
             "failed_tracks": failed_tracks,
             "prefix_info": player.prefix_info,
             "time": disnake.utils.utcnow(),
-            "lastfm_artists": player.lastfm_artists,
+            "lastfm_artists": [],  # sem uso; fica para a versão anterior ler a sessão
             "start_timestamp": player.start_timestamp,
         }
 
@@ -429,6 +429,8 @@ class PlayerSession(commands.Cog):
             # o nó recebe a faixa desta posição, pausada ou não; ``paused`` em memória segue o nó, e a pausa não conta como ouvida
             player.sent_from, player.paused = position, bool(pause)
             await player.node.update_player(player.guild.id, data=data)
+            if player.current is not None:
+                player.song_resumed(player.current)
         else:
             await player.node.update_player(player.guild.id, data=data)
             if player.current:
@@ -736,7 +738,6 @@ class PlayerSession(commands.Cog):
                 player.current_encoded = data.get("current_encoded")
                 player.live_lyrics_enabled = data.get("live_lyrics_status", False)
                 player.mini_queue_enabled = data.get("mini_queue_enabled")
-                player.lastfm_artists = data.get("lastfm_artists")
                 if isinstance(voice_channel, disnake.StageChannel) and voice_channel.id == data["voice_channel"]:
                     # Palco gravado e retomado no mesmo palco: o permanente nunca vai ao palco, então o flag salvo só está ligado por
                     # sessão de palco (2.1.1). Restaura-o com o modelo da sessão, sem ler o global nem agendar a aplicação.
@@ -848,9 +849,10 @@ class PlayerSession(commands.Cog):
         played_tracks, playlists = self.bot.pool.process_track_cls(data["played"], playlists)
         player.played.extend(played_tracks)
         queue_autoplay_tracks, playlists = self.bot.pool.process_track_cls(data.get("queue_autoplay", []))
-        player.queue_autoplay.extend(queue_autoplay_tracks)
+        player.queue_autoplay.extend(queue_autoplay_tracks[:1])  # a versão anterior guardava a lista inteira
         failed_tracks, playlists = self.bot.pool.process_track_cls(data.get("failed_tracks", []), playlists)
         (player.failed_tracks if radio_session else player.queue).extend(failed_tracks)
+        player.rebuild_taste(played_tracks)
 
     @staticmethod
     def _refill_kept_connected(player, *, radio_session: bool) -> None:

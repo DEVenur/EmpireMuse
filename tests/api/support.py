@@ -28,6 +28,8 @@ from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.linked_lists import LinkedLists
 from empiremuse.player.discover import Discover
+from empiremuse.player.mixes import Mixes
+from empiremuse.player.similar import SimilarHome
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import parse_cover_hosts
@@ -187,6 +189,8 @@ class ApiTestCase(AsyncHTTPTestCase):
             playlists=self.make_playlists(),
             linked_accounts=self.make_linked_accounts(),
             discover=Discover(self.pool, self.counts, refs, search.unsafe_links, clock=self.clock),
+            similar=SimilarHome(self.pool),
+            mixes=Mixes(self.pool, wall_clock=self.wall),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)
@@ -207,7 +211,7 @@ class ApiTestCase(AsyncHTTPTestCase):
 
     def make_pool(self):
         bot = SimpleNamespace(application_id=CLIENT_ID, is_ready=lambda: False, get_guild=lambda guild_id: None)
-        return SimpleNamespace(bots=[bot], database=None, last_fm=None)
+        return SimpleNamespace(bots=[bot], database=None, similar_songs=SimpleNamespace(configured=False))
 
     def advance(self, seconds: float) -> None:
         """Avança o relógio monótono do store e o de parede (as datas da resposta seguem os dois)."""

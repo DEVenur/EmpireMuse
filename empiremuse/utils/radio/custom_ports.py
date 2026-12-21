@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import disnake
 
 from empiremuse.rules.radio import Radio
-from empiremuse.rules.radio_shuffle import Track
+from empiremuse.rules.radio_shuffle import Track, track_key
 from empiremuse.rules.radio_station import KIND_ARTISTS, KIND_PLAYLISTS, CustomStation
 from empiremuse.utils.radio.custom_source import (
     REBUILD_BACKOFF_S,
@@ -135,7 +135,11 @@ class CustomRadioPorts(DiscordRadioPorts):
         if cached is not None:
             return _tag(cached, track)
         partial = PartialTrack(
-            title=track.title, author=track.artist, source_name=SOURCE_NAME, requester=self.radio.bot_id
+            title=track.title,
+            author=track.artist,
+            duration=track.duration_ms,
+            source_name=SOURCE_NAME,
+            requester=self.radio.bot_id,
         )
         try:
             await player.resolve_track(partial)
@@ -175,7 +179,7 @@ class CustomRadioPorts(DiscordRadioPorts):
     def sync_current(self) -> None:
         """A faixa que toca é a do player (a adiantada também): o painel mostra ela, não a primeira que o ``play_next`` sorteou."""
         playing = radio_track_of(getattr(self._player(), "current", None))
-        if playing is not None and playing != self.current:
+        if playing is not None and (self.current is None or track_key(playing) != track_key(self.current)):
             self.current = playing
             self.refresh_panel()
 

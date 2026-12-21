@@ -402,6 +402,7 @@ async def heard_to_the_end(world):
 def ready_for_a_hardreset(world, tmp_path, monkeypatch):
     monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
     world.pool.radio = NS(manager=NS(known_radios=lambda: [], stop_radios=AsyncMock()), forget_all=lambda: None)
+    world.pool.similar_songs = world.pool.deezer_songs = NS(forget_all=lambda: None)
     world.pool.user_prefix_cache, world.pool.guild_prefix_cache = {}, {}
 
 
@@ -542,6 +543,7 @@ async def test_a_hidden_song_leaves_at_once_and_stays_out_after_a_restart_and_a_
     await world.counts.hide(target)
     now = [song.item_id for song in await world.counts.top()]
     world.pool.radio = NS(manager=NS(known_radios=lambda: [], stop_radios=AsyncMock()), forget_all=lambda: None)
+    world.pool.similar_songs = world.pool.deezer_songs = NS(forget_all=lambda: None)
     world.pool.user_prefix_cache, world.pool.guild_prefix_cache = {}, {}
     await hard_reset(world.pool, author_id=1)
     wiped = world.docs()

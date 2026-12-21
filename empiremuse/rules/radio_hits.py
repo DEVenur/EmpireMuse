@@ -30,6 +30,7 @@ class Hit(NamedTuple):
     artist: str
     title: str
     score: float
+    duration_ms: int = 0  # 0 = a fonte não diz
 
 
 _WORDS = r"(?<![^\W_])(?:{})(?![^\W_])"
@@ -94,10 +95,19 @@ def song_title(title: str) -> str:
     return _NOISE.sub("", title).strip() or title.strip()
 
 
+def plain_title(title: str) -> str:
+    """O nome da música sem o que diz a gravação: sem parênteses, sufixo ("- Ao Vivo em ...") nem participação."""
+    return _RECORDING.sub("", without_guests(_SUFFIX.sub("", _GROUPED.sub(" ", title).strip()))).strip()
+
+
+def without_guests(text: str) -> str:
+    """O nome (de música ou de artista) sem o "feat. X" do fim."""
+    return _FEATURED.sub("", text)
+
+
 def song_base(title: str) -> str:
-    """A música por trás de um título, para juntar as gravações dela: sem parênteses, sufixo, participação, acento nem pontuação."""
-    plain = _RECORDING.sub("", _FEATURED.sub("", _SUFFIX.sub("", _GROUPED.sub(" ", title).strip())))
-    return fold(plain) or fold(title) or title.casefold()
+    """A música por trás de um título, para juntar as gravações dela: ``plain_title`` sem acento nem pontuação."""
+    return fold(plain_title(title)) or fold(title) or title.casefold()
 
 
 def fold(text: str) -> str:
@@ -106,8 +116,8 @@ def fold(text: str) -> str:
 
 
 def artist_key(name: str) -> str:
-    """O nome de um artista para comparar: "beatles" e "The Beatles", "joao gomes" e "João Gomes", "Jorge e Mateus" e "Jorge & Mateus" são o mesmo."""
-    return fold(_AND.sub(" ", _ARTICLE.sub("", name.strip()))) or name.strip().casefold()
+    """O artista para comparar: "beatles" e "The Beatles", "Jorge e Mateus" e "Jorge & Mateus", "João Gomes feat. X" e "joao gomes" são o mesmo."""
+    return fold(_AND.sub(" ", _ARTICLE.sub("", without_guests(name).strip()))) or name.strip().casefold()
 
 
 def wanted_song(title: str, accepts: Collection[str] = ()) -> bool:
@@ -137,7 +147,7 @@ def build_hits(
     for (artist, _), hit in sorted(songs.items(), key=lambda item: -item[1].score):
         if per.get(artist, 0) < per_artist:
             per[artist] = per.get(artist, 0) + 1
-            kept.append(Track(hit.artist, song_title(hit.title)))
+            kept.append(Track(hit.artist, song_title(hit.title), hit.duration_ms))
     return kept[:limit]
 
 

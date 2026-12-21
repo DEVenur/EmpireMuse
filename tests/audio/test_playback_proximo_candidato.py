@@ -31,7 +31,7 @@ def resolver(results):
             info={"sourceManagers": []},
             partial_providers=["scsearch:{title} - {author}"],
         ),
-        bot=SimpleNamespace(pool=SimpleNamespace(partial_track_cache={})),
+        bot=SimpleNamespace(pool=SimpleNamespace(partial_track_cache={}), user=SimpleNamespace(id=1)),
     )
 
 
@@ -243,3 +243,45 @@ async def test_songs_that_differ_only_in_title_or_in_authors_do_not_share_a_sear
 
     assert songs[0].id == "scsearch:Artist Song"
     assert songs[1].id == "scsearch:{author} {title}".format(**{"author": "Artist", "title": "Song", **change})
+
+
+# ---------------------------------------------------------------------- a gravação certa (T-1104)
+
+BOT, PERSON = 1, 7
+
+
+def found(identifier, title="Song", duration=180_000):
+    row = candidate(identifier)
+    row.title, row.duration = title, duration
+    return row
+
+
+async def resolved(results, *, requester=BOT, title="Song", duration=180_000):
+    track = PartialTrack(title=title, author="Artist", duration=duration, source_name="spotify", requester=requester)
+    await PlayerAutoqueueMixin.resolve_track(resolver(results), track)
+    return track.id
+
+
+@pytest.mark.critical
+@pytest.mark.parametrize("wrong", ["Song (Ao Vivo)", "Song - Karaoke Version", "Song (Cover)"])
+async def test_another_recording_is_passed_over_even_with_the_right_duration(wrong):
+    assert await resolved([found("wrong", wrong), found("right")]) == "right"
+
+
+@pytest.mark.critical
+async def test_a_live_recording_asked_by_title_is_accepted():
+    assert await resolved([found("live", "Song (Ao Vivo)")], title="Song (Ao Vivo)") == "live"
+
+
+@pytest.mark.critical
+@pytest.mark.parametrize(
+    ("results", "bot_plays"),
+    [
+        ([found("live", "Song (Live)")], None),
+        ([found("loop", duration=3_600_000)], None),
+        ([found("clip", duration=230_000), found("radio", duration=165_000)], "radio"),
+    ],
+)
+async def test_without_a_good_candidate_the_bot_plays_nothing_wrong_and_a_person_gets_the_first(results, bot_plays):
+    assert await resolved(results) == bot_plays
+    assert await resolved(results, requester=PERSON) == results[0].id
