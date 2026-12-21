@@ -238,8 +238,10 @@ class PlaylistPlayHandler(PlaylistsHandler):
         if refused := await self.ctx.pool.player_control.may_enqueue(self.actor(), tracks, **asdict(placement)):
             return refused
         self.still_here()
-        unsafe = await self.ctx.player_search.unsafe_links(track.uri for track in tracks)
+        unsafe = await self.ctx.player_search.unsafe_links(self.user_id, (track.uri for track in tracks))
         self.still_here()
+        if isinstance(unsafe, Refused):
+            return unsafe
         safe = [track for track in tracks if track.uri not in unsafe]
         if not safe:
             return Refused("url_refused")
