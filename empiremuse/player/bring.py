@@ -11,9 +11,8 @@ from typing import Any, Optional, Union
 
 import disnake
 
-from empiremuse.player.call import Call, bot_channel, voice_channel
+from empiremuse.player.call import Call, bot_channel, read_guild_data, voice_channel
 from empiremuse.player.results import Actor, Refused
-from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.errors import GenericError
 
 STAGE_JOIN_TRIES = 5
@@ -96,7 +95,10 @@ async def bring_player(
     if not checked:
         if is_radio_only(bot) or (player is None and bot_channel(bot, guild_id) is not None):
             return Refused("no_free_bot")
-        guild_data = await bot.get_data(guild_id, db_name=DBModel.guilds)
+        try:
+            guild_data = await read_guild_data(bot, guild_id)
+        except TimeoutError:
+            return Refused("bot_unavailable")
         if refused := join_refusal(bot, guild, voice, guild_data):
             return refused
         if player is None:

@@ -15,6 +15,7 @@ from empiremuse.i18n.payload import fit_payload
 from empiremuse.logs.webhook import minimal_embed, minimal_report_text
 from empiremuse.player.control_lock import ControlLock
 from empiremuse.player.queue_rules import Undo
+from empiremuse.player.requests import RequestBook
 from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.rules.voice_status import DEFAULT_VOICE_TEMPLATE
@@ -86,6 +87,7 @@ class LavalinkPlayer(
         self.dj: set = set()  # a promoção automática de quem agiu numa call sem DJ
         self.named_dj: set = set()  # os nomeados por ``/add_dj``: DJ de verdade (núcleo 4b)
         self.queue_undo: Optional[Undo] = None  # a volta da última limpeza, remoção ou troca da fila; só memória
+        self.requests = RequestBook()  # os pedidos que esperam o DJ (``queue_approval``); só memória
         self.control_lock = ControlLock()  # toda ação de uma pessoa roda sob ele; sempre antes do ``radio_lock``
         # Modo rádio da Jukebox (T-434 J2a): só memória, nunca gravado. NUNCA ``radio_id`` (esse é o player da rádio 24 h, §0.1).
         self.radio_mode: Any = None  # ``jukebox_radio.RadioMode`` enquanto toca o ao vivo

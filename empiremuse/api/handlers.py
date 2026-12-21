@@ -42,6 +42,7 @@ FEATURES = [
     "member-favorites",
     "player",
     "player-actions",
+    "player-approval",
 ]
 PLAYLISTS_FEATURE = "player-playlists"  # só com ``USER_PLAYLISTS`` ligada
 STATUS_NAME_MAX = 80  # ``str(bot.user)`` aparado: o nome é texto externo para quem consome

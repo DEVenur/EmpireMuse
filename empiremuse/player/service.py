@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable, Optional
@@ -36,18 +36,27 @@ from empiremuse.player.authority import (
     real_dj,
     seek_door,
 )
-from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
+from empiremuse.player.call import (
+    Call,
+    Place,
+    call_has_dj,
+    look,
+    others_in_queue,
+    read_guild_data,
+    read_standing,
+    resolve_call,
+)
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
 from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import QueueOps, confirm_leaving
 from empiremuse.player.radio_ops import RadioOps
+from empiremuse.player.requests import Asking, RequestOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
 from empiremuse.serialization.session import MAX_DJ
-from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -110,6 +119,7 @@ SPECS = {
     "queue_rotate": Spec(needs_song=False, locked=True, on_song=False),
     "queue_reverse": Spec(needs_song=False, on_song=False),
     "queue_undo": Spec(needs_song=False, locked=True, on_song=False),
+    "request_decide": Spec(needs_song=False, on_song=False),  # o intervalo é o das ações, na API (tabela I2)
 }
 PASSED_TEXT = {
     EndAction.SKIP: "legacy.skip.vote_passed",
@@ -164,14 +174,23 @@ def nothing_on(player: Any) -> bool:
     return player.current is None and not player.queue and not in_radio(player)
 
 
-class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
-    def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
+class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
+    def __init__(
+        self,
+        pool: BotPool,
+        *,
+        now: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
         self.pool = pool
         self.now = now
+        self.wall = wall
+        self.sleep = sleep
         self._in_flight: set[tuple[int, int]] = set()
+        self._asking: set[Asking] = set()
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
         self.preparing = Preparing(now, self.creating)
-        self._admitted: dict[Hashable, float] = {}  # pedido que já gastou o intervalo do ``enqueue`` -> até quando vale
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
         self._closed = False
@@ -203,14 +222,14 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         self,
         actor: Actor,
         op: str,
-        body: Callable[[Ctx], Awaitable[Any]],
+        body: Callable[[Ctx], Awaitable[Result]],
         *,
         expected_track: Optional[str] = None,
         expected_queue: Optional[str] = None,
         on_wait: OnWait = None,
         found: Optional[Call | str] = None,
-    ) -> Any:
-        """Tudo o que uma ação confere antes de ``body``, com o lock. ``body`` que devolve ``None`` não mudou nada."""
+    ) -> Result:
+        """Tudo o que uma ação confere antes de ``body``, com o lock."""
         spec = SPECS[op]
         found = found or resolve_call(
             self.pool, actor.user_id, actor.guild_id, bot_id=actor.bot_id, bot_away=spec.bot_away
@@ -265,7 +284,10 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         place = self._as_seen(call, actor, spec, expected_track, expected_queue)
         if isinstance(place, Refused):
             return place
-        guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
+        try:
+            guild_data = await read_guild_data(call.bot, call.guild_id)
+        except TimeoutError:
+            return Refused("bot_unavailable")  # banco lento: nada foi feito, e o lock não fica preso à espera dele
         # de novo, contra o que a pessoa viu: tudo pode ter mudado enquanto o servidor era lido
         place = self._as_seen(call, actor, replace(spec, on_song=False), None, expected_queue)
         if isinstance(place, Refused):

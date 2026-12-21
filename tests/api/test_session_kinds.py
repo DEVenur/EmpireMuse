@@ -26,6 +26,7 @@ BOTH = {
     "/player/stream",
     "/player/actions",
     "/player/queue",
+    "/player/requests/123456789012345678",
     "/player/engines",
     "/player/search",
     "/player/resolve",
