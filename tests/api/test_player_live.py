@@ -204,6 +204,22 @@ async def test_an_id_does_not_open_again_after_the_tab_closed():
     assert panel.got(sub) == [{"type": "detached", "reason": "session_ended"}]
 
 
+async def test_the_connection_closes_at_the_limit_of_ids_and_never_takes_an_old_one(monkeypatch):
+    monkeypatch.setattr(live, "MAX_USED_IDS", 2)
+    _, panel, old = await watching()
+    panel.say(type="unsubscribe", sub=old)
+    panel.open(panel.login(2))
+    await panel.tick()
+    panel.open(panel.login(3))
+    panel.open(panel.login(1), old)
+
+    with pytest.raises(LinkClosed) as closed:
+        await panel.tick()
+
+    assert closed.value.code == live.CLOSE_TRY_AGAIN
+    assert old not in panel.link.subs
+
+
 async def test_a_tab_closed_while_a_message_leaves_gets_nothing_more():
     world = LiveWorld((1, 2))
     panel = Panel(world.pool)
@@ -708,6 +724,25 @@ async def test_the_clock_still_goes_out_after_a_section_that_failed():
 
     assert failed == []
     assert panel.got(sub)[0]["clock"]["position_ms"] >= 90_000
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        (lambda world: (world.leave(2), world.people.pop(2)), (None, None)),
+        (lambda world: setattr(world.people[2], "display_name", "Novo"), ("Novo", "avatar-2")),
+        (lambda world: setattr(world.people[2], "avatar", NS(key="outro")), ("Pessoa 2", "outro")),
+    ],
+)
+async def test_the_queue_goes_out_again_when_who_asked_changes(change, shown):
+    world, panel, sub = await watching(queue=[tune("b", 2)])
+    change(world)
+    await panel.tick()
+    await panel.tick()
+
+    (patch,) = [message for message in panel.got(sub) if "queue" in message]
+    person = patch["queue"]["items"][0]["requester"]
+    assert (person["id"], person["name"], person["avatar"]) == ("2", *shown)
 
 
 async def test_two_thousand_songs_are_read_once_per_queue_version(monkeypatch):
