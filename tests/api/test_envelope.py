@@ -94,6 +94,7 @@ class MetaHealthTest(ApiTestCase):
                 "idempotency-key",
                 "status",
                 "member-favorites",
+                "player",
             ],
         }
         assert SERVICE_KEY not in response.body.decode()

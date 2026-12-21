@@ -9,6 +9,7 @@ from empiremuse.player.authority import (
     control_power,
     end_door,
     may_name_dj,
+    radio_back,
     real_dj,
     seek_door,
 )
@@ -112,3 +113,21 @@ def test_nobody_is_promoted_while_the_call_already_has_a_dj():
 def test_seek_moves_directly_or_counts_as_a_skip_vote_near_the_end(who, restricted, near, expected):
     standing = ACTORS[who]._replace(restricted=restricted)
     assert seek_door(standing, near_end=near, call_has_dj=True) is expected
+
+
+@pytest.mark.critical
+@pytest.mark.parametrize(
+    ("standing", "leave_radio", "code"),
+    [
+        (Standing(dj_role=True), False, "radio_confirm_required"),
+        (Standing(dj_role=True, restricted=True), True, None),
+        (NOBODY, False, None),  # vota, sem confirmar
+        (Standing(requester=True, restricted=True), True, "forbidden"),
+    ],
+)
+def test_back_on_the_radio(standing, leave_radio, code):
+    door = end_door(EndAction.BACK, standing, others_in_queue=False)
+
+    refused = radio_back(standing, door, playing=True, queued=False, leave_radio=leave_radio)
+
+    assert (refused.code if refused else None) == code

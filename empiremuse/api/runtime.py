@@ -121,6 +121,8 @@ def start_external_api(
         )
         return ExternalApiStatus(blocked=True)
     register_user_listeners(state.session_store, ctx)  # só com o listener aberto
+    # a tela ao vivo vê cada ação sem esperar o próximo segundo
+    pool.player_control.add_change_listener(ctx.live_links.poke)
     pool.panel_api_server = server
     logger.info("API do painel externo ativa em %s:%d (/api/v1).", settings.bind, settings.port)
     return ExternalApiStatus(server=server, panel_url=settings.base_url)

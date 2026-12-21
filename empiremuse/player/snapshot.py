@@ -11,9 +11,9 @@ from itertools import islice
 from typing import Any, NamedTuple, Optional
 from urllib.parse import urlsplit
 
-from empiremuse.player.authority import Door, EndAction, Standing, control_power, end_door, real_dj
+from empiremuse.player.authority import Door, EndAction, Standing, control_power, end_door, radio_back, real_dj
 from empiremuse.player.call import Call, call_has_dj, read_standing
-from empiremuse.player.service import PlayerControlService, in_radio, track_id_of
+from empiremuse.player.service import in_radio, track_id_of
 from empiremuse.player.votes import call_listeners, nothing_before
 from empiremuse.rules.skip_vote import Action, eligible_voters, recount, tally, votes_needed
 from empiremuse.rules.text import clean_legacy_text, has_control_or_format, stored_text, visible_text
@@ -226,23 +226,14 @@ def common_sections(pool: Any, scene: Scene) -> dict[str, Any]:
 # ---------------------------------------------------------------------- por pessoa
 
 
-class _RadioAsk(NamedTuple):
-    """O que a porta do ``back`` no modo rádio lê do pedido."""
-
-    player: Any
-    standing: Standing
-    track_id: Optional[str]
-
-
 def _back(scene: Scene, standing: Standing, control: bool, words: dict[Door, str]) -> str:
     player, radio = scene.player, in_radio(scene.player)
     if nothing_before(player):  # recomeçar a música: regra de DJ
         return "direct" if control and player.current is not None and not radio else "no"
     door = end_door(EndAction.BACK, standing, others_in_queue=False)
-    if radio:
-        ask = _RadioAsk(player, standing, track_id_of(player))
-        if PlayerControlService._radio_back(ask, door, leave_radio=True) is not None:  # type: ignore[arg-type]
-            return "no"
+    playing, queued = player.current is not None, bool(player.queue)
+    if radio and radio_back(standing, door, playing=playing, queued=queued, leave_radio=True) is not None:
+        return "no"
     return words[door]
 
 

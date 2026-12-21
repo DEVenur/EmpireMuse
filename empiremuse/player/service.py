@@ -31,6 +31,7 @@ from empiremuse.player.authority import (
     end_door,
     may_name_dj,
     near_end,
+    radio_back,
     real_dj,
     seek_door,
 )
@@ -38,8 +39,6 @@ from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_que
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
-from empiremuse.rules.radio_mode import Actor as RadioActor
-from empiremuse.rules.radio_mode import Decision, PlayerState, Target, gate
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
 from empiremuse.serialization.session import MAX_DJ
 from empiremuse.utils.db import DBModel
@@ -138,6 +137,18 @@ class PlayerControlService:
         self._in_flight: set[tuple[int, int]] = set()
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
         self._tasks: set[asyncio.Task] = set()
+        self._listeners: list[Callable[[], Any]] = []
+
+    def add_change_listener(self, listener: Callable[[], Any]) -> None:
+        """``listener`` é chamado, sem argumentos, depois de cada ação ou voto que mudou um player, com o lock dele já livre."""
+        self._listeners = [*self._listeners, listener]
+
+    def _changed(self) -> None:
+        for listener in self._listeners:
+            try:
+                listener()
+            except Exception:  # noqa: BLE001 - a ação já foi feita: quem ouve não a desfaz nem cala os outros
+                logger.exception("Falha ao avisar a mudança do player")
 
     # ------------------------------------------------------------------ portas
 
@@ -159,14 +170,22 @@ class PlayerControlService:
         if key in self._in_flight:
             return Refused("busy", {"reason": "in_flight"})
         self._in_flight.add(key)
+        acted = False
         try:
             async with self._hold(found.player, on_wait):
                 ctx = await self._inside(found, actor, spec, expected_track, expected_queue)
-                return ctx if isinstance(ctx, Refused) else await body(ctx)
+                if isinstance(ctx, Refused):
+                    return ctx
+                acted = True  # vale também se a resposta falhar: o efeito é feito mesmo assim
+                result = await body(ctx)
+                acted = not isinstance(result, Refused)
+                return result
         except LockBusy:
             return Refused("busy", {"reason": "lock"})
         finally:
             self._in_flight.discard(key)
+            if acted:
+                self._changed()
 
     @asynccontextmanager
     async def _hold(self, player: Any, on_wait: OnWait = None) -> AsyncIterator[None]:
@@ -449,8 +468,11 @@ class PlayerControlService:
         if player.control_lock.busy:
             player.control_lock.recount_pending = True
             return
+        before = player.votes
         async with self._hold(player):
             await self._settle_locked(player)
+        if player.votes != before:
+            self._changed()
 
     async def settle_all(self, players: Iterable[Any]) -> None:
         """O shard voltou: refaz a conta de cada player com votos abertos. A falha de um vai ao log e não segura os outros."""
@@ -541,23 +563,20 @@ class PlayerControlService:
                 ctx.fields["restart"] = True  # recomeçar não termina a música: regra de DJ
                 return await self._dj_rule(ctx, announce, lambda: effects.restart(player))
             door = end_door(EndAction.BACK, ctx.standing, others_in_queue=False)
-            if radio and (refused := self._radio_back(ctx, door, leave_radio)):
+            if radio and (
+                refused := radio_back(
+                    ctx.standing,
+                    door,
+                    playing=ctx.track_id is not None,
+                    queued=bool(player.queue),
+                    leave_radio=leave_radio,
+                )
+            ):
                 return refused  # decidido com a rádio ainda tocando
             ctx.fields["track"] = back_target(player)
             return await self._end_or_vote(ctx, EndAction.BACK, door, announce, ui)
 
         return await self._guarded(actor, "back", body, expected_track=expected_track, on_wait=on_wait)
-
-    @staticmethod
-    def _radio_back(ctx: Ctx, door: Door, leave_radio: bool) -> Optional[Refused]:
-        """O ``back`` no modo rádio: o DJ de verdade confirma antes; quem a porta da rádio nega (modo restrito) é recusado; os outros
-        votam sem confirmação e a rádio toca até a votação passar."""
-        if door is Door.DIRECT:
-            return None if leave_radio else Refused("radio_confirm_required")
-        standing = ctx.standing
-        state = PlayerState(playing=ctx.track_id is not None, queued=bool(ctx.player.queue), radio=True)
-        decision = gate(RadioActor(is_dj=standing.creator, restricted=standing.restricted), state, Target.LEAVE)
-        return Refused("forbidden", {"reason": "restricted"}) if decision.decision is Decision.DENY else None
 
     async def stop(
         self,
