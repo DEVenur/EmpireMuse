@@ -8,7 +8,7 @@ Um gênero junta duas listas, cada uma com a popularidade de agora (``rank``) qu
 De um artista digitado: o de mesmo nome com mais fãs (``search/artist``) e as mais tocadas dele. As participações ficam: há quem quase só tenha sucesso
 assim (MC Ryan SP tem 6 músicas próprias entre as 40 maiores). Quem junta os artistas de uma estação é ``artist_hits.py``.
 
-Balde, cache, corpo e log: ``track_feed.py``. O texto de fora passa por ``clean_title``.
+Taxa, descanso e log: ``utils/deezer_gate.py``. Cache: ``track_feed.py``. O texto de fora passa por ``clean_title``.
 """
 
 from __future__ import annotations
@@ -17,15 +17,16 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from empiremuse.rules.radio_genres import Genre, chart_strangers, neighbour_charts
-from empiremuse.rules.radio_hits import GENRE_PER_ARTIST, GENRE_POOL_MAX, Hit, artist_key, build_hits, of_genre
+from empiremuse.rules.radio_hits import GENRE_PER_ARTIST, GENRE_POOL_MAX, Hit, build_hits, of_genre
 from empiremuse.rules.radio_station import normalize_name
 from empiremuse.rules.text import clean_title
+from empiremuse.utils.deezer_gate import REFRESH_WAIT_S, DeezerDown, most_known_artist
 from empiremuse.utils.radio.track_feed import TEXT_LIMIT, FeedResult, FeedUnavailable, Listed, Row, TrackFeed
+from empiremuse.utils.turns import Turn
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
 
-DEEZER_URL = "https://api.deezer.com/"
 ARTIST_LIMIT = 25  # pedidas por artista: sobra para tirar as versões repetidas e as participações
 CHART_LIMIT = 100
 TYPED_ARTIST_LIMIT = 40  # estação de artistas: até 20 de cada
@@ -57,21 +58,20 @@ def _parse(items: object) -> list[Row]:
 
 
 class DeezerFeed(TrackFeed):
-    source = "Deezer"
-    unavailable = busy = DeezerUnavailable
-
     def __init__(self, pool: BotPool, *, fetch: Fetch | None = None, **clocks: Any) -> None:
         super().__init__(pool, **clocks)
-        self._fetch = fetch or self._http_json
+        self._fetch = fetch or self._from_gate
 
-    async def _http_json(self, path: str, params: dict[str, str]) -> Mapping[str, Any]:
-        return await self._get_json(DEEZER_URL + path, params)
+    async def _from_gate(self, path: str, params: dict[str, str]) -> Mapping[str, Any]:
+        try:
+            return await self.pool.deezer_gate.ask(path, params, Turn.REFRESH, REFRESH_WAIT_S)
+        except DeezerDown:
+            raise DeezerUnavailable from None
 
     async def _hits(self, key: str, path: str, limit: int) -> tuple[list[Hit], bool]:
         """``(músicas, de agora)``: falso no segundo = o Deezer falhou e esta é a última lista boa."""
 
         async def load() -> Listed:
-            await self._take()
             data = await self._fetch(path, {"limit": str(limit)})
             rows = _parse(data.get("data"))
             if not rows:  # o Deezer responde 200 também no erro (limite, id que sumiu): a última lista boa não pode ser trocada por nada
@@ -85,19 +85,12 @@ class DeezerFeed(TrackFeed):
         """O artista de mesmo nome com mais fãs; ``None`` = o Deezer respondeu e não tem ninguém com esse nome."""
 
         async def load() -> Listed:
-            await self._take()
             data = await self._fetch("search/artist", {"q": name, "limit": str(NAMES_LIMIT)})
             found = data.get("data")
             if not isinstance(found, list):  # 200 com ``error``
                 raise DeezerUnavailable
-            same = [
-                (_number(item.get("nb_fan")) or 0, artist_id)
-                for item in found
-                if isinstance(item, Mapping)
-                and (artist_id := _number(item.get("id"))) is not None
-                and artist_key(str(item.get("name"))) == artist_key(name)
-            ]
-            return Listed([[max(same)[1]]]) if same else Listed([], unknown=True)
+            artist_id = most_known_artist(found, name)
+            return Listed([[artist_id]]) if artist_id is not None else Listed([], unknown=True)
 
         listed = await self._rows(f"deezer2:name:{normalize_name(name)}", load)
         if listed.rows:

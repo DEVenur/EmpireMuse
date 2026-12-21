@@ -2,7 +2,7 @@
 e as parecidas com uma música (``track.getSimilar``), para o autoplay.
 
 Quem junta os artistas de uma estação, e pergunta ao Deezer o que daqui não veio, é ``artist_hits.py``. O balde é separado do scrobble (os
-termos do Last.fm proíbem chamadas contínuas várias vezes por segundo). Cache, corpo e log: ``track_feed.py``. Tudo daqui divide o mesmo balde, na ordem de ``Turn``.
+termos do Last.fm proíbem chamadas contínuas várias vezes por segundo): 1 por segundo, rajada de 3, na ordem de ``Turn``. Cache: ``track_feed.py``.
 
 **Desligado:** com a conta recusada (``ACCOUNT_ERRORS``; desde 2026-12-01 o Last.fm recusa toda leitura sem conta paga) nada é perguntado por
 ``OFF_S``; depois, a próxima pergunta de verdade é o teste. Fica só na memória: um reinício pergunta uma vez. O scrobble não passa por aqui.
@@ -10,18 +10,23 @@ termos do Last.fm proíbem chamadas contínuas várias vezes por segundo). Cache
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
+
+import aiohttp
 
 from empiremuse.rules.group_taste import Similar
 from empiremuse.rules.radio_hits import Hit
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.radio_station import normalize_name
 from empiremuse.rules.text import clean_title
-from empiremuse.utils.radio.track_feed import BUCKET_WAIT_S, TEXT_LIMIT, FeedUnavailable, Listed, Row, TrackFeed
-from empiremuse.utils.turns import Turn
+from empiremuse.utils.bounded_json import read_json
+from empiremuse.utils.radio.track_feed import TEXT_LIMIT, FeedUnavailable, Listed, Row, TrackFeed
+from empiremuse.utils.turns import TokenBucket, Turn, Turns
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -29,6 +34,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LASTFM_URL = "https://ws.audioscrobbler.com/2.0/"
+RATE_PER_S = 1.0
+BURST = 3.0
+BUCKET_WAIT_S = 30.0
+REQUEST_TIMEOUT_S = 10
 ARTIST_LIMIT = 40  # pedidas por artista: sobra para tirar as versões repetidas
 SIMILAR_LIMIT = 30
 ERROR_NOT_FOUND = 6  # "The artist you supplied could not be found" e "Track not found"
@@ -95,13 +104,19 @@ def _parse(items: object) -> list[Row]:
 
 
 class LastFmFeed(TrackFeed):
-    source = "Last.fm"
-    unavailable = LastFmUnavailable
-    busy = LastFmBusy
-
-    def __init__(self, pool: BotPool, *, fetch: Fetch | None = None, **clocks: Any) -> None:
-        super().__init__(pool, **clocks)
+    def __init__(
+        self,
+        pool: BotPool,
+        *,
+        fetch: Fetch | None = None,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        super().__init__(pool, clock=clock)
         self._fetch = fetch or self._http_json
+        self._monotonic = monotonic
+        self._turns = Turns(TokenBucket(RATE_PER_S, BURST, clock=monotonic), sleep=sleep, monotonic=monotonic)
         self._off = False
         self._off_until = 0.0
 
@@ -118,13 +133,24 @@ class LastFmFeed(TrackFeed):
         return str(key)
 
     async def _http_json(self, params: dict[str, str]) -> Mapping[str, Any]:
-        return await self._get_json(LASTFM_URL, {**params, "api_key": self._api_key(), "format": "json"})
+        query = {**params, "api_key": self._api_key(), "format": "json"}
+        try:
+            data = await read_json(LASTFM_URL, query, REQUEST_TIMEOUT_S)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as error:
+            logger.warning(
+                "Last.fm não respondeu (%s)", type(error).__name__
+            )  # a mensagem traz a URL, com a chave (R-12)
+            raise LastFmUnavailable from None
+        if not isinstance(data, Mapping):
+            raise LastFmUnavailable
+        return data
 
     async def _call(
         self, params: dict[str, str], turn: Turn = Turn.REFRESH, wait_s: float = BUCKET_WAIT_S
     ) -> Mapping[str, Any]:
         self._refuse_if_off()
-        await self._take(turn, wait_s)
+        if not await self._turns.take(turn, wait_s):
+            raise LastFmBusy
         self._refuse_if_off()  # outra pergunta pode ter achado a conta recusada durante a espera
         if self._off:
             self._off_until = self._monotonic() + PROBE_S

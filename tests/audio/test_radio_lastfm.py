@@ -7,15 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from empiremuse.utils.radio import track_feed
+from empiremuse.utils import bounded_json
 from empiremuse.utils.radio.lastfm_feed import (
     ARTIST_LIMIT,
+    BURST,
     OFF_S,
     LastFmFeed,
     LastFmMissing,
     LastFmUnavailable,
 )
-from empiremuse.utils.radio.track_feed import BURST, FRESH_S, STALE_S
+from empiremuse.utils.radio.track_feed import FRESH_S, STALE_S
 from tests.persistence.test_radio_store import FakeDb
 
 pytestmark = pytest.mark.critical
@@ -30,6 +31,7 @@ class Clock:
 
     async def sleep(self, seconds):
         self.now += seconds
+        await asyncio.sleep(0)
 
 
 def artist_page(*pairs):
@@ -197,7 +199,7 @@ def _serve(monkeypatch, response):
         async def __aexit__(self, *exc):
             return False
 
-    monkeypatch.setattr(track_feed.aiohttp, "ClientSession", Session)
+    monkeypatch.setattr(bounded_json.aiohttp, "ClientSession", Session)
 
 
 @pytest.mark.regression
@@ -213,7 +215,7 @@ async def test_a_too_deeply_nested_body_is_unavailable_not_a_crash(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_body_over_the_limit_is_refused_without_reading_the_rest(monkeypatch):
-    response = _Response(b'{"a": "', b"x" * track_feed.MAX_BODY, b'"}', b" ")
+    response = _Response(b'{"a": "', b"x" * bounded_json.MAX_BODY, b'"}', b" ")
     _serve(monkeypatch, response)
 
     with pytest.raises(LastFmUnavailable):
@@ -269,13 +271,8 @@ class TestOff:
                 await asyncio.sleep(0)
                 return await super().__call__(params)
 
-        async def sleep(seconds):
-            w.clock.now += seconds
-            await asyncio.sleep(0)
-
         calls = Slow(*before, {"error": 33})
         w = make(calls)
-        w.feed._sleep = sleep
         for number in range(len(before)):
             await asyncio.gather(w.feed.artist_hits(f"antes {number}"), return_exceptions=True)
         w.clock.now += OFF_S if len(before) == 1 else 0

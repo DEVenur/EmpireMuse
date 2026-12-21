@@ -53,9 +53,6 @@ class DeezerClient:
     async def get_user_info(self, user_id: int):
         return await self.request(path=f"user/{user_id}")
 
-    async def get_artist_radio_info(self, artist_id):
-        return (await self.request(path=f"artist/{artist_id}/radio"))["data"]
-
     async def track_search(self, query):
         return await self.request(path="search", params={"q": quote(query)})
 

@@ -38,7 +38,7 @@ class World:
         pool = SimpleNamespace(database=FakeDb(), last_fm=SimpleNamespace(api_key=key) if key else None)
         clocks = {"clock": self.clock, "sleep": self.sleep, "monotonic": self.clock}
         self.artists = ArtistHits(
-            LastFmFeed(pool, fetch=self.ask_lastfm, **clocks), DeezerFeed(pool, fetch=self.ask_deezer, **clocks)
+            LastFmFeed(pool, fetch=self.ask_lastfm, **clocks), DeezerFeed(pool, fetch=self.ask_deezer, clock=self.clock)
         )
 
     def clock(self):

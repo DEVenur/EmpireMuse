@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import random
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from empiremuse.player.votes import call_listeners
 from empiremuse.rules.group_taste import Taste, drop_song, forget_person, group_of, refuse, song_played
+from empiremuse.rules.song_names import SongKey, song_key
 from empiremuse.utils.music.models.helpers import logger
-from empiremuse.utils.music.models.next_song import Choice, choose_song, names_of, song_of, title_of
+from empiremuse.utils.music.models.next_song import Choice, choose_song, chosen_by_bot, names_of, song_of, title_of
 
 
 class PlayerTasteMixin:
     taste: Taste = Taste()
+    asked_tracks: Mapping[
+        SongKey, Any
+    ] = {}  # as faixas de ``taste.asked``: ``played`` só guarda 20, e o pedido continua valendo depois
     taste_rng: random.Random = random.Random()  # o sorteio; os testes põem um com semente
     _suggestion_task: asyncio.Task | None = None
     _suggested_for: frozenset[int] = frozenset()  # o grupo para quem a próxima foi escolhida
@@ -36,9 +40,13 @@ class PlayerTasteMixin:
     def _remember(self: Any, track: Any) -> None:
         if (names := names_of(track)) is None:
             return
-        chosen_by_bot = track.autoplay or track.requester == self.bot.user.id
-        asked_by = None if chosen_by_bot or song_of(track) is None else track.requester
+        asked_by = None if chosen_by_bot(self, track) or song_of(track) is None else track.requester
         self.taste = song_played(self.taste, names, asked_by if isinstance(asked_by, int) else None)
+        self._keep_asked({**self.asked_tracks, song_key(names): track})
+
+    def _keep_asked(self: Any, tracks: Mapping[SongKey, Any]) -> None:
+        asked = {song_key(entry.song) for entry in self.taste.asked}
+        self.asked_tracks = {key: track for key, track in tracks.items() if key in asked}
 
     def song_started(self: Any, track: Any) -> None:
         """Uma música começou: entra na memória e, com a fila vazia, a próxima é escolhida agora."""
@@ -57,7 +65,7 @@ class PlayerTasteMixin:
 
     def rebuild_taste(self: Any, tracks: Iterable[Any]) -> None:
         """Depois de um reinício: a memória refeita com o que a sessão guarda, da mais velha para a mais nova. As recusas se perdem."""
-        self.taste = Taste()
+        self.taste, self.asked_tracks = Taste(), {}
         for track in tracks:
             self._remember(track)
 
@@ -65,11 +73,12 @@ class PlayerTasteMixin:
         """O apagamento de dados da pessoa: o que ela pediu deixa de contar."""
         if any(entry.user_id == user_id for entry in self.taste.asked):
             self.taste = forget_person(self.taste, user_id)
+            self._keep_asked(self.asked_tracks)
             self.renew_suggestion()
 
     def forget_taste(self: Any) -> None:
         self.drop_suggestion()
-        self.taste = Taste()
+        self.taste, self.asked_tracks = Taste(), {}
 
     # ------------------------------------------------------------------ recusas
 
@@ -79,6 +88,7 @@ class PlayerTasteMixin:
         if track is None or not 0 <= self.position * 2 < track.duration:
             return
         self.taste = refuse(self.taste, title_of(track))
+        self._keep_asked(self.asked_tracks)
         self.drop_suggestion()
 
     def refuse_suggestions(self: Any, tracks: Iterable[Any]) -> None:
