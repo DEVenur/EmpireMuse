@@ -438,6 +438,7 @@ class JukeboxRadio(JukeboxStationMixin):
         """Para o que toca e leva o player ao nó LOCAL (o relay só atende o Lavalink deste host, R-8)."""
         if player.current is not None:
             await player.stop()  # o fim (STOPPED) é consumido pelo modo rádio: nada de próxima música
+            player.votes = SongVotes()  # os que chegaram durante a parada eram do que tocava
         if player.node is None or player.node.identifier != LOCAL_NODE:
             local_node(player.bot)
             await player.change_node(LOCAL_NODE)
@@ -503,8 +504,7 @@ class JukeboxRadio(JukeboxStationMixin):
     @staticmethod
     def _bump(player: Any) -> None:
         player.radio_epoch += 1
-        if player.current is None:
-            player.votes = SongVotes()  # sem música carregada, só isto separa os votos desta rádio dos da próxima
+        player.votes = SongVotes()  # os votos de uma rádio não valem para o que toca depois dela
 
     @staticmethod
     def _cancel_tasks(mode: RadioMode) -> None:
@@ -607,6 +607,7 @@ class JukeboxRadio(JukeboxStationMixin):
         player.last_track = None  # o fim (STOPPED) do ao vivo não leva a faixa ao histórico (m1)
         with suppress(Exception):
             await player.stop()  # o pedido segue e toca no lugar do ao vivo
+        player.votes = SongVotes()  # os que chegaram durante a parada eram da rádio
 
     async def leave_for_back(self, player: Any, still_valid: Callable[[], bool] = lambda: True) -> None:
         """O ``back`` já decidido pelo ``PlayerControlService`` (DJ ou votação que passou), que segura o ``control_lock``: sai de R sem outra

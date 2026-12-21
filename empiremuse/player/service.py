@@ -153,6 +153,11 @@ def in_radio(player: Any) -> bool:
     return getattr(player, "radio_mode", None) is not None
 
 
+def nothing_on(player: Any) -> bool:
+    """Sem música, sem fila e fora do modo rádio (a rádio que ainda abre já conta como tocando): parar não tira nada de ninguém."""
+    return player.current is None and not player.queue and not in_radio(player)
+
+
 class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
     def __init__(self, pool: BotPool, *, now: Callable[[], float] = time.monotonic) -> None:
         self.pool = pool
@@ -632,7 +637,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         async def body(ctx: Ctx) -> Result:
             player = ctx.player
             away = ctx.call.channel_id is None  # o bot fora da call: regra de DJ, sem voto e sem promoção
-            if away or (player.current is None and not player.queue):
+            if away or nothing_on(player):
                 ctx.on_song = not (away or real_dj(ctx.standing))
                 return await self._dj_rule(
                     ctx, announce, lambda: self._end_for(ctx, EndAction.STOP, ui), may_promote=not away

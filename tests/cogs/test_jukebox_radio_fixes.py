@@ -1037,13 +1037,30 @@ async def test_asking_to_leave_the_radio_leaves_it_playing(monkeypatch):
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
+@pytest.mark.parametrize("during_the_stop", [False, True])
 @pytest.mark.parametrize("loaded", [False, True])
-async def test_votes_given_without_a_song_do_not_follow_to_the_next_radio(world, loaded):
+@pytest.mark.parametrize("change", ["to_songs", "to_radio"])
+async def test_votes_given_on_a_radio_do_not_follow_to_what_plays_next(world, change, loaded, during_the_stop):
+    """Também os que chegam enquanto o Lavalink para o que tocava."""
     player = await on_air(world)
-    player.current = NS(unique_id="ao-vivo", info={"extra": {}}) if loaded else None
-    votes = player.votes = SongVotes("ao-vivo" if loaded else "", frozenset({Ballot(Action.BACK, 10)}))
-    world.radio._bump(player)
-    assert player.votes == (votes if loaded else SongVotes())  # com música, trocar de música já os zera
+    player.current = NS(unique_id="ao-vivo", info={"extra": {}})
+    votes = SongVotes("ao-vivo" if loaded else "", frozenset({Ballot(Action.STOP, 10)}))
+    if during_the_stop:
+        stop = player.stop
+
+        async def slow_stop():
+            player.votes = votes
+            await stop()
+
+        player.stop = slow_stop
+    else:
+        player.votes = votes
+    if change == "to_songs":
+        await world.radio.leave_for_back(player)
+    else:
+        world.clock.t += 60
+        await world.radio.request_live(world.inter(world.members[10]), OTHER)
+    assert player.votes == SongVotes()
 
 
 @pytest.mark.critical
