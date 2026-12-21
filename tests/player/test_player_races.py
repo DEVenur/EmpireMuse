@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import disnake
 import pytest
 
+from empiremuse.player import call as player_call
 from empiremuse.player.results import Actor, Done, Voted
 from empiremuse.player.service import BUCKETS, SPECS
 from tests.player.test_player_service import ME, kind
@@ -293,3 +294,25 @@ async def test_a_vote_answered_with_the_player_already_closed_is_only_a_vote():
 
     assert isinstance(await world.do.vote_skip(ME, announce=announce), Voted)
     assert world.player.done == ["destroy"]
+
+
+@pytest.mark.parametrize("bot_in_call", [True, False], ids=["acting", "bringing"])
+async def test_a_slow_settings_read_refuses_the_request_and_frees_the_player(bot_in_call, monkeypatch):
+    world = dj_world()
+    if not bot_in_call:
+        world.without_player()
+    works = world.bot.get_data
+    monkeypatch.setattr(player_call, "GUILD_DATA_DEADLINE_S", 0)
+
+    async def hangs(*_, **__):
+        await asyncio.Event().wait()
+
+    world.bot.get_data = hangs
+
+    refused = await world.do.enqueue(ME, [song("x")])
+    monkeypatch.undo()
+    world.bot.get_data = works
+
+    assert kind(refused) == "refused:bot_unavailable"
+    assert bot_in_call or world.created == []
+    assert isinstance(await world.do.enqueue(ME, [song("x")]), Done)

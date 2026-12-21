@@ -36,7 +36,16 @@ from empiremuse.player.authority import (
     real_dj,
     seek_door,
 )
-from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
+from empiremuse.player.call import (
+    Call,
+    Place,
+    call_has_dj,
+    look,
+    others_in_queue,
+    read_guild_data,
+    read_standing,
+    resolve_call,
+)
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
 from empiremuse.player.next_state import state_after
@@ -47,7 +56,6 @@ from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
 from empiremuse.serialization.session import MAX_DJ
-from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -254,7 +262,10 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
         place = self._as_seen(call, actor, spec, expected_track, expected_queue)
         if isinstance(place, Refused):
             return place
-        guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
+        try:
+            guild_data = await read_guild_data(call.bot, call.guild_id)
+        except TimeoutError:
+            return Refused("bot_unavailable")  # banco lento: nada foi feito, e o lock não fica preso à espera dele
         # de novo, contra o que a pessoa viu: tudo pode ter mudado enquanto o servidor era lido
         place = self._as_seen(call, actor, replace(spec, on_song=False), None, expected_queue)
         if isinstance(place, Refused):
