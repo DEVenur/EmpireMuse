@@ -23,7 +23,7 @@ import aiohttp
 
 from empiremuse.rules.radio_hits import artist_key
 from empiremuse.utils.bounded_json import read_json
-from empiremuse.utils.turns import TokenBucket, Turn, Turns
+from empiremuse.utils.turns import POLL_S, TokenBucket, Turn, Turns
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +98,7 @@ class DeezerGate:
     ) -> None:
         self._request, self._clock, self._sleep = request, clock, sleep
         self._turns = Turns(TokenBucket(PER_S, PER_S, clock=clock), sleep=sleep, monotonic=clock)
+        self._send_tokens = TokenBucket(PER_S, PER_S, clock=clock)
         self._pace = _RefreshPace(clock)
         self._refreshes = Turns(self._pace, sleep=sleep, monotonic=clock)
         self._slots = asyncio.Semaphore(AT_ONCE)
@@ -125,8 +126,7 @@ class DeezerGate:
             if not await self._turns.take(turn, max(0.0, deadline - self._clock())):
                 raise DeezerBusy
             async with self._slot(turn, deadline):
-                if turn is Turn.REFRESH:
-                    await self._space_refresh()
+                await self._pace_send(turn, deadline)
                 if not self._resting():  # a falha de outra pode ter aberto o descanso durante a espera
                     return await self._send(path, params, REFRESH_ANSWER_S if turn is Turn.REFRESH else ANSWER_S)
 
@@ -134,13 +134,19 @@ class DeezerGate:
         """Quantos segundos faltam para o fim do descanso."""
         return max(0.0, self._rest_until - self._clock())
 
-    async def _space_refresh(self) -> None:
-        """A ficha das listas é tirada na entrada; a espera pela vaga pode juntá-las. Aqui, no envio, elas seguem a 1 por segundo."""
-        now = self._clock()
-        # a hora é reservada antes da espera: duas nunca pegam a mesma
-        self._refresh_sent = max(now, self._refresh_sent + 1 / REFRESH_PER_S)
-        if self._refresh_sent > now:
-            await self._sleep(self._refresh_sent - now)
+    async def _pace_send(self, turn: Turn, deadline: float) -> None:
+        while True:
+            now = self._clock()
+            if now > deadline:
+                raise DeezerBusy
+            delay = self._refresh_sent + 1 / REFRESH_PER_S - now if turn is Turn.REFRESH else 0.0
+            if delay <= 0 and self._send_tokens.try_acquire():
+                if turn is Turn.REFRESH:
+                    self._refresh_sent = now
+                return
+            if now >= deadline:
+                raise DeezerBusy
+            await self._sleep(min(delay if delay > 0 else POLL_S, deadline - now))
 
     @contextlib.asynccontextmanager
     async def _slot(self, turn: Turn, deadline: float) -> AsyncIterator[None]:

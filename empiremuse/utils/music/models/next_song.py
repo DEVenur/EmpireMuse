@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from functools import partial
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
@@ -51,7 +52,9 @@ from empiremuse.utils.turns import Turn
 TURN_WAIT_S = 5.0  # quanto o autoplay espera a vez em cada fonte
 TRIES = 3  # nomes que o Deezer pode não ter antes da reserva
 BY_NAME = "last.fm"  # a fonte de uma faixa que só tem nome: o nó procura o áudio
+FORGOTTEN = "taste_forgotten"
 SOURCE_S = 15  # uma fonte da reserva que não responde não prende o player
+RESERVE_S = SOURCE_S * 2
 SPOTIFY_RESULTS = 10
 STARTS = 3  # músicas, cada uma de um artista, de que a reserva parte
 
@@ -253,18 +256,19 @@ async def _spotify_search(player: Any, artist: str) -> list[Any]:
 
 def _reserve_steps(player: Any, start: Any) -> Iterable[Any]:
     """As buscas da reserva, na ordem. A última é a do nome do artista."""
-    yield _related(player, start)
+    yield ("related", start.info["sourceName"], start.uri), partial(_related, player, start)
     source, names = start.info["sourceName"], names_of(start)
     artist = names.artist if names else str(start.info.get("author") or "").split(",")[0]
     if not artist:
         return
     if source == "spotify" and "spotify" not in player.node.info["sourceManagers"] and player.bot.spotify:
-        yield _spotify_search(player, artist)
+        yield ("spotify", artist), partial(_spotify_search, player, artist)
     own = providers_dict.get(source)
     providers = [own, *(name for name in player.node.search_providers if name != own)] if own else None
     for provider in providers or player.node.search_providers:
         if not provider.startswith("jssearch"):
-            yield _node_tracks(player, f"{provider}:{artist}")
+            query = f"{provider}:{artist}"
+            yield ("node", query), partial(_node_tracks, player, query)
 
 
 Candidates = list[tuple[Track, Any]]
@@ -290,23 +294,30 @@ async def _reserve(player: Any, starts: list[Any], heard: list[Any], out: set[So
     serve, o último recurso: ``heard`` (o das listas de parecidas) e o das buscas, com os artistas recusados ainda fora e depois com eles."""
     error: Exception | None = None
     brought: list[Candidates] = []
-    for start in starts:
-        hung = False
-        for step in _reserve_steps(player, start):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + RESERVE_S
+    failed: set[tuple[str, ...]] = set()
+    for index, start in enumerate(starts):
+        # Cada partida deixa tempo para as independentes que ainda faltam.
+        until = loop.time() + (deadline - loop.time()) / (len(starts) - index)
+        for key, step in _reserve_steps(player, start):
+            if loop.time() >= until:
+                break
+            if key in failed:
+                continue
             try:
-                async with asyncio.timeout(SOURCE_S):
-                    found = _candidates(start, await step)
+                async with asyncio.timeout_at(min(until, loop.time() + SOURCE_S)):
+                    found = _candidates(start, await step())
             except wavelink.TrackNotFound:
                 continue
             except Exception as problem:  # noqa: BLE001 - uma fonte fora não impede a próxima; só o tipo vai ao log
                 logger.warning("Autoplay: uma busca da reserva falhou (%s)", type(problem).__name__)
-                error, hung = problem, hung or isinstance(problem, TimeoutError)
+                error = problem
+                failed.add(key)
                 continue
             if (track := _first_open(found, player.taste, out, WINDOWS[0])) is not None:
                 return Choice(track)
             brought.append(found)
-        if hung:
-            break  # repetir a espera com outra música só aumentaria o silêncio
     for windows in WINDOWS[1:]:
         for found in brought:
             if (track := _first_open(found, player.taste, out, windows)) is not None:
@@ -325,7 +336,11 @@ def _starts(player: Any, now: Any) -> list[Any]:
     """De onde a reserva parte, uma música por artista: a mais nova de cada pessoa da call, a de agora e as que já tocaram, da mais nova para a mais
     velha. Uma que o bot escolheu só vale quando não há pedido: partir dela era se afastar do gosto a cada música. As recusadas ficam por último: só
     contam quando não há outra, e seguem sem poder tocar (``open_songs``)."""
-    songs = [track for track in (now, *reversed(player.played)) if track is not None and not is_live(track)]
+    songs = [
+        track
+        for track in (now, *reversed(player.played))
+        if track is not None and not (track.info.get("extra") or {}).get(FORGOTTEN) and not is_live(track)
+    ]
     asked = [player.asked_tracks.get(song_key(song)) for song in requests(player.taste, player.people_here())]
     now_key = song_key(title_of(now)) if now is not None else None
     asked = [track for track in asked if track is not None and song_key(title_of(track)) != now_key]

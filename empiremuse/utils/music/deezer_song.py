@@ -18,7 +18,7 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import NAME_MAX, artist_key, same_song
 from empiremuse.rules.text import clean_title
 from empiremuse.rules.urls import clean_url
-from empiremuse.utils.deezer_gate import DeezerGate, most_known_artist
+from empiremuse.utils.deezer_gate import DeezerBusy, DeezerGate, most_known_artist
 from empiremuse.utils.turns import OneAtATime, Turn
 
 NAMES_MAX = 5000
@@ -115,7 +115,7 @@ class DeezerSongs:
     async def find(self, song: Track, turn: Turn, wait_s: float) -> DeezerSong | None:
         """A mesma música no Deezer (mesmo artista, título e gravação), ou ``None`` se ele não a tem. ``DeezerDown``: não deu para saber."""
         key = _song_id(song)
-        async with self._searching.reading(key, turn):
+        async with self._searching.reading(key, turn, wait_s, DeezerBusy):
             kept = self._songs.get(key)
             if kept is None:
                 kept = self._songs[key] = _Kept(await self._search(song, turn, wait_s))
@@ -146,7 +146,7 @@ class DeezerSongs:
         key = artist_key(song.artist)
         if key not in self._artists and (found := await self.find(song, turn, wait_s)) is not None:
             self.know_artist(song.artist, found.artist_id)
-        async with self._searching.reading((key, ""), turn):
+        async with self._searching.reading((key, ""), turn, wait_s, DeezerBusy):
             if key not in self._artists:
                 params = {"q": _plain(song.artist), "limit": ARTISTS}
                 rows = (await self._gate.ask("search/artist", params, turn, wait_s)).get("data")

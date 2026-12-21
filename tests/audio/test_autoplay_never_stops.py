@@ -202,7 +202,7 @@ async def test_nothing_anywhere_is_the_only_end():
     assert choice == (None, None)
 
 
-async def test_a_source_that_hangs_is_waited_for_once(monkeypatch):
+async def test_each_distinct_artist_query_that_hangs_is_waited_for_once(monkeypatch):
     monkeypatch.setattr(next_song, "SOURCE_S", 0)
     world = Sites("spotify", "down")
     asked = []
@@ -218,4 +218,20 @@ async def test_a_source_that_hangs_is_waited_for_once(monkeypatch):
     choice = await next_song.choose_song(world.player, world.player.current, random.Random(1))
 
     assert isinstance(choice.error, TimeoutError)
-    assert asked == ["spsearch:Artista de Segunda", "ytsearch:Artista de Segunda"]
+    assert asked == [
+        f"{provider}:Artista de {artist}" for artist in ("Segunda", "Primeira") for provider in ("spsearch", "ytsearch")
+    ]
+
+
+async def test_a_timeout_on_the_newest_artist_still_tries_the_older_artist():
+    world = Sites("spotify", "down")
+    for title in ("Primeira", "Segunda"):
+        world.plays_and_is_refused(title)
+
+    async def search(query, **_):
+        if query.endswith("Segunda"):
+            raise TimeoutError
+        return [track("Playable", BOT_ID)]
+
+    world.player.node.get_tracks = search
+    assert (await world.next()).title == "Playable"

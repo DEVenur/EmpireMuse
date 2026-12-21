@@ -188,3 +188,31 @@ async def test_who_waited_for_a_place_sees_the_rest():
     failed = await asyncio.gather(*waiting, return_exceptions=True)
 
     assert len(world.asked) == AT_ONCE and [type(each) for each in failed] == [DeezerDown] * 4 + [DeezerBusy]
+
+
+@pytest.mark.regression
+async def test_delayed_slots_cannot_accumulate_a_burst_of_global_tokens():
+    world = SlowWorld(answer_s=0)
+    held = asyncio.Event()
+    request = world.gate._request
+
+    async def blocked(path, params):
+        if path == "held":
+            await held.wait()
+        return await request(path, params)
+
+    world.gate._request = blocked
+    active = [asyncio.create_task(world.ask("held")) for _ in range(AT_ONCE)]
+    await spin()
+    waiting = []
+    for _ in range(12):
+        world.now += 1
+        waiting.append(asyncio.create_task(world.ask("queued", wait_s=60)))
+        await spin()
+    queued = asyncio.gather(*waiting)
+    held.set()
+    await asyncio.gather(*active)
+    await world.tick(queued)
+    await queued
+    times = [at for path, at in world.asked if path == "queued"]
+    assert all(times[i + 5] - at >= 0.19 for i, at in enumerate(times[:-5]))
