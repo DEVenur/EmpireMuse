@@ -26,7 +26,8 @@ from empiremuse.rules.node_links import (
 from empiremuse.rules.spotify_links import ALBUM, PLAYLIST, SHORT_HOST, TRACK, parse_link
 from empiremuse.rules.urls import split_link
 
-URL_MAX = 250
+URL_MAX = 250  # do que a pessoa digita
+DESTINATION_MAX = 2048  # do destino de um atalho, que vem com os parâmetros de rastreio do site
 TIDAL, APPLE, BANDCAMP = "tidal", "applemusic", "bandcamp"
 BANDCAMP_SUFFIX = ".bandcamp.com"  # com o ponto: cada artista tem o próprio subdomínio
 SHORT_HOSTS = frozenset({SHORT_HOST, "on.soundcloud.com", "deezer.page.link"})
@@ -110,16 +111,16 @@ _READERS = (
 )
 
 
-def _whole(raw: object) -> Optional[str]:
-    """O texto só com o link: sem outra palavra junto e até ``URL_MAX`` caracteres."""
-    if not isinstance(raw, str) or len(text := raw.strip()) > URL_MAX or len(text.split()) != 1:
+def _whole(raw: object, limit: int = URL_MAX) -> Optional[str]:
+    """O texto só com o link: sem outra palavra junto e até ``limit`` caracteres."""
+    if not isinstance(raw, str) or len(text := raw.strip()) > limit or len(text.split()) != 1:
         return None
     return text
 
 
-def read_player_link(raw: object) -> Optional[PlayerLink]:
+def read_player_link(raw: object, limit: int = URL_MAX) -> Optional[PlayerLink]:
     """A faixa, o álbum ou a playlist do link, ou ``None`` para todo o resto (inclusive o link curto)."""
-    if (text := _whole(raw)) is None:
+    if (text := _whole(raw, limit)) is None:
         return None
     if (link := parse_link(text)) is not None:
         return PlayerLink(SPOTIFY, link.url) if link.kind in (TRACK, ALBUM, PLAYLIST) else None

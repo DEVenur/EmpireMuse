@@ -10,7 +10,15 @@ from empiremuse.rules.cover import COVER_RAW_BYTES, parse_cover_hosts
 from empiremuse.utils.music import covers, player_covers
 from empiremuse.utils.music.cover_fetch import CoverError
 from empiremuse.utils.music.covers import CoverService
-from empiremuse.utils.music.player_covers import FLIGHTS_MAX, Cover, PlayerCovers, convert_in_worker, split_images
+from empiremuse.utils.music.player_covers import (
+    FLIGHTS_MAX,
+    SHARE,
+    Cover,
+    PlayerCovers,
+    Turns,
+    convert_in_worker,
+    split_images,
+)
 
 pytestmark = pytest.mark.critical
 
@@ -102,10 +110,10 @@ def test_only_two_whole_webp_images_leave_the_process(out):
 async def test_one_fetch_serves_everyone_and_both_sizes():
     site = Site()
     service = site.covers()
-    found = await asyncio.gather(*(service.webp(url(1), side) for side in (96, 480) * 5))
+    found = await asyncio.gather(*(service.webp(url(1), side, 1) for side in (96, 480) * 5))
 
     assert found == [Cover(webp(10)), Cover(webp(20))] * 5
-    assert await service.webp(url(1), 96) == Cover(webp(10))
+    assert await service.webp(url(1), 96, 1) == Cover(webp(10))
     assert site.asked == [url(1)]
 
 
@@ -119,7 +127,7 @@ async def test_with_240_new_covers_the_jukebox_still_draws_first():
 
     jukebox = CoverService(HOSTS, fetch=jukebox_site.fetch, decode=pixels, clock=lambda: 0.0)
     service = site.covers(quiet=jukebox.quiet)
-    tasks = [asyncio.create_task(service.webp(url(n), 96)) for n in range(240)]
+    tasks = [asyncio.create_task(service.webp(url(n), 96, n // SHARE)) for n in range(240)]
     await settle()
     asked, waiting = len(site.asked), sum(task.done() for task in tasks)
 
@@ -139,13 +147,76 @@ async def test_with_240_new_covers_the_jukebox_still_draws_first():
     assert [cover.pending for cover in found] == [False] * FLIGHTS_MAX + [True] * (240 - FLIGHTS_MAX)
 
 
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_one_person_does_not_hold_the_covers_of_the_others():
+    gate = asyncio.Event()
+    site = Site(gate)
+    service = site.covers()
+    many = [asyncio.create_task(service.webp(url(n), 96, 1)) for n in range(240)]
+    await settle()
+    refused = [task.result() for task in many if task.done()]
+    other = asyncio.create_task(service.webp(url("outra"), 96, 2))
+    await settle()
+    gate.set()
+    await asyncio.gather(*many, other)
+
+    assert refused == [Cover(pending=True)] * (240 - SHARE)
+    assert other.result() == Cover(webp(10))
+    assert site.asked.index(url("outra")) <= 3  # as duas que já corriam e, no rodízio, no máximo mais uma
+
+
+@pytest.mark.asyncio
+async def test_a_cover_that_leaves_the_line_gives_the_turn_to_the_next():
+    turns, order = Turns(1), []
+    gate = asyncio.Event()
+
+    async def use(who):
+        async with turns.hold(who):
+            order.append(who)
+            await gate.wait()
+
+    tasks = [asyncio.create_task(use(who)) for who in (1, 1, 2, 3)]
+    await settle()
+    tasks[1].cancel()  # na fila
+    tasks[0].cancel()  # com a vez
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    async with turns.hold(4):
+        order.append(4)
+
+    assert order == [1, 2, 3, 4]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["fetch", "convert"])
+async def test_each_step_waits_for_the_jukebox(step):
+    quiet = {"fetch": asyncio.Event(), "convert": asyncio.Event()}
+    order = iter(("fetch", "convert"))
+    quiet["convert" if step == "fetch" else "fetch"].set()
+    site = Site()
+
+    async def jukebox():
+        await quiet[next(order)].wait()
+
+    task = asyncio.create_task(site.covers(quiet=jukebox).webp(url(1), 96, 1))
+    await settle()
+    done = len(site.asked), site.most_converting
+    quiet[step].set()
+
+    assert await task == Cover(webp(10))
+    assert done == ((0, 0) if step == "fetch" else (1, 0))
+
+
 @pytest.mark.asyncio
 async def test_the_cache_is_bounded_by_bytes(monkeypatch):
     monkeypatch.setattr(player_covers, "CACHE_BYTES", 200)
     site = Site()
     service = site.covers()
     for n in range(10):
-        await service.webp(url(n), 96)
+        await service.webp(url(n), 96, 1)
 
     assert 0 < service.cached_bytes <= 200
 
@@ -155,12 +226,12 @@ async def test_a_cover_that_is_late_is_pending_and_arrives_later():
     gate = asyncio.Event()
     site = Site(gate)
     service = site.covers(wait_s=0)
-    first = await service.webp(url(1), 480)
+    first = await service.webp(url(1), 480, 1)
     gate.set()
     await settle()
 
     assert first == Cover(pending=True)
-    assert await service.webp(url(1), 480) == Cover(webp(20))
+    assert await service.webp(url(1), 480, 1) == Cover(webp(20))
     assert len(site.asked) == 1
 
 
@@ -174,9 +245,9 @@ async def test_other_hosts_and_failures_have_no_cover_and_the_log_has_no_address
 
     service = site.covers(fetch=page)
     outside = ["https://example.com/a.jpg", "http://i.ytimg.com/a.jpg", "https://xi.ytimg.com/a.jpg", None, 7]
-    assert [await service.webp(raw, 96) for raw in outside] == [Cover()] * 5
+    assert [await service.webp(raw, 96, 1) for raw in outside] == [Cover()] * 5
     assert site.asked == []
-    assert [await service.webp(url("segredo"), 96) for _ in range(2)] == [Cover()] * 2
+    assert [await service.webp(url("segredo"), 96, 1) for _ in range(2)] == [Cover()] * 2
     assert len(site.asked) == 1  # a falha é lembrada
     assert "segredo" not in caplog.text and "(format)" in caplog.text
 
@@ -185,7 +256,7 @@ async def test_other_hosts_and_failures_have_no_cover_and_the_log_has_no_address
 async def test_without_the_sandbox_nothing_is_fetched():
     site = Site()
 
-    assert await site.covers(ready=lambda: False).webp(url(1), 96) == Cover()
+    assert await site.covers(ready=lambda: False).webp(url(1), 96, 1) == Cover()
     assert site.asked == []
 
 
@@ -193,7 +264,7 @@ async def test_without_the_sandbox_nothing_is_fetched():
 async def test_closing_stops_what_is_in_flight():
     site = Site(asyncio.Event())
     service = site.covers()
-    task = asyncio.create_task(service.webp(url(1), 96))
+    task = asyncio.create_task(service.webp(url(1), 96, 1))
     await settle()
     await service.aclose()
 

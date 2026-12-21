@@ -2,15 +2,17 @@
 estado (PT-08), e nada do que decide vindo do corpo."""
 
 import asyncio
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from empiremuse.api.player_results import DETAILS, STATUS
+from empiremuse.api.player_results import DETAILS, STATUS, refusal
 from empiremuse.player.refs import REF_TTL_S, REFS_PER_USER, RefStore
 from empiremuse.player.results import Actor, Done, Refused, Voted
 from empiremuse.player.service import track_id_of
 from empiremuse.utils.music.errors import GenericError
+from empiremuse.utils.music.models import LavalinkPlaylist
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 from tests.api.support import ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, documented, load_spec
@@ -297,11 +299,41 @@ class ActionsTest(PlayerWriteCase):
         assert (response.code, error_code(response)) == (409, "busy")
         assert "Retry-After" not in response.headers
 
+    def radio_without_player(self, *, station=None, connect=None):
+        """Sem player na call; ``station`` e ``connect`` são o que falha."""
+        world = self.enter(current=None, queue=[])
+        world.without_player()
+        world.bot.music.nodes = {}
+        self.pool.radio.jukebox = SimpleNamespace(
+            check_live=AsyncMock(), find_station=AsyncMock(side_effect=station), play_live=AsyncMock()
+        )
+        uuid = "96062a7b-0601-11e8-ae97-52543be04c81"
+        node = patch("empiremuse.utils.radio.live_play.local_node", lambda bot: object())
+        with node, patch("empiremuse.player.radio_ops.join_voice", AsyncMock(side_effect=connect)):
+            return self.act("radio_play", station=uuid)
+
+    @pytest.mark.regression
+    def test_a_radio_que_nao_consegue_entrar_na_call_nao_fica_pendente(self):
+        with self.assertLogs("empiremuse.api.handlers_player", "ERROR") as logs:
+            response = self.radio_without_player(connect=GenericError("sem conexão de voz"))
+
+        assert (response.code, error_code(response)) == (503, "bot_unavailable")
+        assert "GenericError" in logs.output[0] and "sem conexão" not in "".join(logs.output)
+        self.pool.radio.jukebox.play_live.assert_not_awaited()
+
+    def test_a_espera_depois_de_uma_estacao_nao_achada_vem_com_o_tempo(self):
+        response = self.radio_without_player(station=RadioRefused("jukebox.radio.switch_wait", retry_after=4.2))
+
+        assert (response.code, response.headers["Retry-After"]) == (429, "5")
+        assert body_of(response)["error"]["details"] == {"reason": "switch"}
+
 
 class QueueTest(PlayerWriteCase):
     def test_a_musica_entra_pedida_por_quem_esta_na_sessao(self):
         self.enter()
-        first = body_of(self.ask(*self.refs("x", "y")))
+        with patch.object(self.world.service, "enqueue", wraps=self.world.service.enqueue) as enqueue:
+            first = body_of(self.ask(*self.refs("x", "y")))
+        assert "request" not in enqueue.call_args.kwargs  # a marca de um comando; o pedido da API tem a própria
         now = body_of(self.ask(*self.refs("z"), key="chave-de-teste-2", now=True))
 
         added = list(self.world.player.queue)[3:]
@@ -345,7 +377,7 @@ class QueueTest(PlayerWriteCase):
         bad = [
             ({}, ["items"]),
             ({"items": []}, ["items"]),
-            ({"items": [ref] * 51}, ["items"]),
+            ({"items": [ref] * 301}, ["items"]),
             ({"items": ["x"]}, ["items"]),
             ({"items": [{**ref, "requester": 2}]}, ["items"]),
             ({"items": [ref], "requester": 2, "radio_epoch": 0}, ["radio_epoch", "requester"]),
@@ -371,6 +403,17 @@ class QueueTest(PlayerWriteCase):
         assert error_code(stale) == "queue_changed"
         assert (done["added"], "undo" in done, len(self.world.player.queue)) == (1, True, 1)
 
+    @pytest.mark.regression
+    def test_a_lista_inteira_entra_num_pedido_e_o_desfazer_a_tira_inteira(self):
+        world = self.enter(dj_role={ME})
+        refs = self.refs(*(f"m{n}" for n in range(300)))
+        done = body_of(self.ask(*refs, replace=True, **fila(world)))
+        entered = [track.single_title for track in world.player.queue]
+        undone = self.act("queue_undo", undo_id=done["undo"]["id"])
+
+        assert (done["added"], done["skipped"], entered) == (300, 0, [f"Música m{n}" for n in range(300)])
+        assert (undone.code, [track.unique_id for track in world.player.queue]) == (200, ["b", "c", "d"])
+
     def test_o_bot_que_falha_ao_entrar_deixa_a_musica_na_fila_e_nao_convida_a_repetir(self):
         world = self.enter(current=None, queue=[])
         world.without_player()
@@ -388,8 +431,10 @@ class QueueTest(PlayerWriteCase):
 
         cog.build_player = cannot_connect
         refs = self.refs("x")
-        first, again = body_of(self.ask(*refs)), body_of(self.ask(*refs))
+        with self.assertLogs("empiremuse.api.handlers_player", "ERROR") as logs:
+            first, again = body_of(self.ask(*refs)), body_of(self.ask(*refs))
 
+        assert "GenericError" in logs.output[0] and "sem conexão de voz" not in "".join(logs.output)
         assert (first["added"], first["pending"]) == (1, True)
         assert first == again
         assert len(world.player.queue) == 1
@@ -448,6 +493,45 @@ class WriteContractTest(PlayerWriteCase):
 
         with patch.object(self.world.service, "volume", refuses):
             assert self.act("volume", value=50).code == 500
+
+
+@pytest.mark.regression
+def test_a_newer_search_does_not_invite_a_retry():
+    waits = {
+        reason: refusal(Refused("busy", {"reason": reason})).retry_after
+        for reason in ("replaced", "vote_running", "timeout")
+    }
+
+    assert waits == {"replaced": None, "vote_running": None, "timeout": 1}
+
+
+@pytest.mark.regression
+def test_a_ref_does_not_hold_its_whole_playlist():
+    songs = [
+        {
+            "encoded": str(n),
+            "info": {
+                "title": f"m{n}",
+                "author": "a",
+                "uri": f"https://soundcloud.com/a/{n}",
+                "length": 1,
+                "identifier": str(n),
+                "sourceName": "soundcloud",
+                "isStream": False,
+            },
+        }
+        for n in range(5)
+    ]
+    data = {"playlistInfo": {"name": "Disco", "selectedTrack": -1}, "tracks": songs}
+    playlist = LavalinkPlaylist(data, url="https://soundcloud.com/a/sets/disco", encoded_name="encoded", requester=1)
+    refs = RefStore(lambda: 0.0)
+    ids = refs.keep(1, playlist.tracks[:2])
+    one, two = (refs.get(1, ref) for ref in ids)
+    asked = refs.take(1, ids[:1])[0]
+
+    assert one.playlist is two.playlist and one.playlist.tracks == [] and "tracks" not in one.playlist.data
+    assert (asked.playlist_name, asked.playlist_url) == ("Disco", "https://soundcloud.com/a/sets/disco")
+    assert playlist.tracks[0].playlist is playlist  # o objeto do nó, que outro pode usar, fica como estava
 
 
 def test_the_oldest_refs_leave_first_and_one_person_does_not_use_the_room_of_another():

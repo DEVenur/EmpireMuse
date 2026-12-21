@@ -7,6 +7,7 @@ import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Hashable
 from contextlib import asynccontextmanager
+from typing import Any
 
 
 class Seats:
@@ -23,7 +24,8 @@ class Seats:
         return self.busy < self._total and self._busy[call] < self._per_call
 
     @asynccontextmanager
-    async def hold(self, call: Hashable) -> AsyncIterator[None]:
+    async def hold(self, call: Hashable, running: list[asyncio.Task[Any]]) -> AsyncIterator[None]:
+        """``running`` recebe os pedidos feitos com a vaga: ela só volta quando o último termina, mesmo que ninguém mais os espere."""
         if self._free(call):
             self._busy[call] += 1
         else:
@@ -31,7 +33,21 @@ class Seats:
         try:
             yield
         finally:
+            self._leave_after(call, running)
+
+    def _leave_after(self, call: Hashable, running: list[asyncio.Task[Any]]) -> None:
+        left = {task for task in running if not task.done()}
+        if not left:
             self._leave(call)
+            return
+
+        def ended(task: asyncio.Task[Any]) -> None:
+            left.discard(task)
+            if not left:
+                self._leave(call)
+
+        for task in tuple(left):
+            task.add_done_callback(ended)
 
     async def _wait(self, call: Hashable) -> None:
         entry = (call, asyncio.get_running_loop().create_future())

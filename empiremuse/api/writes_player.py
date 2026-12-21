@@ -15,7 +15,8 @@ from empiremuse.api.errors import validation_failed
 from empiremuse.rules.panel_serialize import FIELD_NAME
 from empiremuse.rules.radio_stations import valid_uuid
 
-MAX_ITEMS = 50
+MAX_IDS = 50
+MAX_REFS = 300  # uma lista inteira num pedido só: um desfazer e um lugar na fila (``REFS_PER_USER``)
 MAX_INT = 10**9
 LOOP_MODES = ("off", "current", "queue")
 
@@ -34,7 +35,7 @@ def _id_or_null(value: Any) -> bool:
 
 
 def _ids(value: Any) -> bool:
-    return isinstance(value, list) and 1 <= len(value) <= MAX_ITEMS and all(map(_id, value))
+    return isinstance(value, list) and 1 <= len(value) <= MAX_IDS and all(map(_id, value))
 
 
 def _version(value: Any) -> bool:
@@ -56,7 +57,7 @@ def _position(value: Any) -> bool:
 def _items(value: Any) -> bool:
     return (
         isinstance(value, list)
-        and 1 <= len(value) <= MAX_ITEMS
+        and 1 <= len(value) <= MAX_REFS
         and all(isinstance(item, dict) and item.keys() == {"ref"} and _id(item["ref"]) for item in value)
     )
 

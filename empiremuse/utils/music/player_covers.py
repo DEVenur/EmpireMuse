@@ -2,7 +2,7 @@
 
 Reaproveita da Jukebox (``covers.py``) a lista de hosts, a busca com o endereço fixado e os tetos, e o processo isolado; nada mais é
 dividido: as duas buscas, a conversão, o cache e as falhas daqui são próprios, e tanto a busca quanto a conversão esperam enquanto a
-Jukebox tem capa em voo. Os dois tamanhos saem de um processo só, e cada URL é buscada uma vez. O processo principal nunca abre a
+Jukebox tem capa em voo. Cada pessoa tem no máximo ``SHARE`` capas em voo, e as pessoas se revezam. Os dois tamanhos saem de um processo só, e cada URL é buscada uma vez. O processo principal nunca abre a
 imagem: confere os tamanhos e a assinatura do WebP. Quem diz se a pessoa pode ver a capa é quem chama; daqui não sai URL nenhuma.
 """
 
@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections import Counter, OrderedDict, deque
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import NamedTuple, Optional
 
 import aiohttp
@@ -41,6 +43,8 @@ FETCHES = 2
 FLIGHTS_MAX = 64  # buscando ou na fila; acima disso a tela tenta de novo
 WAIT_S = 8.0
 _LENGTH_BYTES = 4
+
+SHARE = 8  # das ``FLIGHTS_MAX``, quantas uma pessoa pede ao mesmo tempo
 
 Images = tuple[bytes, ...]
 Convert = Callable[[str, bytes], Awaitable[Images]]
@@ -73,6 +77,43 @@ async def convert_in_worker(fmt: str, data: bytes) -> Images:
     return split_images(await run_worker((fmt, "web"), data, max_out=WEBP_MAX_BYTES))
 
 
+class Turns:
+    """Vagas em rodízio: cada uma que se abre vai para a próxima pessoa que espera, não para o próximo pedido da mesma."""
+
+    def __init__(self, free: int) -> None:
+        self._free = free
+        self._waiting: OrderedDict[int, deque[asyncio.Future[None]]] = OrderedDict()
+
+    @asynccontextmanager
+    async def hold(self, who: int) -> AsyncIterator[None]:
+        if self._free:
+            self._free -= 1
+        else:
+            turn = asyncio.get_running_loop().create_future()
+            self._waiting.setdefault(who, deque()).append(turn)
+            try:
+                await turn
+            except asyncio.CancelledError:
+                if turn.done() and not turn.cancelled():
+                    self._pass_on()  # a vez chegou junto com o cancelamento
+                raise
+        try:
+            yield
+        finally:
+            self._pass_on()
+
+    def _pass_on(self) -> None:
+        while self._waiting:
+            who, turns = self._waiting.popitem(last=False)
+            turn = turns.popleft()
+            if turns:
+                self._waiting[who] = turns  # volta para o fim do rodízio
+            if not turn.done():
+                turn.set_result(None)
+                return
+        self._free += 1
+
+
 class PlayerCovers:
     def __init__(
         self,
@@ -91,14 +132,16 @@ class PlayerCovers:
         self._cache: LRUCache[bytes, Images] = LRUCache(CACHE_BYTES, getsizeof=lambda images: sum(map(len, images)))
         self._misses: TTLCache[bytes, bool] = TTLCache(COVER_FAILURE_ENTRIES, COVER_FAILURE_TTL_S, timer=clock)
         self._flights: dict[bytes, asyncio.Task[Optional[Images]]] = {}
-        self._slots, self._one_conversion = asyncio.Semaphore(FETCHES), asyncio.Lock()
+        self._share: Counter[int] = Counter()  # quantas em voo cada pessoa pediu
+        self._turns, self._one_conversion = Turns(FETCHES), asyncio.Lock()
 
     @property
     def cached_bytes(self) -> int:
         return int(self._cache.currsize)
 
-    async def webp(self, raw: object, side: int) -> Cover:
-        """A capa de ``raw`` (a URL que o nó deu à faixa) com até ``side`` pixels de lado, esperada até o prazo."""
+    async def webp(self, raw: object, side: int, user_id: int) -> Cover:
+        """A capa de ``raw`` (a URL que o nó deu à faixa) com até ``side`` pixels de lado, esperada até o prazo. A que outra pessoa já
+        pediu não conta na parte de ``user_id``."""
         url = cover_url(raw)
         if url is None or not host_allowed(self._hosts, url.raw_host or ""):
             return Cover()
@@ -111,19 +154,26 @@ class PlayerCovers:
         if flight is None:
             if not self._ready():
                 return Cover()
-            if len(self._flights) >= FLIGHTS_MAX:
+            if len(self._flights) >= FLIGHTS_MAX or self._share[user_id] >= SHARE:
                 return Cover(pending=True)
-            flight = self._flights[key] = asyncio.get_running_loop().create_task(self._load(key, url))
-            flight.add_done_callback(lambda _done: self._flights.pop(key, None))
+            flight = self._flights[key] = asyncio.get_running_loop().create_task(self._load(key, url, user_id))
+            self._share[user_id] += 1
+            flight.add_done_callback(lambda _done: self._landed(key, user_id))
         await asyncio.wait({flight}, timeout=self._wait_s)  # quem pediu pode ir embora: a busca segue para o cache
         if not flight.done():
             return Cover(pending=True)
         images = None if flight.cancelled() else flight.result()
         return Cover(images[at]) if images is not None else Cover()
 
-    async def _load(self, key: bytes, url: yarl.URL) -> Optional[Images]:
+    def _landed(self, key: bytes, user_id: int) -> None:
+        self._flights.pop(key, None)
+        self._share[user_id] -= 1
+        if not self._share[user_id]:
+            del self._share[user_id]
+
+    async def _load(self, key: bytes, url: yarl.URL, user_id: int) -> Optional[Images]:
         try:
-            async with self._slots:  # até o fim da conversão: no máximo dois corpos na memória
+            async with self._turns.hold(user_id):  # até o fim da conversão: no máximo dois corpos na memória
                 await self._quiet()
                 body = await asyncio.wait_for(self._fetch(url), COVER_TOTAL_TIMEOUT_S + 1)
                 if (fmt := detect_format(body[:16])) not in COVER_FORMATS:

@@ -2795,7 +2795,7 @@ paths:
       operationId: postPlayerQueue
       summary: Pede músicas para a fila da call
       description: |
-        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity. `items` são os `ref` que a própria pessoa recebeu de `/player/search` ou `/player/resolve`; um `ref` vencido ou de outra pessoa é `404`. Sem player na call, o bot entra nela.
+        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity. `items` são os `ref` que a própria pessoa recebeu de `/player/search` ou `/player/resolve`; um `ref` vencido ou de outra pessoa é `404`. Uma lista inteira vai num pedido só, com até 300: um lugar na fila e um desfazer. Sem player na call, o bot entra nela.
 
         `now` (com um item só) e `replace` são do DJ de verdade: para os outros o `now` entra no fim da fila (`placed: queue`) e o `replace` é recusado. `replace` exige `expected_queue`. Com uma rádio no ar a resposta é `radio_confirm_required`: repita com `leave_radio: true`; se isso abriu uma votação, `radio_active` com `reason: vote_opened`, e a música não fica guardada.
 
@@ -2902,7 +2902,7 @@ paths:
       description: |
         Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity; a pessoa precisa estar numa call. O texto vai no corpo para não ficar em registro de acesso.
 
-        Os motores respondem ao mesmo tempo, com até 10 músicas cada e 8 s no total: a falha de um (`status`) não tira os outros. Um motor que `/player/engines` não lista é `engine_unavailable`. No bot inteiro correm até 4 buscas ou links por vez, 2 por call; sem vaga no prazo, `busy`. Um pedido novo da mesma pessoa cancela o anterior, que responde `busy` com `reason: replaced`. Limite: 15 por minuto por pessoa.
+        Os motores respondem ao mesmo tempo, com até 10 músicas cada e 8 s no total: a falha de um (`status`) não tira os outros. Um motor que `/player/engines` não lista é `engine_unavailable`. No bot inteiro correm até 4 buscas ou links por vez, 2 por call; sem vaga no prazo, `busy`. Um pedido novo da mesma pessoa cancela o anterior, que responde `busy` com `reason: replaced`; a vaga dele só volta quando o servidor de áudio termina. Limite: 15 por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3014,7 +3014,7 @@ paths:
 
         `t/<id>`: uma música da call em que a pessoa está agora (a atual ou uma da fila). `r/<ref>`: uma que ela achou pela busca ou por link. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
 
-        A imagem é quadrada, sai já convertida e tem até `s` pixels de lado: uma capa menor não é ampliada. Enquanto ela não fica pronta, `409 busy` com `Retry-After`. Limite: 240 por minuto por pessoa.
+        A imagem é quadrada, sai já convertida e tem até `s` pixels de lado: uma capa menor não é ampliada. Enquanto ela não fica pronta, ou com 8 capas da pessoa já em andamento, `409 busy` com `Retry-After`. Limite: 240 por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3431,7 +3431,7 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorConflict"
     PlayerRefused:
-      description: "A recusa do serviço do player: `code` diz qual, `details` o motivo e o estado de agora. `409 conflict` é a `Idempotency-Key` usada com outro pedido ou ainda em andamento. `busy` traz `Retry-After`, menos com `reason: vote_running`."
+      description: "A recusa do serviço do player: `code` diz qual, `details` o motivo e o estado de agora. `409 conflict` é a `Idempotency-Key` usada com outro pedido ou ainda em andamento. `busy` traz `Retry-After`, menos com `reason: vote_running` e `reason: replaced`, que ninguém repete sozinho."
       headers:
         Cache-Control:
           $ref: "#/components/headers/CacheControl"
@@ -6300,7 +6300,7 @@ components:
         items:
           type: array
           minItems: 1
-          maxItems: 50
+          maxItems: 300
           items:
             type: object
             additionalProperties: false

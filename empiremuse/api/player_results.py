@@ -44,11 +44,13 @@ STATUS: dict[str, int] = {
 }
 DETAILS = ("reason", "track_id", "queue_version", "votes", "needed", "limit")
 BUSY_RETRY_S = 1
+# a votação de rádio dura até um minuto; e duas abas que repetem a busca trocada cancelariam uma à outra sem fim
+NO_RETRY = ("vote_running", "replaced")
 
 
 def _retry_after(refused: Refused) -> int | None:
-    if refused.code == "busy":  # a votação de rádio dura até um minuto: tentar de novo logo não adianta
-        return None if refused.fields.get("reason") == "vote_running" else BUSY_RETRY_S
+    if refused.code == "busy":
+        return None if refused.fields.get("reason") in NO_RETRY else BUSY_RETRY_S
     if STATUS.get(refused.code) != 429:
         return None
     return max(1, math.ceil(refused.fields.get("retry_after", 1)))

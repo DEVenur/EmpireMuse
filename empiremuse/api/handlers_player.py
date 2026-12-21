@@ -10,7 +10,7 @@ from typing import Any
 
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
-from empiremuse.api.errors import SESSION_EXPIRED, ApiError, not_found, validation_failed
+from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, not_found, validation_failed
 from empiremuse.api.idempotency import Reply
 from empiremuse.api.live import detached_reason
 from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
@@ -99,7 +99,14 @@ class PlayerActionsHandler(PlayerWriteHandler):
 
         async def work() -> Reply:
             operation = getattr(self.ctx.pool.player_control, op)
-            return action_reply(op, await operation(self.actor(), **args))
+            try:
+                result = await operation(self.actor(), **args)
+            except Exception as error:
+                if op != "radio_play":
+                    raise
+                logger.error("A rádio do player não começou (%s)", type(error).__name__)
+                result = Refused(BOT_UNAVAILABLE)  # nada ficou guardado: a pessoa pode pedir de novo
+            return action_reply(op, result)
 
         await self.run_write(body, work)
 
@@ -140,11 +147,11 @@ class PlayerQueueHandler(PlayerWriteHandler):
                 expected_queue=order.expected_queue,
                 announce=on_queue,
             )
-        except Exception:
+        except Exception as error:
             if not entered:
                 raise
             # a música já está na fila e o que falhou foi o bot entrar ou tocar: um erro aqui convidaria a pedir de novo
-            logger.exception("A música entrou na fila, mas o bot falhou ao começar")
+            logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
 
 
@@ -204,7 +211,7 @@ class PlayerCoverHandler(PlayerWriteHandler):
         link = cover_link(track) if track is not None else None
         if link is None:
             raise not_found()
-        cover = await self.ctx.player_covers.webp(link, COVER_SIZES[sizes[0]])
+        cover = await self.ctx.player_covers.webp(link, COVER_SIZES[sizes[0]], int(self.session.user.id))
         if not self.session_alive():
             raise ApiError(401, SESSION_EXPIRED)
         if cover.pending:

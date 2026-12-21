@@ -27,6 +27,7 @@ class LoadingPlayer(Player):
     async def _load(self):
         await self.gate.wait()
         self.current = self.last_track = self.queue.popleft() if self.queue else None
+        self.started_by = asyncio.current_task()
 
     async def loaded(self):
         self.gate.set()
@@ -74,12 +75,26 @@ async def test_what_does_not_change_the_song_carries_the_state_of_now():
 @pytest.mark.asyncio
 async def test_a_task_that_still_draws_the_song_of_now_does_not_hide_it():
     room = world()
-    room.player.track_load_task = asyncio.get_running_loop().create_task(asyncio.Event().wait())
+    room.player.started_by = room.player.track_load_task = asyncio.create_task(asyncio.Event().wait())
 
     paused = await room.do.pause(Actor(1))
 
     assert (paused.track_id, paused.pending) == ("atual", False)
     room.player.track_load_task.cancel()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_second_action_while_the_next_loads_does_not_give_the_ended_song():
+    room = world()
+    await room.do.skip(Actor(1))
+
+    louder = await room.do.volume(Actor(1), 40)
+    await room.player.loaded()
+    after = await room.do.volume(Actor(1), 50)
+
+    assert (louder.track_id, louder.queue_version, louder.pending) == (None, None, True)
+    assert (after.track_id, after.pending) == ("b", False)
 
 
 @pytest.mark.asyncio

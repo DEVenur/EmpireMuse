@@ -39,7 +39,7 @@ from empiremuse.player.authority import (
 from empiremuse.player.call import Call, Place, call_has_dj, look, others_in_queue, read_standing, resolve_call
 from empiremuse.player.control_lock import LockBusy, OnWait
 from empiremuse.player.enqueue import EnqueueOps
-from empiremuse.player.next_state import loading_task, state_after
+from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import QueueOps
 from empiremuse.player.radio_ops import RadioOps
@@ -130,7 +130,6 @@ class Ctx:
     track_id: Optional[str]
     on_song: bool  # a ação perde o sentido se a música mudar durante a resposta
     radio_epoch: int  # a rádio de quando a ação foi aceita: duas rádios ainda sem música têm o mesmo ``track_id``
-    loading: Any = None  # a tarefa que já escolhia a próxima música quando a ação foi aceita
     acted: bool = False  # o efeito foi feito (ou o voto contou): só então quem ouve as mudanças é avisado
     fields: dict[str, Any] = field(default_factory=dict)
 
@@ -274,7 +273,6 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps):
             track_id_of(player),
             spec.on_song,
             player.radio_epoch,
-            loading_task(player),
         )
 
     @staticmethod

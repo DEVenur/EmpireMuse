@@ -8,7 +8,7 @@ import pytest
 
 from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Actor, Refused
-from empiremuse.player.search import SEARCH_WAIT_S, PlayerSearch
+from empiremuse.player.search import REQUEST_MAX_S, RESOLVE_WAIT_S, SEARCH_WAIT_S, PlayerSearch
 from empiremuse.player.seats import Seats
 from empiremuse.utils.url_guard import UnsafeUrl
 from tests.support.audio_node import AudioNode, Listing
@@ -97,9 +97,71 @@ def test_um_pedido_novo_cancela_o_anterior_da_mesma_pessoa():
         room.node.answers = {VIDEO: [tune("a", 0)]}
         room.node.gate.set()
         old, new = await asyncio.gather(first, second)
-        assert flying == 1
+        assert flying == 2  # o nó não sabe que ninguém espera o primeiro
         assert old == Refused("busy", {"reason": "replaced"})
         assert new["kind"] == "track"
+
+    asyncio.run(run())
+
+
+def jump(seconds):
+    """O relógio do laço anda sem esperar."""
+    loop, now = asyncio.get_running_loop(), asyncio.get_running_loop().time
+    loop.time = lambda: now() + seconds
+
+
+@pytest.mark.regression
+def test_quinze_buscas_seguidas_nao_passam_das_vagas_e_a_troca_responde_logo():
+    async def run():
+        room = Room()
+        room.node.gate = asyncio.Event()
+        tasks = []
+        for n in range(15):
+            tasks.append(asyncio.create_task(room.do.search(Actor(1), f"m{n}", ["youtube"])))
+            await settle()
+        replaced = codes([task.result() for task in tasks[:-1]])  # todas já responderam, com o nó ainda parado
+        flying = room.node.flying
+        room.node.gate.set()
+        last = await tasks[-1]
+        assert (replaced, flying, room.node.most) == (["busy"] * 14, 2, 2)
+        assert last["results"][0]["status"] == "ok"
+        assert room.do._seats.busy == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.regression
+def test_a_busca_que_passou_do_prazo_segura_a_vaga_ate_o_no_terminar_ou_o_teto():
+    async def run():
+        room = Room()
+        room.node.gate = asyncio.Event()
+        task = asyncio.create_task(room.do.search(Actor(1), "um", ["youtube", "soundcloud"]))
+        await settle()
+        jump(SEARCH_WAIT_S)
+        late = await task
+        held = room.do._seats.busy
+        jump(REQUEST_MAX_S)  # o nó nunca responde
+        await settle()
+        assert [result["status"] for result in late["results"]] == ["timeout"] * 2
+        assert (held, room.do._seats.busy, room.node.flying) == (1, 0, 0)
+
+    asyncio.run(run())
+
+
+def test_o_link_tem_quinze_segundos_no_total():
+    async def run():
+        room = Room()
+        room.node.gate = asyncio.Event()
+        task = asyncio.create_task(room.do.resolve(Actor(1), VIDEO))
+        await settle()
+        jump(RESOLVE_WAIT_S - 1)
+        await settle()
+        before = task.done()
+        jump(1)
+        await settle()
+        assert (before, task.done()) == (False, True)
+        assert task.result() == Refused("node_unavailable", {"reason": "timeout"})
+        room.node.gate.set()
 
     asyncio.run(run())
 
@@ -124,7 +186,7 @@ def test_quem_desiste_na_fila_ou_com_a_vaga_na_mao_nao_a_leva():
         seats, order = Seats(1, 1), []
 
         async def use(name, gate):
-            async with seats.hold("call"):
+            async with seats.hold("call", []):
                 order.append(name)
                 await gate.wait()
 
@@ -156,8 +218,7 @@ def test_a_falha_e_a_demora_de_um_motor_nao_tiram_os_outros():
         async def slow(query, **kw):
             if query.startswith("dzsearch"):
                 await settle()  # os outros já responderam
-                loop, now = asyncio.get_running_loop(), asyncio.get_running_loop().time
-                loop.time = lambda: now() + SEARCH_WAIT_S  # o prazo passa sem esperar
+                jump(SEARCH_WAIT_S)
                 await asyncio.Event().wait()
             return await ask(query, **kw)
 
@@ -211,6 +272,11 @@ def test_o_ref_e_so_de_quem_buscou_e_o_resultado_nao_leva_a_faixa_do_no():
     ("location", "expected"),
     [
         ("https://soundcloud.com/artista/faixa?utm=x", "track"),
+        (
+            f"https://soundcloud.com/artista/faixa?utm={'x' * 1900}",
+            "track",
+        ),  # o limite do que a pessoa digita não vale aqui
+        (f"https://soundcloud.com/artista/faixa?utm={'x' * 2048}", "url_refused"),
         ("https://example.com/faixa", "url_refused"),
         ("http://soundcloud.com/artista/faixa", "url_refused"),
         ("https://soundcloud.com./artista/faixa", "url_refused"),
@@ -267,14 +333,17 @@ def test_o_site_desligado_no_no_e_o_que_ele_responde_viram_codigos():
     room = Room()
     tidal = asyncio.run(room.do.resolve(Actor(1), "https://tidal.com/track/1"))
     nothing = asyncio.run(room.do.resolve(Actor(1), VIDEO))
+    room.node.answers = {VIDEO: None}  # o nó respondeu com erro HTTP
+    refused = asyncio.run(room.do.resolve(Actor(1), VIDEO))
     room.node.answers = {VIDEO: OSError("falha")}
     broken = asyncio.run(room.do.resolve(Actor(1), VIDEO))
     room.node.is_available = False
     down = asyncio.run(room.do.resolve(Actor(1), VIDEO))
 
-    assert codes([tidal, nothing, broken, down]) == [
+    assert codes([tidal, nothing, refused, broken, down]) == [
         "engine_unavailable",
         "no_results",
+        "node_unavailable",
         "node_unavailable",
         "node_unavailable",
     ]
@@ -307,7 +376,10 @@ def test_o_apagamento_para_o_pedido_e_descarta_o_que_ele_achou():
         room.do.forget_user(1)
         answer = await task
         assert codes([answer]) == ["busy"]
-        assert room.refs.get(1, ref) is None and room.node.flying == 0
+        room.node.gate.set()
+        await settle()
+        assert room.refs.get(1, ref) is None and room.refs._users == {}
+        assert room.node.flying == room.do._seats.busy == 0
 
     asyncio.run(run())
 

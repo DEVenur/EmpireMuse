@@ -13,6 +13,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, NamedTuple, Optional
 
+from empiremuse.utils.music.models.tracks import PartialPlaylist
+
 REF_TTL_S = 15 * 60
 REFS_PER_USER = 300
 REFS_TOTAL = 20_000
@@ -32,6 +34,20 @@ def requested(track: Any, user_id: int) -> Any:
     return mine
 
 
+def _light(tracks: Iterable[Any]) -> list[Any]:
+    """Cópias em que a playlist é só o nome e o link: a do nó traz todas as músicas dela, muito mais que as guardadas."""
+    shells: dict[int, PartialPlaylist] = {}
+    copies = []
+    for track in tracks:
+        kept = copy.copy(track)
+        if (whole := getattr(track, "playlist", None)) is not None:
+            if id(whole) not in shells:
+                shells[id(whole)] = PartialPlaylist({"playlistInfo": dict(whole.data["playlistInfo"])}, whole.url)
+            kept.playlist = shells[id(whole)]
+        copies.append(kept)
+    return copies
+
+
 class RefStore:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
@@ -44,7 +60,7 @@ class RefStore:
         mine = self._users.setdefault(user_id, OrderedDict())
         self._users.move_to_end(user_id)
         refs = []
-        for track in tracks:
+        for track in _light(tracks):
             ref = secrets.token_urlsafe(16)
             mine[ref] = _Kept(now + REF_TTL_S, track)
             refs.append(ref)
