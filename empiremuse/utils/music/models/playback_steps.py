@@ -71,7 +71,7 @@ async def _pn_pre_checks(self, req):
 
 async def go_idle(self) -> None:
     """Para o player e entra no modo ocioso (o ``IDLE_TIMEOUT`` de sempre), sem pedir autoplay. Player fechado: nada (m5). Sem música não
-    há o que parar nem espera nenhuma: quem conferiu que o player está vazio começa o temporizador no mesmo passo."""
+    há o que parar nem espera nenhuma: com o player vazio, começa o temporizador no mesmo passo."""
     if getattr(self, "is_closing", False):
         return
     if self.current is not None:
@@ -81,10 +81,10 @@ async def go_idle(self) -> None:
             return  # uma rádio abriu (ou o player fechou) durante o ``stop``: o temporizador de ociosidade não pode derrubá-la depois
         if getattr(self, "track_load_task", None) is not load:
             return  # uma música começou a carregar nesse meio: o temporizador já não a alcançaria, e encerraria a sessão com ela tocando
-        if self.queue:
-            # entrou na fila com a música que acabou ainda no lugar de atual: ninguém mais a começaria
-            await self.process_next()
-            return
+    if self.queue:
+        # entrou na fila enquanto a última parava ou o autoplay procurava: ninguém mais a começaria
+        await self.process_next()
+        return
     now = disnake.utils.utcnow()
     self.idle_start_timestamp = int(now.timestamp())
     self.idle_endtime = now + datetime.timedelta(seconds=self.bot.config["IDLE_TIMEOUT"])
