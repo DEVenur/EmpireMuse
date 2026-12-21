@@ -57,11 +57,28 @@ def refill(items: Any, tracks: Iterable[Any]) -> None:
     items.extend(tracks)
 
 
-def forget_history(player: Any, ids: set[str]) -> None:
-    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só."""
+Gone = list[tuple[Any, int, Any]]  # o que saiu do histórico: a lista, o lugar e a música
+
+
+def forget_history(player: Any, ids: set[str]) -> Gone:
+    """A música pedida de novo sai do histórico e das que falharam: ela está em um lugar só. Devolve o que saiu, para o
+    ``back_to_history``."""
+    gone: Gone = []
     for items in (player.played, player.failed_tracks):
-        if any(track.unique_id in ids for track in items):
+        found = [(items, position, track) for position, track in enumerate(items) if track.unique_id in ids]
+        if found:
             refill(items, [track for track in items if track.unique_id not in ids])
+            gone += found
+    return gone
+
+
+def back_to_history(gone: Gone, ids: set[str]) -> None:
+    """As músicas ``ids`` voltam ao lugar em que estavam."""
+    for items, position, track in gone:
+        if track.unique_id in ids:
+            tracks = list(items)
+            tracks.insert(position, track)
+            refill(items, tracks)
 
 
 def list_with(player: Any, track_ids: Collection[str]) -> tuple[Any, bool]:

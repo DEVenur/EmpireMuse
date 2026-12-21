@@ -19,7 +19,16 @@ from empiremuse.player.bring import join, join_voice
 from empiremuse.player.call import Call, bot_channel, look, resolve_call, voice_guild
 from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
-from empiremuse.player.queue_ops import NOT_DJ, confirm_leaving, forget_history, refill, remember_undo, songs_limit
+from empiremuse.player.queue_ops import (
+    NOT_DJ,
+    Gone,
+    back_to_history,
+    confirm_leaving,
+    forget_history,
+    refill,
+    remember_undo,
+    songs_limit,
+)
 from empiremuse.player.queue_rules import arrange
 from empiremuse.player.requests import Asking
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
@@ -294,12 +303,19 @@ class EnqueueOps:
             waiting = {track.unique_id for track in before}
             queue, tracks = arrange(before, order.tracks, index, limit, may_move=dj)
             taken = list(enumerate(player.queue)) if order.replace else []
+            gone: Gone = []
 
             def take_back() -> None:
-                mine = {track.unique_id for track in tracks} - waiting
+                """Só o que ainda é deste pedido: a fila pode ter mudado enquanto o bot entrava."""
+                undo = player.queue_undo
+                swapped = order.replace and undo is not None and undo.id == ctx.fields["undo"]["id"]
+                old = waiting | {track.unique_id for _, track in taken}
+                mine = {track.unique_id for track in tracks} - (set() if swapped else old)
+                left = {track.unique_id for track in player.queue} & mine
                 rest = [track for track in player.queue if track.unique_id not in mine]
-                refill(player.queue, [*(track for _, track in taken), *rest])
-                if order.replace:
+                refill(player.queue, [*(track for _, track in taken), *rest] if swapped else rest)
+                back_to_history(gone, left)
+                if swapped:
                     player.queue_undo = None
                 if order.on_write is not None:
                     order.on_write(False)
@@ -308,7 +324,7 @@ class EnqueueOps:
                 if order.on_write is not None:
                     order.on_write(True)
                 ctx.take_back = take_back
-                forget_history(player, {track.unique_id for track in tracks})
+                gone += forget_history(player, {track.unique_id for track in tracks})
                 refill(player.queue, queue)
                 ctx.acted = True  # também se o começo da música, logo abaixo, falhar
             placed = "queue" if index is None else "now" if now else "position"

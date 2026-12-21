@@ -416,6 +416,7 @@ async def test_a_refused_request_does_not_take_the_player_where_another_waits(id
 @pytest.mark.regression
 async def test_an_accepted_song_does_not_wait_for_a_bot_that_cannot_come_back(monkeypatch, idle):
     world = call(current=None, queue=[])
+    world.player.played.append(heard := song("x", 2))
     request = await ask(world)
     begin = world.service._begin
 
@@ -428,6 +429,7 @@ async def test_an_accepted_song_does_not_wait_for_a_bot_that_cannot_come_back(mo
     monkeypatch.setattr("empiremuse.player.enqueue.join", AsyncMock(side_effect=ConnectionError))
     result = await world.do.request_decide(DJ, request, True)
     assert kind(result) == "refused:bot_unavailable:join_failed" and not world.player.queue
+    assert list(world.player.played) == [heard]
 
 
 # ---------------------------------------------------------------------- a tela ao vivo

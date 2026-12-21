@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 from empiremuse.player.authority import real_dj
 from empiremuse.player.call import look, read_guild_data, read_standing, resolve_call
 from empiremuse.player.next_state import state_after
-from empiremuse.player.queue_ops import NOT_DJ, forget_history, refill, songs_limit
+from empiremuse.player.queue_ops import NOT_DJ, back_to_history, forget_history, refill, songs_limit
 from empiremuse.player.queue_rules import arrange
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.rules.servers import approval_on
@@ -243,11 +243,17 @@ class RequestOps:
             if fresh and not added:
                 return Refused("queue_full", {"limit": limit})
             if added:
-                forget_history(player, {track.unique_id for track in added})
-                refill(player.queue, queue)
                 mine = {track.unique_id for track in added}
-                # o bot saiu da call e não conseguiu voltar: a fila não fica à espera dele, e a pessoa pede de novo
-                ctx.take_back = lambda: refill(player.queue, [t for t in player.queue if t.unique_id not in mine])
+                gone = forget_history(player, mine)
+                refill(player.queue, queue)
+
+                def take_back() -> None:
+                    """O bot saiu da call e não conseguiu voltar: a fila não fica à espera dele, e a pessoa pede de novo."""
+                    left = {track.unique_id for track in player.queue} & mine
+                    refill(player.queue, [track for track in player.queue if track.unique_id not in mine])
+                    back_to_history(gone, left)
+
+                ctx.take_back = take_back
             self._without(player, request.id)
             ctx.fields.update(added=len(added), skipped=fresh - len(added), tracks=added)
             return None
