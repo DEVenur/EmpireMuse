@@ -232,9 +232,9 @@ class JukeboxRadio(JukeboxStationMixin):
         channel = bot_channel(bot, guild_id) or getattr(getattr(member, "voice", None), "channel", None)
         return not real_dj(read_standing(member, player, channel, guild_data))
 
-    async def check_dj(self, member: Any, bot: Any, guild_id: int) -> None:
-        """A mesma regra antes de criar um player: quem seria recusado não traz o bot para a call."""
-        if self._only_dj(member, None, bot, guild_id, await self._guild_data(bot, guild_id)):
+    async def check_dj(self, member: Any, bot: Any, guild_id: int, player: Any = None) -> None:
+        """Confere o DJ antes de criar ou reconectar o player."""
+        if self._only_dj(member, player, bot, guild_id, await self._guild_data(bot, guild_id)):
             raise Refused(DJ_ONLY)
 
     async def _check_vote_allowed(self, player: Any, vote: RadioVote) -> None:

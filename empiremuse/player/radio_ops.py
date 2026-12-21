@@ -106,7 +106,7 @@ class RadioOps:
 
         found = False
 
-        async def check(bot: Any, channel_id: int) -> None:
+        async def check(bot: Any, channel_id: int, player: Any = None) -> None:
             nonlocal found
             await jukebox.check_live(guild_id, channel_id, bot, station)
             guild = bot.get_guild(guild_id)
@@ -114,7 +114,7 @@ class RadioOps:
                 raise RadioRefused("player.control.bot_unavailable")
             if (member := guild.get_member(actor.user_id)) is None:  # saiu do servidor durante a leitura
                 raise RadioRefused("player.you_must_join_a_voice_2")
-            await jukebox.check_dj(member, bot, guild_id)
+            await jukebox.check_dj(member, bot, guild_id, player)
             if not found:
                 await jukebox.find_station(actor.user_id, station)
                 found = True
@@ -131,7 +131,7 @@ class RadioOps:
                 if isinstance(call, Refused):
                     return call
                 if not call.player.is_connected:
-                    await check(call.bot, call.channel_id)
+                    await check(call.bot, call.channel_id, call.player)
                     voice = call.bot.get_guild(guild_id).get_channel(call.channel_id)
                     await join(call.player, join_voice(call.player, voice), self.now())
         else:
