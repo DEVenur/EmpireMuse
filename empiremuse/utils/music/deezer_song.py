@@ -6,12 +6,10 @@ o descanso são da porta única (``utils/deezer_gate.py``).
 
 from __future__ import annotations
 
-import asyncio
 import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
-from weakref import WeakValueDictionary
 
 from cachetools import TLRUCache
 
@@ -21,7 +19,7 @@ from empiremuse.rules.song_names import NAME_MAX, artist_key, same_song
 from empiremuse.rules.text import clean_title
 from empiremuse.rules.urls import clean_url
 from empiremuse.utils.deezer_gate import DeezerGate, most_known_artist
-from empiremuse.utils.turns import Turn
+from empiremuse.utils.turns import OneAtATime, Turn
 
 NAMES_MAX = 5000
 FOUND_FOR_S = 24 * 3600
@@ -101,7 +99,7 @@ class DeezerSongs:
     def __init__(self, gate: DeezerGate, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._gate = gate
         self._songs, self._artists = _memory(NAMES_MAX, clock), _memory(NAMES_MAX, clock)
-        self._searching: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+        self._searching = OneAtATime()
 
     def forget_all(self) -> None:
         self._songs.clear()
@@ -117,7 +115,7 @@ class DeezerSongs:
     async def find(self, song: Track, turn: Turn, wait_s: float) -> DeezerSong | None:
         """A mesma música no Deezer (mesmo artista, título e gravação), ou ``None`` se ele não a tem. ``DeezerDown``: não deu para saber."""
         key = _song_id(song)
-        async with self._searching.setdefault(key, asyncio.Lock()):
+        async with self._searching.reading(key, turn):
             kept = self._songs.get(key)
             if kept is None:
                 kept = self._songs[key] = _Kept(await self._search(song, turn, wait_s))
@@ -148,7 +146,7 @@ class DeezerSongs:
         key = artist_key(song.artist)
         if key not in self._artists and (found := await self.find(song, turn, wait_s)) is not None:
             self.know_artist(song.artist, found.artist_id)
-        async with self._searching.setdefault((key, ""), asyncio.Lock()):
+        async with self._searching.reading((key, ""), turn):
             if key not in self._artists:
                 params = {"q": _plain(song.artist), "limit": ARTISTS}
                 rows = (await self._gate.ask("search/artist", params, turn, wait_s)).get("data")

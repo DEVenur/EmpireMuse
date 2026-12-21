@@ -12,6 +12,7 @@ import pytest
 from empiremuse.utils.music.models import next_song
 from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
 from empiremuse.wavelink import TrackNotFound
+from empiremuse.utils.turns import Turn
 from tests.support.player_world import BOT_ID
 from tests.support.taste_world import TasteWorld, artist_of, by, track
 
@@ -161,7 +162,7 @@ async def test_a_song_like_the_refused_one_comes_before_the_refused_artist():
     """Tudo o que o Last.fm traz é parecido com as recusas: isso pesa contra, mas não cala o autoplay."""
     world = Sites("spotify", similar={"Primeira": [SIMILAR], "Segunda": [SIMILAR]})
     world.plays_and_is_refused("Primeira")
-    await world.pool.similar_songs.read(next_song.song_of(world.player.current), None, 0)
+    await world.pool.similar_songs.read(next_song.song_of(world.player.current), Turn.AUTOPLAY, 0)
     world.plays_and_is_refused("Segunda")
 
     assert (await world.next()).info["title"] == SIMILAR

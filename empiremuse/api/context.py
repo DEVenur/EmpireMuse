@@ -27,7 +27,7 @@ from empiremuse.player.discover import Discover
 from empiremuse.player.mixes import Mixes
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
-from empiremuse.player.similar import SimilarList
+from empiremuse.player.similar import SimilarHome
 from empiremuse.utils.music.player_covers import PlayerCovers
 from empiremuse.utils.user_playlists import UserPlaylists
 
@@ -66,7 +66,7 @@ class ApiContext:
         None  # ``None``: as contas ligadas estão desligadas e as rotas não existem
     )
     discover: Optional[Discover] = None  # ``None``: as listas de descobrir estão desligadas e as rotas não existem
-    similar: Optional[SimilarList] = None  # os dois da home nascem com ``discover``
+    similar: Optional[SimilarHome] = None  # os dois da home nascem com ``discover``
     mixes: Optional[Mixes] = None
     live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 

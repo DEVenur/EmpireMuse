@@ -23,6 +23,7 @@ GROUP_WEIGHT = 3.0  # do grupo inteiro, em partes iguais
 NOW_ASKED_WEIGHT, NOW_CHOSEN_WEIGHT = 2.0, 1.0  # a música de agora: pedida por alguém, ou escolhida pelo bot
 POPULAR, UNPOPULAR = 1.5, 0.5  # o fator da mais e da menos tocada de uma lista
 # O menos tocado de cada lista sai: um quarto no Last.fm; metade no Deezer, que traz também músicas desconhecidas de artistas conhecidos.
+LASTFM, DEEZER = "last.fm", "deezer"  # de onde veio uma lista
 LASTFM_UNHEARD, DEEZER_UNHEARD = 1 / 4, 1 / 2
 FARTHEST = 0.5  # o quanto é parecida a última de uma lista que só tem a ordem
 COMMON_SHARE = 1 / 3  # a parte de uma lista que faz de uma gravação (ao vivo) o normal dela
@@ -57,6 +58,7 @@ class SimilarList(NamedTuple):
 
     songs: Sequence[Similar]
     unheard: float = LASTFM_UNHEARD
+    provider: str = LASTFM
 
 
 class Asked(NamedTuple):
@@ -220,7 +222,7 @@ def ranked(
     scores: dict[SongKey, float] = {}
     songs: dict[SongKey, Track] = {}
     for seed in sources:
-        rows, cut = similar.get(song_key(seed.song), SimilarList(()))
+        rows, cut, _ = similar.get(song_key(seed.song), SimilarList(()))
         close, popular = _closeness(rows), _popularity(rows, 0 if unheard else cut)
         allowed = recording_marks(seed.song) | usual_marks([row.song for row in rows])
         for row in rows:

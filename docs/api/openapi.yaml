@@ -71,7 +71,7 @@ tags:
   - name: Playlists
     description: As playlists de cada pessoa. O dono é sempre o da sessão.
   - name: Descobrir
-    description: As mais tocadas no bot, a parada do Deezer e as sugestões pelo Last.fm.
+    description: As mais tocadas no bot, a parada do Deezer, as parecidas (do Last.fm ou do Deezer) e os mixes.
 paths:
   /api/v1/meta:
     get:
@@ -3485,9 +3485,11 @@ paths:
       operationId: getDiscoverSimilar
       summary: Parecidas com a música que toca na call
       description: |
-        Só tem músicas com `player-similar` em `/meta.features` (`PLAYER_DISCOVER` e a chave do Last.fm do bot). Aceita a sessão do painel e a da Activity. Até 8 músicas parecidas com a que toca na call da pessoa; o pedido nunca diz a música, e todos na mesma call recebem a mesma lista, na ordem do gosto da call. Ficam de fora a música de agora, as próximas 5 da fila, a que o autoplay já escolheu, as que a call recusou e as últimas 50.
+        Só existe com `player-similar` em `/meta.features` (`PLAYER_DISCOVER`; não precisa da chave do Last.fm). Aceita a sessão do painel e a da Activity. Até 8 músicas parecidas com a que toca na call da pessoa; o pedido nunca diz a música, e todos na mesma call recebem a mesma lista, na ordem do gosto da call. Ficam de fora a música de agora, as próximas 5 da fila, a que o autoplay já escolheu, as que a call recusou e as últimas 50.
 
-        `seed` é a música de que a lista parte: a tela só mostra a resposta se `seed.track_id` ainda é a música que toca. `seed: null` com `items` vazio: a pessoa está fora de uma call, nada toca, toca uma rádio ou um ao vivo, a música não pode ser contada para fora ou ela mudou durante a espera. A tela esconde a seção também com `items` vazio e em qualquer erro. A resposta leva até 10 segundos; `503` se o Last.fm ou o Deezer falhou.
+        `seed` é a música de que a lista parte: a tela só mostra a resposta se `seed.track_id` ainda é a música que toca. `seed: null` com `items` vazio: a pessoa está fora de uma call, nada toca, toca uma rádio ou um ao vivo, a música não pode ser contada para fora ou ela mudou durante a espera. A tela esconde a seção também com `items` vazio e em qualquer erro. A resposta leva até 10 segundos; `503` só se nem o Last.fm nem o Deezer deu a lista, ou se o Deezer falhou ao achar as músicas dela.
+
+        `provider` diz de onde veio a lista: `last.fm` quando ele responde e conhece a música, senão `deezer`. Com `seed: null` ele não diz nada.
 
         Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As listas da home dividem o limite de 30 pedidos por minuto por pessoa.
       security:
@@ -7630,7 +7632,7 @@ components:
       additionalProperties: false
       required: [provider, seed, items]
       properties:
-        provider: {const: last.fm}
+        provider: {type: string, enum: [last.fm, deezer], description: "De onde veio a lista de `seed`."}
         seed:
           description: A música de que a lista parte, ou `null` se não há uma.
           type: [object, "null"]

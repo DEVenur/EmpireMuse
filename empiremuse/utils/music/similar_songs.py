@@ -13,24 +13,24 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Hashable
 from typing import NamedTuple
-from weakref import WeakValueDictionary
 
 from cachetools import TLRUCache
 
-from empiremuse.rules.group_taste import DEEZER_UNHEARD, SimilarList, by_place
+from empiremuse.rules.group_taste import DEEZER, DEEZER_UNHEARD, SimilarList, by_place
 from empiremuse.rules.radio_hits import fold, wanted_song
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import artist_key
 from empiremuse.utils.deezer_gate import DeezerBusy, DeezerDown
 from empiremuse.utils.music.deezer_song import DeezerSongs
 from empiremuse.utils.radio.lastfm_feed import LastFmBusy, LastFmFeed, LastFmMissing, LastFmUnavailable
-from empiremuse.utils.turns import Turn
+from empiremuse.utils.turns import OneAtATime, Turn
 
 SONGS_MAX, ARTISTS_MAX = 2000, 300
 KNOWN_FOR_S = 24 * 3600
 EMPTY_FOR_S = 6 * 3600
 FAILED_FOR_S = 60
-NOTHING = SimilarList(())
+LASTFM_ANSWER_S = 3.0  # depois disso a lista vem do Deezer: a tela inteira só tem 10 s
+NOTHING = SimilarList((), DEEZER_UNHEARD, DEEZER)
 
 
 class SimilarUnavailable(Exception):
@@ -52,7 +52,7 @@ class _Lists:
 
     def __init__(self, size: int, clock: Callable[[], float]) -> None:
         self._kept: TLRUCache = TLRUCache(size, ttu=lambda _key, kept, now: now + kept.for_s, timer=clock)
-        self._reading: WeakValueDictionary[Hashable, asyncio.Lock] = WeakValueDictionary()
+        self._reading = OneAtATime()
 
     def clear(self) -> None:
         self._kept.clear()
@@ -61,9 +61,11 @@ class _Lists:
         kept = self._kept.get(key)
         return (kept.found if kept else None) or NOTHING
 
-    async def read(self, key: Hashable, ask: Callable[[], Awaitable[SimilarList | None]]) -> SimilarList | None:
+    async def read(
+        self, key: Hashable, turn: Turn, ask: Callable[[], Awaitable[SimilarList | None]]
+    ) -> SimilarList | None:
         """A lista ``key``, da memória ou de ``ask``; ``None`` = a fonte falhou há pouco. O que ``ask`` levanta não é lembrado."""
-        async with self._reading.setdefault(key, asyncio.Lock()):
+        async with self._reading.reading(key, turn):
             kept = self._kept.get(key)
             if kept is None:
                 found = await ask()
@@ -94,14 +96,15 @@ class SimilarSongs:
     async def _from_lastfm(self, song: Track, turn: Turn, wait_s: float) -> SimilarList | None:
         async def ask() -> SimilarList | None:
             try:
-                return SimilarList(await self._lastfm.similar_tracks(song, turn, wait_s))
+                async with asyncio.timeout(wait_s + LASTFM_ANSWER_S):
+                    return SimilarList(await self._lastfm.similar_tracks(song, turn, wait_s))
             except LastFmBusy, LastFmMissing:
                 raise  # nada foi perguntado: não é uma falha a lembrar
-            except LastFmUnavailable:
+            except LastFmUnavailable, TimeoutError:
                 return None
 
         try:
-            return await self._by_song.read(_song_id(song), ask)
+            return await self._by_song.read(_song_id(song), turn, ask)
         except LastFmUnavailable:
             return None
 
@@ -118,11 +121,10 @@ class SimilarSongs:
                     raise
                 except DeezerDown:
                     return None
-                return SimilarList(
-                    by_place([(s.names, rank) for s, rank in rows if wanted_song(s.title)]), DEEZER_UNHEARD
-                )
+                near = by_place([(s.names, rank) for s, rank in rows if wanted_song(s.title)])
+                return SimilarList(near, DEEZER_UNHEARD, DEEZER)
 
-            found = await self._by_artist.read(artist_id, ask)
+            found = await self._by_artist.read(artist_id, turn, ask)
         except DeezerDown:
             found = None
         if found is None:

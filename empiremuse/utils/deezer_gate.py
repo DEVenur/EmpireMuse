@@ -116,14 +116,18 @@ class DeezerGate:
                 if not self._resting():  # a falha de outra pode ter aberto o descanso durante a espera
                     return await self._send(path, params, REFRESH_ANSWER_S if turn is Turn.REFRESH else ANSWER_S)
 
+    def rest_left(self) -> float:
+        """Quantos segundos faltam para o fim do descanso."""
+        return max(0.0, self._rest_until - self._clock())
+
     def _resting(self) -> bool:
-        return self._clock() < self._rest_until
+        return self.rest_left() > 0
 
     async def _wait_rest(self, turn: Turn, deadline: float) -> None:
         while self._resting():
             if turn is not Turn.REFRESH or self._rests > 1 or self._rest_until > deadline:
                 raise DeezerBusy
-            await self._sleep(self._rest_until - self._clock())
+            await self._sleep(self.rest_left())
 
     async def _send(self, path: str, params: Mapping[str, Any], answer_s: float) -> Mapping[str, Any]:
         try:

@@ -132,6 +132,34 @@ async def test_only_when_no_source_answered_it_is_unavailable_and_a_turn_that_di
     assert (await nobody.read()).songs == ()
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize("stuck", ["last.fm", "search", "search/artist", "artist/1/radio"])
+async def test_a_screen_that_waits_for_its_turn_does_not_hold_the_autoplay(stuck):
+    """T-1126: "Parecidas" esperava a vez até 10 s com a trava da música, e o autoplay da mesma música esperou 14,9 s em vez de 5 s."""
+    sources = Sources(
+        [[]], search=page(), search_artist=page(person(1, "Djavan", 9)), artist_1_radio=page(row("Sina", artist_id=1))
+    )
+    answer, turn_came = sources._answer, asyncio.Event()
+
+    async def waits_first(name):
+        if name == stuck and name not in sources.asked:
+            sources.asked.append(name)
+            await turn_came.wait()
+        return await answer(name)
+
+    sources._answer = waits_first
+    screen = asyncio.create_task(sources.similar.read(SONG, Turn.SIMILAR, 5))
+    while stuck not in sources.asked:
+        await asyncio.sleep(0)
+
+    async with asyncio.timeout(1):
+        found = await sources.read()
+    assert len(found.songs) == 1 and not screen.done()
+
+    turn_came.set()
+    assert await screen == found
+
+
 # ---------------------------------------------------------------------- do nome para a música e o artista
 
 

@@ -59,9 +59,10 @@ class DiscoverSimilarHandler(DiscoverHandler):
     async def get(self) -> None:
         assert self.ctx.similar is not None  # nasce com ``discover``
         place = self.session.place
-        track, songs = await self.ask(self.ctx.similar.read(self.user_id, None if place is None else place.guild_id))
+        found = await self.ask(self.ctx.similar.read(self.user_id, None if place is None else place.guild_id))
+        track, songs = found.track, found.songs
         seed = None if track is None else {"track_id": track.unique_id, "title": track_fields(track)["title"]}
-        self.write({"provider": "last.fm", "seed": seed, "items": self.discover.song_rows(self.user_id, songs)})
+        self.write({"provider": found.provider, "seed": seed, "items": self.discover.song_rows(self.user_id, songs)})
 
 
 class MixesHandler(DiscoverHandler):

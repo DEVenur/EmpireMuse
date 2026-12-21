@@ -1,14 +1,18 @@
-"""A ordem de vez num balde que o bot inteiro divide: quem toca agora passa na frente de quem só mostra ou renova uma lista."""
+"""A ordem de vez no que o bot inteiro divide (um balde, uma leitura): quem toca agora passa na frente de quem só mostra ou renova uma lista."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
+from contextlib import asynccontextmanager
 from enum import IntEnum
 from typing import Protocol
+from weakref import WeakValueDictionary
 
 POLL_S = 0.25
+PASSED_MAX = 2  # quantas vezes seguidas a tela passa na frente de uma lista em segundo plano que espera
 
 
 class TokenBucket:
@@ -43,15 +47,19 @@ class Bucket(Protocol):
 
 
 class Turns:
-    """Uma ficha do balde por vez, para quem tem a vez mais urgente entre os que esperam."""
+    """Uma ficha do balde por vez, para quem tem a vez mais urgente entre os que esperam. As listas em segundo plano têm uma parte garantida diante da
+    tela (uma a cada ``PASSED_MAX + 1``): quem troca de música sem parar não para as rádios e os mixes. Diante do autoplay, não."""
 
     def __init__(
         self, bucket: Bucket, *, sleep: Callable[[float], Awaitable[None]], monotonic: Callable[[], float]
     ) -> None:
         self._bucket, self._sleep, self._monotonic = bucket, sleep, monotonic
         self._waiting: Counter[Turn] = Counter()
+        self._passed = 0
 
     def _first(self, turn: Turn) -> bool:
+        if self._waiting[Turn.REFRESH] and self._passed >= PASSED_MAX and turn is not Turn.AUTOPLAY:
+            return turn is Turn.REFRESH and not self._waiting[Turn.AUTOPLAY]
         return not any(count and other < turn for other, count in self._waiting.items())
 
     async def take(self, turn: Turn, wait_s: float) -> bool:
@@ -63,6 +71,27 @@ class Turns:
                 if self._monotonic() >= deadline:
                     return False
                 await self._sleep(POLL_S)
+            if turn is Turn.REFRESH:
+                self._passed = 0
+            elif turn is Turn.SIMILAR and self._waiting[Turn.REFRESH]:
+                self._passed += 1
             return True
         finally:
             self._waiting[turn] -= 1
+
+
+class OneAtATime:
+    """Uma leitura por vez de cada chave, para duas perguntas iguais fazerem uma só. Quem é menos urgente espera quem é mais, nunca o contrário: senão o
+    autoplay ficaria atrás da espera de uma tela. Quem entra confere a memória antes de ler."""
+
+    def __init__(self) -> None:
+        self._locks: WeakValueDictionary[tuple[Hashable, Turn], asyncio.Lock] = WeakValueDictionary()
+
+    @asynccontextmanager
+    async def reading(self, key: Hashable, turn: Turn) -> AsyncIterator[None]:
+        async with self._locks.setdefault((key, turn), asyncio.Lock()):
+            for urgent in Turn:
+                if urgent < turn and (other := self._locks.get((key, urgent))) is not None:
+                    async with other:
+                        pass  # só espera ela terminar
+            yield

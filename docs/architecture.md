@@ -225,10 +225,10 @@ Os métodos mais longos do player (KI-29b) seguem o mesmo padrão do `/play`: `i
   músicas, 4 artistas) só diminuem depois de tentar os lugares melhores (a ordem está em `models/next_song.py`). A memória (pedidos, últimas 50, recusas) vive só no player; uma sessão retomada a
   refaz com `played`, sem campo novo. `queue_autoplay` guarda no máximo uma música. O balde do Last.fm é um só para o bot, na ordem de `utils/turns.py`:
   autoplay, telas, listas das rádios. Tudo o que o bot pergunta ao Deezer por conta própria passa por `utils/deezer_gate.py`, na mesma ordem: 5 por
-  segundo, no máximo 1 das listas em segundo plano, e um descanso de 60 s para todos depois de uma falha. O log leva só o tipo da falha.
+  segundo, no máximo 1 das listas em segundo plano (que têm essa parte garantida diante das telas), e um descanso de 60 s para todos depois de uma falha. O log leva só o tipo da falha.
 - **A home do player** (`PLAYER_DISCOVER`; `player/discover.py`, `similar.py` e `mixes.py`, rotas em `api/handlers_discover.py`): "Parecidas" usa o mesmo motor
-  do autoplay, sem sorteio, a partir da música que toca na call de quem pede; a ordem é calculada a cada resposta e nada fica por pessoa, servidor ou
-  call. Os mixes (`rules/mixes.py`) saem das listas das rádios 24 h, com o dia e o gênero como semente; uma tarefa de fundo os monta na subida e na
+  do autoplay, sem sorteio, a partir da música que toca na call de quem pede; a ordem é calculada a cada resposta, com uma leitura por player
+  (a da música anterior para), e nada fica guardado por pessoa, servidor ou call. Os mixes (`rules/mixes.py`) saem das listas das rádios 24 h, com o dia e o gênero como semente; uma tarefa de fundo os monta na subida e na
   virada do dia UTC, e um pedido só lê o que está pronto. Os dois vivem só na memória e somem no `hardreset`.
 
 - **Faixas parciais** (Spotify/Deezer): o player busca equivalentes nas `partial_providers` do node
