@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import replace
@@ -12,13 +13,14 @@ from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
 from empiremuse.api.errors import SESSION_EXPIRED, ApiError, not_found, validation_failed
 from empiremuse.api.idempotency import Reply
 from empiremuse.api.live import detached_reason
-from empiremuse.api.player_results import action_reply, enqueue_reply
+from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
-from empiremuse.api.writes_player import Enqueue, parse_action, parse_enqueue
+from empiremuse.api.writes_player import Enqueue, parse_action, parse_enqueue, parse_resolve, parse_search
 from empiremuse.player.call import look, others_in_queue, resolve_call
-from empiremuse.player.results import Actor, Done, Result
+from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.snapshot import clock_section, common_sections, me_section, queue_section, read_scene
+from empiremuse.rules.search_engines import LABELS
 from empiremuse.utils.db import DBModel
 
 logger = logging.getLogger(__name__)
@@ -143,6 +145,48 @@ class PlayerQueueHandler(PlayerWriteHandler):
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
 
 
+class PlayerEnginesHandler(PlayerWriteHandler):
+    """``GET /player/engines``: os motores de busca que atendem a call da pessoa agora."""
+
+    own_limit = "player_engines"
+
+    async def get(self) -> None:
+        engines = self.ctx.player_search.engines(self.actor())
+        if isinstance(engines, Refused):
+            raise refusal(engines)
+        self.set_header("Content-Type", "application/json; charset=UTF-8")  # o Tornado não escreve uma lista sozinho
+        self.write(json.dumps([{"id": engine, "label": LABELS[engine]} for engine in engines], ensure_ascii=False))
+
+
+class PlayerFindHandler(PlayerWriteHandler):
+    def answer(self, found: dict[str, Any] | Refused) -> None:
+        if not self.session_alive():  # a sessão acabou enquanto o nó respondia
+            raise ApiError(401, SESSION_EXPIRED)
+        if isinstance(found, Refused):
+            raise refusal(found)
+        self.write(found)
+
+
+class PlayerSearchHandler(PlayerFindHandler):
+    """``POST /player/search``: no corpo, para o texto não ficar nos registros de acesso de quem está no caminho."""
+
+    own_limit = "player_search"
+
+    async def post(self) -> None:
+        wanted = parse_search(self.json_body())
+        self.answer(await self.ctx.player_search.search(self.actor(), wanted.text, wanted.engines))
+
+
+class PlayerResolveHandler(PlayerFindHandler):
+    """``POST /player/resolve``: a faixa ou a lista de um link."""
+
+    own_limit = "player_resolve"
+
+    async def post(self) -> None:
+        url = parse_resolve(self.json_body())
+        self.answer(await self.ctx.player_search.resolve(self.actor(), url))
+
+
 def player_routes() -> list[tuple[str, Any, str]]:
     """(caminho sob o prefixo, handler, caminho do OpenAPI)."""
     return [
@@ -150,4 +194,7 @@ def player_routes() -> list[tuple[str, Any, str]]:
         ("/player/stream", PlayerStreamHandler, "/player/stream"),
         ("/player/actions", PlayerActionsHandler, "/player/actions"),
         ("/player/queue", PlayerQueueHandler, "/player/queue"),
+        ("/player/engines", PlayerEnginesHandler, "/player/engines"),
+        ("/player/search", PlayerSearchHandler, "/player/search"),
+        ("/player/resolve", PlayerResolveHandler, "/player/resolve"),
     ]

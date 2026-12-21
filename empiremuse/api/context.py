@@ -23,6 +23,7 @@ from empiremuse.panel.services.service import SettingsService
 from empiremuse.panel.services.tokens import SignedTokens
 from empiremuse.panel.sessions import ActivitySessionStore, SessionStore
 from empiremuse.player.refs import RefStore
+from empiremuse.player.search import PlayerSearch
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class ApiContext:
     radio_setup_service: RadioSetupService  # preso à subchave ``radio_reset``
     member_authorizer: MemberAuthorizer  # T-660: a decisão de MEMBRO (cache e orçamento próprios; nunca a de gerente)
     player_refs: RefStore  # as músicas que cada pessoa achou pela busca e por link
+    player_search: PlayerSearch
     live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 
     def iso_at(self, store_instant: float) -> str:

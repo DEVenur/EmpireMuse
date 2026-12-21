@@ -26,6 +26,7 @@ from empiremuse.panel.sessions import ActivityPlace, ActivitySessionStore, Panel
 from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.refs import RefStore
+from empiremuse.player.search import PlayerSearch
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
 
 CLIENT_ID = "123456789012345678"
@@ -111,6 +112,12 @@ class ApiTestCase(AsyncHTTPTestCase):
     config_overrides: dict = {}
     networks: tuple = ()
 
+    async def short_link(self, url):
+        raise AssertionError("nenhum teste abre um atalho de verdade")
+
+    async def guard_url(self, url):
+        """No lugar do filtro que resolve o DNS."""
+
     def get_app(self):
         self.clock = FakeClock()
         self.wall = FakeClock(NOW)
@@ -120,6 +127,7 @@ class ApiTestCase(AsyncHTTPTestCase):
         state = ensure_panel_state(self.pool, load_session_limits(config), clock=self.clock, session_clock=self.wall)
         self.store = state.session_store
         self.oauth = FakeOAuth(self.settings)
+        refs = RefStore(self.clock)
         self.ctx = ApiContext(
             settings=self.settings,
             keys=ServiceKeys(self.settings.service_key, self.settings.previous_key, self.settings.previous_expires_at),
@@ -148,7 +156,8 @@ class ApiTestCase(AsyncHTTPTestCase):
                 derive_key(self.settings.signing_secret, PURPOSE_RADIO_RESET), self.clock
             ),
             member_authorizer=MemberAuthorizer(self.pool, clock=self.clock),
-            player_refs=RefStore(self.clock),
+            player_refs=refs,
+            player_search=PlayerSearch(self.pool, refs, location=self.short_link, guard=self.guard_url),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)

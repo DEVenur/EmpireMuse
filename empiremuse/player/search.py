@@ -1,0 +1,289 @@
+"""A busca de músicas e o "adicionar por URL" do painel e da Activity (contrato do player, I4).
+
+A busca é só texto e vai sempre com o prefixo de um motor ligado num nó que atende a call. O link passa por ``rules/player_links`` e pelo
+filtro de IP antes do nó; o de um atalho, de novo, depois de aberto uma vez. O que sai é a ficha da música com um ``ref`` de quem buscou; a
+faixa fica no servidor. O texto buscado, o link e a mensagem de erro do nó nunca vão ao log: só o tipo da falha.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, NamedTuple, Optional, Union
+
+import aiohttp
+
+from empiremuse import wavelink
+from empiremuse.player.call import Call, resolve_call, voice_channel, voice_guild
+from empiremuse.player.refs import REFS_PER_USER, RefStore
+from empiremuse.player.results import Actor, Refused
+from empiremuse.player.seats import Seats
+from empiremuse.player.snapshot import plain, safe_link, track_fields
+from empiremuse.rules.cover import HostRule
+from empiremuse.rules.node_links import DEEZER, SPOTIFY
+from empiremuse.rules.player_links import SHORT_HOSTS, PlayerLink, read_player_link, short_player_link
+from empiremuse.rules.search_engines import SEARCH_PROVIDERS, active_engines
+from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
+from empiremuse.utils.music.errors import GenericError
+from empiremuse.utils.music.models import LavalinkPlaylist, LavalinkTrack
+from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
+
+logger = logging.getLogger(__name__)
+
+SEARCH_WAIT_S = 8.0
+RESOLVE_WAIT_S = 15.0  # uma playlist grande demora mais que uma busca
+SEARCHES, SEARCHES_PER_CALL = 4, 2
+RESULTS_PER_ENGINE = 10
+
+OK, FAILED, TIMEOUT = "ok", "failed", "timeout"
+
+Answer = Union[dict[str, Any], Refused]
+Job = Callable[[], Awaitable[Answer]]
+Location = Callable[[str], Awaitable[Optional[str]]]
+Guard = Callable[[object], Awaitable[None]]
+
+
+class Spot(NamedTuple):
+    """De onde a pessoa busca: o bot que atende a call dela, e a call."""
+
+    bot: Any
+    guild_id: int
+    channel_id: Optional[int]
+
+
+async def short_link_target(short: str) -> Optional[str]:
+    """Para onde o atalho aponta (texto de fora: quem chama confere), num pedido só, com o endereço conferido e fixado."""
+    if (url := cover_url(short)) is None:
+        return None
+    try:
+        return await CoverFetcher(HostRule(False, SHORT_HOSTS, frozenset())).location(url)
+    except (CoverError, aiohttp.ClientError, OSError) as error:
+        logger.warning("Link curto não aberto (%s).", getattr(error, "code", type(error).__name__))
+        return None
+
+
+def _nodes(bot: Any) -> list[Any]:
+    """Os nós de áudio do bot que respondem agora, o menos ocupado primeiro."""
+    ready = [node for node in bot.music.nodes.values() if node.is_available and node.available]
+    return sorted(ready, key=lambda node: len(node.players))
+
+
+class PlayerSearch:
+    def __init__(
+        self,
+        pool: Any,
+        refs: RefStore,
+        *,
+        search_wait_s: float = SEARCH_WAIT_S,
+        resolve_wait_s: float = RESOLVE_WAIT_S,
+        location: Location = short_link_target,
+        guard: Guard = ensure_public_url,
+    ) -> None:
+        self._pool, self._refs = pool, refs
+        self._search_wait_s, self._resolve_wait_s = search_wait_s, resolve_wait_s
+        self._location, self._guard = location, guard
+        self._seats = Seats(SEARCHES, SEARCHES_PER_CALL)
+        self._jobs: dict[int, asyncio.Task[Answer]] = {}
+
+    # ------------------------------------------------------------------ o que a call pode buscar
+
+    def _spot(self, actor: Actor) -> Spot | Refused:
+        """O bot que toca na call da pessoa ou, sem player, o que entraria nela."""
+        from empiremuse.utils.music.checks import pick_request_bot
+
+        call = resolve_call(self._pool, actor.user_id, actor.guild_id)
+        if isinstance(call, Call):
+            return Spot(call.bot, call.guild_id, call.channel_id)
+        if call not in ("no_player", "not_in_voice"):
+            return Refused(call)
+        guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self._pool, actor.user_id)
+        seen = [bot for bot in self._pool.get_all_bots() if bot.user and guild_id is not None]
+        seen = [bot for bot in seen if voice_channel(bot, guild_id, actor.user_id) is not None]
+        if guild_id is None or not seen:
+            return Refused("not_in_voice")
+        if not (alive := [bot for bot in seen if bot.gateway_up(guild_id)]):
+            return Refused("bot_unavailable")
+        bot = pick_request_bot(self._pool, guild_id, alive[0].get_guild(guild_id).get_member(actor.user_id))
+        if bot is None:
+            return Refused("no_free_bot")
+        return Spot(bot, guild_id, voice_channel(alive[0], guild_id, actor.user_id).id)
+
+    def engines(self, actor: Actor) -> list[str] | Refused:
+        spot = self._spot(actor)
+        if isinstance(spot, Refused):
+            return spot
+        return active_engines(node.search_providers for node in _nodes(spot.bot))
+
+    # ------------------------------------------------------------------ busca por texto
+
+    async def search(self, actor: Actor, text: str, engines: Sequence[str]) -> Answer:
+        """As músicas de cada motor, todos ao mesmo tempo; a falha ou a demora de um não tira o resultado dos outros."""
+        spot = self._spot(actor)
+        if isinstance(spot, Refused):
+            return spot
+        nodes = _nodes(spot.bot)
+        chosen = [
+            next((n for n in nodes if SEARCH_PROVIDERS.get(engine) in n.search_providers), None) for engine in engines
+        ]
+        if None in chosen:
+            return Refused("engine_unavailable")
+        deadline = asyncio.get_running_loop().time() + self._search_wait_s
+
+        async def job() -> Answer:
+            tasks = [
+                asyncio.create_task(self._engine(node, f"{SEARCH_PROVIDERS[engine]}:{text}", actor.user_id))
+                for engine, node in zip(engines, chosen, strict=True)
+            ]
+            try:
+                await asyncio.wait(tasks, timeout=max(0.0, deadline - asyncio.get_running_loop().time()))
+                found = [task.result() if task.done() else (TIMEOUT, []) for task in tasks]
+            finally:
+                for task in tasks:
+                    task.cancel()
+            return {
+                "results": [
+                    {"engine": engine, "status": status, "items": self._items(actor.user_id, tracks)}
+                    for engine, (status, tracks) in zip(engines, found, strict=True)
+                ]
+            }
+
+        return await self._run(actor.user_id, spot, deadline, job)
+
+    async def _engine(self, node: Any, query: str, user_id: int) -> tuple[str, list[Any]]:
+        try:
+            found = await self._ask(node, query, user_id)
+        except wavelink.TrackNotFound:
+            return OK, []
+        except Exception as error:  # noqa: BLE001 - um motor que falha não derruba os outros
+            logger.warning("Busca do player falhou num motor (%s).", type(error).__name__)
+            return FAILED, []
+        if found is None:
+            return FAILED, []
+        return OK, list(getattr(found, "tracks", found))[:RESULTS_PER_ENGINE]
+
+    @staticmethod
+    async def _ask(node: Any, query: str, user_id: int) -> Any:
+        return await node.get_tracks(
+            query,
+            track_cls=LavalinkTrack,
+            playlist_cls=LavalinkPlaylist,
+            requester=user_id,
+            retry_on_failure=False,  # uma falha não vira mais pedidos ao mesmo site
+        )
+
+    # ------------------------------------------------------------------ por link
+
+    async def resolve(self, actor: Actor, url: str) -> Answer:
+        """A faixa, a lista ou, no vídeo aberto dentro de uma playlist, os dois links para a pessoa escolher."""
+        link, short = read_player_link(url), short_player_link(url)
+        if link is None and short is None:
+            return Refused("url_refused")
+        spot = self._spot(actor)
+        if isinstance(spot, Refused):
+            return spot
+        if link is not None and link.playlist_url:
+            return _choice(link)
+
+        deadline = asyncio.get_running_loop().time() + self._resolve_wait_s
+
+        async def job() -> Answer:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    return await follow()
+            except TimeoutError:
+                return Refused("node_unavailable", {"reason": "timeout"})
+
+        async def follow() -> Answer:
+            target = link
+            if target is None and short is not None:
+                if (location := await self._location(short)) is None:
+                    return Refused("no_results")
+                if (target := read_player_link(location)) is None:  # um salto só: outro atalho também é recusado
+                    return Refused("url_refused")
+                if target.playlist_url:
+                    return _choice(target)
+            assert target is not None
+            return await self._load(spot.bot, target, actor.user_id)
+
+        return await self._run(actor.user_id, spot, deadline, job)
+
+    async def _load(self, bot: Any, link: PlayerLink, user_id: int) -> Answer:
+        nodes = [node for node in _nodes(bot) if link.source in node.info.get("sourceManagers", ())]
+        client = {SPOTIFY: self._from_spotify, DEEZER: self._from_deezer}.get(link.source)
+        if not nodes and client is None:
+            return Refused("engine_unavailable" if _nodes(bot) else "node_unavailable")
+        try:
+            await self._guard(link.url)
+        except UnsafeUrl as error:
+            log_refusal(error)
+            return Refused("url_refused")
+        try:
+            found = await (self._ask(nodes[0], link.url, user_id) if nodes else client(bot, link.url, user_id))  # type: ignore[misc]
+        except (wavelink.TrackNotFound, wavelink.TrackLoadError, GenericError) as error:
+            logger.info("Link do player sem resultado (%s).", type(error).__name__)
+            return Refused("no_results")
+        except Exception as error:  # noqa: BLE001 - a mensagem do nó pode trazer o link: só o tipo vai ao log
+            logger.warning("Link do player não carregado (%s).", type(error).__name__)
+            return Refused("node_unavailable")
+        tracks = list(getattr(found, "tracks", found or ()))
+        if not tracks:
+            return Refused("no_results")
+        if not hasattr(found, "tracks"):
+            return {"kind": "track", "item": self._items(user_id, tracks[:1])[0]}
+        items = self._items(user_id, tracks[:REFS_PER_USER])
+        return {"kind": "list", "name": plain(found.name), "total": len(tracks), "items": items}
+
+    async def _from_spotify(self, bot: Any, url: str, user_id: int) -> Any:
+        client = self._pool.spotify
+        return await client.get_tracks(bot, user_id, url, search=False) if client else None
+
+    async def _from_deezer(self, bot: Any, url: str, user_id: int) -> Any:
+        client = self._pool.deezer
+        return await client.get_tracks(user_id, url, search=False) if client else None
+
+    # ------------------------------------------------------------------ vagas e fichas
+
+    async def _run(self, user_id: int, spot: Spot, deadline: float, job: Job) -> Answer:
+        """Faz o pedido numa vaga, esperada até o prazo. Um pedido novo da mesma pessoa cancela o anterior dela."""
+
+        async def seated() -> Answer:
+            try:
+                async with asyncio.timeout_at(deadline) as wait, self._seats.hold((spot.guild_id, spot.channel_id)):
+                    wait.reschedule(None)  # com a vaga na mão, o prazo que resta é do pedido
+                    return await job()
+            except TimeoutError:
+                return Refused("busy", {"reason": "timeout"})
+
+        if (previous := self._jobs.get(user_id)) is not None:
+            previous.cancel()
+        task = self._jobs[user_id] = asyncio.get_running_loop().create_task(seated())
+        try:
+            await asyncio.wait({task})
+        finally:
+            task.cancel()  # sem efeito se já acabou; quem pediu foi embora: a vaga volta
+            if self._jobs.get(user_id) is task:
+                del self._jobs[user_id]
+        return Refused("busy", {"reason": "replaced"}) if task.cancelled() else task.result()
+
+    def _items(self, user_id: int, tracks: Sequence[Any]) -> list[dict[str, Any]]:
+        refs = self._refs.keep(user_id, tracks)
+        return [
+            {**track_fields(track), "requester": None, "url": safe_link(track.uri), "ref": ref}
+            for track, ref in zip(tracks, refs, strict=True)
+        ]
+
+    def forget_user(self, user_id: int) -> None:
+        """O apagamento de dados: para o pedido em curso e descarta as músicas achadas."""
+        if (job := self._jobs.get(user_id)) is not None:
+            job.cancel()
+        self._refs.forget_user(user_id)
+
+    def forget_all(self) -> None:
+        for job in self._jobs.values():
+            job.cancel()
+        self._refs.forget_all()
+
+
+def _choice(link: PlayerLink) -> dict[str, Any]:
+    return {"kind": "choice_required", "track": link.url, "playlist": link.playlist_url}

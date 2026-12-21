@@ -32,6 +32,7 @@ from empiremuse.panel.sessions import ActivitySessionStore
 from empiremuse.panel.settings import PanelConfigError, load_session_limits
 from empiremuse.panel.state import SessionSecret, ensure_panel_state
 from empiremuse.player.refs import RefStore
+from empiremuse.player.search import PlayerSearch
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,7 @@ def start_external_api(
         session_clock=wall_clock,  # C3: o store (e as datas da API) no relógio de parede
         session_secret=SessionSecret(SIGNING_SECRET_KEY, settings.signing_secret),
     )
+    refs = RefStore(clock)
     ctx = ApiContext(
         settings=settings,
         keys=ServiceKeys(settings.service_key, settings.previous_key, settings.previous_expires_at),
@@ -110,7 +112,8 @@ def start_external_api(
         ),
         radio_setup_service=RadioSetupService(derive_key(settings.signing_secret, PURPOSE_RADIO_RESET), clock),
         member_authorizer=MemberAuthorizer(pool, clock=clock),
-        player_refs=RefStore(clock),
+        player_refs=refs,
+        player_search=PlayerSearch(pool, refs),
     )
     try:
         server = listen(ctx, settings)
@@ -137,9 +140,9 @@ def register_user_listeners(store: Any, ctx: ApiContext) -> None:
     guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
     store.add_reset_listener(ctx.activity_store.forget_all)
     store.add_reset_listener(ctx.idempotency.purge_all)
-    store.add_reset_listener(ctx.player_refs.forget_all)
+    store.add_reset_listener(ctx.player_search.forget_all)
     store.add_user_listener(ctx.activity_store.destroy_user)
     store.add_user_listener(ctx.idempotency.purge_user)
-    store.add_user_listener(lambda user_id: ctx.player_refs.forget_user(int(user_id)))
+    store.add_user_listener(lambda user_id: ctx.player_search.forget_user(int(user_id)))
     store.add_user_listener(ctx.authorizer.purge_user)
     store.add_user_listener(ctx.member_authorizer.purge_user)

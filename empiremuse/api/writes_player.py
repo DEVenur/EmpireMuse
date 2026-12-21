@@ -137,3 +137,47 @@ def parse_enqueue(body: Mapping[str, Any]) -> Enqueue:
     if order.replace and order.expected_queue is None:
         raise validation_failed("expected_queue")
     return order
+
+
+QUERY_MIN, QUERY_MAX, MAX_ENGINES = 2, 120, 4
+_LINK = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Search:
+    text: str
+    engines: tuple[str, ...]
+
+
+def _query(value: Any) -> bool:
+    """Só texto: um link vai para ``/player/resolve``."""
+    return (
+        isinstance(value, str)
+        and QUERY_MIN <= len(value.strip()) <= QUERY_MAX
+        and value.isprintable()
+        and _LINK.search(value) is None
+    )
+
+
+def _engines(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= MAX_ENGINES
+        and all(map(_id, value))
+        and len(set(value)) == len(value)
+    )
+
+
+SEARCH = _schema(q=_query, engines=_engines)
+RESOLVE = _schema(url=lambda value: isinstance(value, str) and bool(value.strip()))
+
+
+def parse_search(body: Mapping[str, Any]) -> Search:
+    """O motor que não existe é recusado por quem busca, com o próprio código."""
+    values = checked(body, SEARCH)
+    return Search(values["q"].strip(), tuple(values["engines"]))
+
+
+def parse_resolve(body: Mapping[str, Any]) -> str:
+    """O texto do link; se ele serve quem diz é ``rules/player_links``."""
+    return checked(body, RESOLVE)["url"]

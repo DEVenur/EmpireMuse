@@ -103,7 +103,8 @@ def _has_cover(track: Any) -> bool:
         return False
 
 
-def _item(track: Any, scene: Scene) -> dict[str, Any]:
+def track_fields(track: Any) -> dict[str, Any]:
+    """A ficha da música sem dizer quem a pediu: a do player, a da fila e a de um resultado de busca."""
     stream = bool(track.is_stream)
     return {
         "id": track.unique_id,
@@ -113,9 +114,12 @@ def _item(track: Any, scene: Scene) -> dict[str, Any]:
         "stream": stream,
         "source": plain(track.info.get("sourceName"), SOURCE_MAX),
         "has_cover": _has_cover(track),
-        "requester": _requester(track, scene),
         "autoplay": bool(track.autoplay),
     }
+
+
+def _item(track: Any, scene: Scene) -> dict[str, Any]:
+    return {**track_fields(track), "requester": _requester(track, scene)}
 
 
 def track_section(scene: Scene) -> Optional[dict[str, Any]]:

@@ -2853,6 +2853,156 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/PlayerRefused"
+  /api/v1/player/engines:
+    get:
+      tags:
+        - Player
+      operationId: getPlayerEngines
+      summary: Os motores de busca da call
+      description: |
+        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity; a pessoa precisa estar numa call. Só os motores que um servidor de áudio atende agora. Limite: 30 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: Os motores ligados, na ordem de exibição.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerEngines"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/PlayerRefused"
+        "409":
+          $ref: "#/components/responses/PlayerRefused"
+        "429":
+          $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/PlayerRefused"
+  /api/v1/player/search:
+    post:
+      tags:
+        - Player
+      operationId: postPlayerSearch
+      summary: Busca músicas por texto
+      description: |
+        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity; a pessoa precisa estar numa call. O texto vai no corpo para não ficar em registro de acesso.
+
+        Os motores respondem ao mesmo tempo, com até 10 músicas cada e 8 s no total: a falha de um (`status`) não tira os outros. Um motor que `/player/engines` não lista é `engine_unavailable`. No bot inteiro correm até 4 buscas ou links por vez, 2 por call; sem vaga no prazo, `busy`. Um pedido novo da mesma pessoa cancela o anterior, que responde `busy` com `reason: replaced`. Limite: 15 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlayerSearchWrite"
+      responses:
+        "200":
+          description: Um resultado por motor pedido, na mesma ordem.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/PlayerRefused"
+        "409":
+          $ref: "#/components/responses/PlayerRefused"
+        "415":
+          $ref: "#/components/responses/UnsupportedMedia"
+        "422":
+          $ref: "#/components/responses/PlayerRefused"
+        "429":
+          $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/PlayerRefused"
+  /api/v1/player/resolve:
+    post:
+      tags:
+        - Player
+      operationId: postPlayerResolve
+      summary: A música ou a lista de um link
+      description: |
+        Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity; a pessoa precisa estar numa call.
+
+        Valem links `https` de faixa, álbum ou playlist do YouTube, YouTube Music, SoundCloud, Spotify, Deezer e, quando ligados no servidor de áudio, TIDAL, Apple Music e Bandcamp, e os links curtos desses sites. Todo o resto é `url_refused`. Um vídeo aberto dentro de uma playlist responde `choice_required`: mande de novo o link escolhido.
+
+        Usa as mesmas vagas de `/player/search`. Limite: 15 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlayerResolveWrite"
+      responses:
+        "200":
+          description: A música, a lista ou os dois links para escolher.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerResolveResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/PlayerRefused"
+        "409":
+          $ref: "#/components/responses/PlayerRefused"
+        "415":
+          $ref: "#/components/responses/UnsupportedMedia"
+        "422":
+          $ref: "#/components/responses/PlayerRefused"
+        "429":
+          $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/PlayerRefused"
 components:
   securitySchemes:
     ServiceKey:
@@ -6109,6 +6259,90 @@ components:
         pending: {type: boolean}
         queue_version: {type: [string, "null"], description: "Só sem `pending`."}
         undo: {$ref: "#/components/schemas/PlayerUndo"}
+    PlayerEngine:
+      enum: [youtube, soundcloud, spotify, tidal, bandcamp, applemusic, deezer, jiosaavn]
+    PlayerEngines:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [id, label]
+        properties:
+          id: {$ref: "#/components/schemas/PlayerEngine"}
+          label: {type: string, minLength: 1}
+    PlayerSearchWrite:
+      type: object
+      additionalProperties: false
+      required: [q, engines]
+      properties:
+        q: {type: string, minLength: 2, maxLength: 120, description: "Só texto; um link vai para `/player/resolve`."}
+        engines:
+          type: array
+          minItems: 1
+          maxItems: 4
+          uniqueItems: true
+          items: {type: string, description: "O `id` de um motor de `/player/engines`."}
+    PlayerFoundSong:
+      description: Uma música achada. O `ref` é de quem buscou e vale 15 minutos; é ele que `/player/queue` recebe.
+      type: object
+      additionalProperties: false
+      required: [id, title, author, duration_ms, stream, source, has_cover, requester, autoplay, url, ref]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        author: {type: string}
+        duration_ms: {type: [integer, "null"], minimum: 0}
+        stream: {type: boolean}
+        source: {type: string}
+        has_cover: {type: boolean}
+        requester: {type: "null"}
+        autoplay: {type: boolean}
+        url: {type: [string, "null"]}
+        ref: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+    PlayerSearchResult:
+      type: object
+      additionalProperties: false
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [engine, status, items]
+            properties:
+              engine: {$ref: "#/components/schemas/PlayerEngine"}
+              status: {enum: [ok, failed, timeout]}
+              items: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
+    PlayerResolveWrite:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: {type: string, description: "Até 250 caracteres; acima disso, `url_refused`."}
+    PlayerResolveResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, item]
+          properties:
+            kind: {const: track}
+            item: {$ref: "#/components/schemas/PlayerFoundSong"}
+        - type: object
+          additionalProperties: false
+          required: [kind, name, total, items]
+          properties:
+            kind: {const: list}
+            name: {type: string}
+            total: {type: integer, minimum: 1, description: "Quantas músicas a lista tem; `items` traz as 300 primeiras."}
+            items: {type: array, minItems: 1, maxItems: 300, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
+        - type: object
+          additionalProperties: false
+          required: [kind, track, playlist]
+          properties:
+            kind: {const: choice_required}
+            track: {type: string}
+            playlist: {type: string}
     PlayerError:
       type: object
       additionalProperties: false
