@@ -479,11 +479,14 @@ class Player:
 
         Stop the Player's currently playing song.
         """
+        stopped = self.current
         if self.node.version == 3:
             await self.node._send(op="stop", guildId=str(self.guild_id))
         else:
             await self.node.update_player(self.guild_id, {"encodedTrack": None}, replace=True)
         __log__.debug(f"PLAYER | Current track stopped:: {str(self.current)} ({self.channel_id})")
+        if self.current is not stopped:
+            return  # outra música começou enquanto o nó respondia: ela continua
         self.current = None
         self.current_encoded = None
 

@@ -18,7 +18,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import disnake
@@ -176,10 +176,12 @@ async def ask_leave_radio(
 @dataclass(frozen=True)
 class RadioPass:
     """Um pedido que pode seguir. ``epoch``: o ``radio_epoch`` do player quando a pessoa respondeu; outra rádio desde então descarta o
-    pedido. ``click``: ela confirmou que a rádio pare, e o passo fica aberto até se saber o que aconteceu."""
+    pedido. ``click``: ela confirmou que a rádio pare, e o passo fica aberto até se saber o que aconteceu. ``player``: o que perguntou; o
+    ``epoch`` só conta as rádios dele, então a resposta não vale para outro que tomou o lugar."""
 
     epoch: Optional[int] = None
     click: Any = None
+    player: Any = field(default=None, compare=False, repr=False)
 
 
 async def confirm_leave_radio(
@@ -216,11 +218,12 @@ async def _ask_for_song(
 
     jukebox = getattr(getattr(pool, "radio", None), "jukebox", None)
     if jukebox is None or getattr(player, "radio_mode", None) is None:
-        return RadioPass(getattr(player, "radio_epoch", None))
+        return RadioPass(getattr(player, "radio_epoch", None), player=player)
     tr = player.tr
     member = player.guild.get_member(inter.author.id) or inter.author
     if await pool.player_control.needs_approval(player, member):
-        return RadioPass(player.radio_epoch)  # o pedido vai esperar o DJ, e um pedido assim não para a rádio
+        # o pedido vai esperar o DJ, e um pedido assim não para a rádio
+        return RadioPass(player.radio_epoch, player=player)
     try:
         decision = await jukebox.leave_preview(member, player)
     except RadioRefused as refused:
@@ -230,14 +233,14 @@ async def _ask_for_song(
     if key:
         raise GenericError(tr(key, **fields))
     if decision is None:
-        return RadioPass(player.radio_epoch)
+        return RadioPass(player.radio_epoch, player=player)
     click = await _ask(pool, bot, inter, player, member, decision is Decision.VOTE, wait_for=wait_for, clock=clock)
     if click is None:
         return None
     if player.radio_mode is not None:
-        return RadioPass(player.radio_epoch, click)
+        return RadioPass(player.radio_epoch, click, player)
     # a rádio acabou nos 45 s; se o player foi destruído no meio, o pedido não segue sobre ele (Sentinela N1)
-    passed = RadioPass(player.radio_epoch) if _alive(player) else None
+    passed = RadioPass(player.radio_epoch, player=player) if _alive(player) else None
     await _close(
         click, tr("jukebox.radio.leave.already_off" if passed else "jukebox.radio.player_closed"), clicked=True
     )
@@ -285,6 +288,7 @@ async def enqueue_songs(
             tracks,
             leave_radio=passed.click is not None,
             radio_epoch=passed.epoch,
+            radio_player=passed.player,
             request=request_of(inter),
             announce=say,
             **order,
