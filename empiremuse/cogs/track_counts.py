@@ -24,6 +24,13 @@ LISTED_MAX = 20
 MESSAGE_MAX = 2000
 
 
+def _listening(state: disnake.VoiceState, call: object) -> bool:
+    """Na call do bot e sem estar ensurdecida, por ela mesma ou pelo servidor."""
+    channel = getattr(state, "channel", None)
+    deafened = getattr(state, "deaf", False) or getattr(state, "self_deaf", False)
+    return call is not None and channel is not None and channel == call and not deafened
+
+
 class TrackCountsCog(commands.Cog, name="TrackCounts"):
     def __init__(self, bot: BotCore) -> None:
         self.bot = bot
@@ -48,10 +55,16 @@ class TrackCountsCog(commands.Cog, name="TrackCounts"):
 
     @commands.Cog.listener("on_voice_state_update")
     async def changed_call(self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState) -> None:
-        if member.id == self.bot.user.id and before.channel != after.channel:
-            self.counts.call_changed(self.bot, member.guild.id)
-        else:
+        """Lê ``before`` e ``after``, não só o cache: quando o evento chega, ele pode já mostrar a volta (o bot desmutado, a pessoa de volta)."""
+        if member.id == self.bot.user.id:
+            if before.channel != after.channel or getattr(after, "mute", False) or getattr(after, "suppress", False):
+                self.counts.call_changed(self.bot, member.guild.id)
+                return
             self.counts.listeners_changed(self.bot, member.guild.id)
+            return
+        call = getattr(member.guild.me.voice, "channel", None)
+        stopped = not getattr(member, "bot", False) and _listening(before, call) and not _listening(after, call)
+        self.counts.listeners_changed(self.bot, member.guild.id, stopped=member.id if stopped else None)
 
     @commands.Cog.listener("on_guild_unavailable")
     async def guild_lost(self, guild: disnake.Guild) -> None:

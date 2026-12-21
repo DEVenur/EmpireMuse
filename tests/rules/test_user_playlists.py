@@ -85,6 +85,12 @@ def test_an_add_before_a_song_that_is_not_there_says_which_field():
     assert missing.value.field == "before_id"
 
 
+def test_a_move_before_a_song_that_is_not_there_says_which_field():
+    with pytest.raises(ItemMissing) as missing:
+        apply_ops(playlist(), [Move(IDS["a"], IDS["f"])], 10)
+    assert missing.value.field == "before_id"
+
+
 def test_what_left_goes_back_to_its_place_from_the_last_to_the_first():
     before = playlist("abcd")
     changed = apply_ops(before, [Remove(IDS[name]) for name in "bcd"], 10)
