@@ -5,7 +5,9 @@ Cada gênero tem um ``id`` estável, um ``group`` (``international`` ou ``brazil
 - **artists** (12 a 20, ``{"id do Deezer": "nome"}``): os artistas grandes do gênero, de quem se pedem as músicas mais tocadas. O id evita homônimos;
 - **chart** (opcional): a parada do gênero no Brasil. A parada traz gente de fora, então ou é **fechada** (``open`` falso: só passam os ``artists`` e os
   ``guests``, conhecidos que não gastam uma requisição cada) ou é **aberta** (as brasileiras, em que a parada É o gênero: passa todo mundo, menos os ``artists``
-  dos gêneros de ``without``);
+  dos gêneros de ``without``, os ``strangers`` (``{"id": "nome"}``, de fora pela leitura da parada) e quem também está na parada de um gênero de
+  ``without_charts``; numa parada aberta, os ``guests`` são as exceções a essa última regra);
+- **accepts** (opcional): o que é sucesso neste gênero e fica fora nos outros (``medley``, ``slowed``: ``radio_hits.BY_GENRE``);
 - **skip** (opcional): títulos que não são do gênero apesar do artista (um sucesso de 2005 numa rádio dos anos 80).
 
 O nome mostrado vem do i18n (``radio.genre.<id>``) e o do grupo de ``radio.genre.group.<group>``. Cada grupo cabe num select (até 24 gêneros). Nada de gênero
@@ -29,6 +31,8 @@ GROUPS = ("international", "brazilian")
 MAX_PER_GROUP = 24
 MIN_ARTISTS, MAX_ARTISTS = 12, 20
 MAX_GUESTS = 50
+MAX_STRANGERS = 50
+ACCEPTS = frozenset({"medley", "slowed"})  # as chaves de ``radio_hits.BY_GENRE``
 NAME_LIMIT = 64
 
 _ID = re.compile(r"[a-z][a-z0-9_]{1,23}")
@@ -44,6 +48,8 @@ class Chart(NamedTuple):
     open: bool
     guests: frozenset[int] = frozenset()
     without: tuple[str, ...] = ()
+    strangers: frozenset[int] = frozenset()
+    without_charts: tuple[str, ...] = ()
 
 
 class Genre(NamedTuple):
@@ -52,6 +58,7 @@ class Genre(NamedTuple):
     artists: tuple[Artist, ...]
     chart: Chart | None = None
     skip: tuple[str, ...] = ()
+    accepts: frozenset[str] = frozenset()
 
 
 def _positive(raw: object) -> int | None:
@@ -75,17 +82,32 @@ def _artists(raw: object, low: int, high: int) -> tuple[Artist, ...] | None:
 def _chart(raw: object) -> Chart | None:
     if not isinstance(raw, Mapping):
         return None
-    chart_id, is_open, without = raw.get("id"), raw.get("open"), raw.get("without", [])
+    chart_id, is_open = raw.get("id"), raw.get("open")
+    without, charts = raw.get("without", []), raw.get("without_charts", [])
     guests = _artists(raw.get("guests", {}), 0, MAX_GUESTS)
+    strangers = _artists(raw.get("strangers", {}), 0, MAX_STRANGERS)
     if isinstance(chart_id, bool) or not isinstance(chart_id, int) or chart_id < 1 or not isinstance(is_open, bool):
         return None
-    if guests is None or not isinstance(without, list) or not all(isinstance(g, str) for g in without):
+    if guests is None or strangers is None or not (_names(without) and _names(charts)):
         return None
-    if is_open == bool(guests) or (
-        without and not is_open
-    ):  # aberta não tem convidados; fechada precisa deles e não exclui ninguém
+    if not is_open and (
+        not guests or without or strangers or charts
+    ):  # fechada: só os convidados, e não exclui ninguém
         return None
-    return Chart(chart_id, is_open, frozenset(a.id for a in guests), tuple(without))
+    if is_open and guests and not charts:  # aberta: o convidado é a exceção à parada do vizinho
+        return None
+    return Chart(
+        chart_id,
+        is_open,
+        frozenset(a.id for a in guests),
+        tuple(without),
+        frozenset(a.id for a in strangers),
+        tuple(charts),
+    )
+
+
+def _names(raw: object) -> bool:
+    return isinstance(raw, list) and all(isinstance(name, str) for name in raw)
 
 
 def check_catalog(raw: object) -> tuple[Genre, ...] | RuleError:
@@ -109,15 +131,22 @@ def check_catalog(raw: object) -> tuple[Genre, ...] | RuleError:
             return RuleError(CATALOG_INVALID, str(gid)[:24])
         artists = _artists(item.get("artists"), MIN_ARTISTS, MAX_ARTISTS)
         chart = _chart(item["chart"]) if "chart" in item else None
-        skip = item.get("skip", [])
-        if not isinstance(skip, list) or not all(isinstance(title, str) and title.strip() for title in skip):
+        skip, accepts = item.get("skip", []), item.get("accepts", [])
+        if not _names(skip) or not all(title.strip() for title in skip) or not _names(accepts):
+            return RuleError(CATALOG_INVALID, gid)
+        if not set(accepts) <= ACCEPTS:
             return RuleError(CATALOG_INVALID, gid)
         if artists is None or ("chart" in item and chart is None):
             return RuleError(CATALOG_INVALID, gid)
         seen.add(gid)
-        genres.append(Genre(gid, group, artists, chart, tuple(skip)))
+        genres.append(Genre(gid, group, artists, chart, tuple(skip), frozenset(accepts)))
+    charted = {genre.id for genre in genres if genre.chart is not None}
     for genre in genres:
-        if genre.chart is not None and not set(genre.chart.without) <= seen - {genre.id}:
+        if genre.chart is None:
+            continue
+        if not set(genre.chart.without) <= seen - {genre.id} or not set(genre.chart.without_charts) <= charted - {
+            genre.id
+        }:
             return RuleError(CATALOG_INVALID, genre.id)
     for group in GROUPS:
         if not 1 <= sum(1 for g in genres if g.group == group) <= MAX_PER_GROUP:
@@ -147,7 +176,14 @@ def shipped_catalog() -> tuple[Genre, ...]:
 
 
 def chart_strangers(genre: Genre) -> frozenset[int] | None:
-    """Quem não entra pela parada aberta do gênero: os artistas dos gêneros de ``without``. ``None`` = parada fechada (ou nenhuma)."""
+    """Quem o catálogo deixa fora da parada aberta do gênero: os ``strangers`` e os artistas dos gêneros de ``without``. ``None`` = parada fechada (ou
+    nenhuma). Quem está na parada de um vizinho (``without_charts``) só se sabe lendo a parada: ``DeezerFeed``."""
     if genre.chart is None or not genre.chart.open:
         return None
-    return frozenset(a.id for g in shipped_catalog() if g.id in genre.chart.without for a in g.artists)
+    return genre.chart.strangers | {a.id for g in shipped_catalog() if g.id in genre.chart.without for a in g.artists}
+
+
+def neighbour_charts(genre: Genre) -> tuple[int, ...]:
+    """As paradas de cujos artistas a parada aberta do gênero se afasta (``without_charts``)."""
+    names = genre.chart.without_charts if genre.chart is not None else ()
+    return tuple(g.chart.id for g in shipped_catalog() if g.id in names and g.chart is not None)

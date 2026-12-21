@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from empiremuse.rules.radio_shuffle import Track
+from empiremuse.rules.radio_shuffle import Track, track_key
 from empiremuse.rules.radio_station import CustomStation
 from empiremuse.utils.radio.custom_source import (
     FAIL_STREAK_MAX,
@@ -97,6 +97,14 @@ class TestLoadPool:
 class TestSession:
     def pool(self):
         return [Track(f"Artista {a}", f"Faixa {a}-{t}") for a in range(6) for t in range(5)]
+
+    @pytest.mark.asyncio
+    async def test_the_draw_follows_the_weights(self):
+        pool = self.pool()
+        weights = {track_key(t): 0.0 for t in pool} | {track_key(pool[7]): 1.0}
+        session = CustomSession(pool, ResolvedTracks(FakeDb()), random.Random(1), weights=weights)
+
+        assert (await session.next_playable(AsyncMock(return_value="ok")))[0] == pool[7]
 
     @pytest.mark.asyncio
     async def test_it_returns_a_playable_track_and_remembers_it(self):

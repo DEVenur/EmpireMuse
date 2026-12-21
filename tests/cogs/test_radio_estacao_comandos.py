@@ -418,6 +418,78 @@ class TestTheHitsAreRenewedOnAir:
 
         ports._playlist_tracks.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_the_step_of_a_radio_on_air_is_what_renews(self):
+        ports, clock = self.make_ports(AsyncMock(return_value=FeedResult([Track("Nova", "2")])))
+        ports._player = lambda: SimpleNamespace(current=object(), queue=[object()])
+        ports.no_tracks, ports.sync_current, ports._stock = False, MagicMock(), AsyncMock()
+        clock[0] += 86_400
+
+        await ports.keep_playing()
+        await ports._renew_task
+
+        assert ports.session.pool == [Track("Nova", "2")]
+
+    @pytest.mark.asyncio
+    async def test_a_station_changed_during_the_reading_keeps_its_own_pool(self):
+        ports, clock = self.make_ports(AsyncMock())
+        other, before = SimpleNamespace(pool=[Track("Outra", "3")], weights={}, history=[]), ports.session
+
+        async def changed_meanwhile(genre):
+            ports.session = other
+            return FeedResult([Track("Nova", "2")])
+
+        ports.pool.radio.deezer.genre_tracks = changed_meanwhile
+        clock[0] += 86_400
+        await self.step(ports)
+
+        assert other.pool == [Track("Outra", "3")] and before.pool == [Track("Velha", "1")]
+        assert ports.renew_at == clock[0] + 600  # o vencimento da estação nova não é o desta leitura
+
+    @pytest.mark.asyncio
+    async def test_an_unexpected_error_keeps_the_pool_and_logs_only_its_type(self, caplog):
+        ports, clock = self.make_ports(AsyncMock(side_effect=RuntimeError("https://x/?api_key=SECRETKEY")))
+        clock[0] += 86_400
+
+        await self.step(ports)
+
+        assert ports.session.pool == [Track("Velha", "1")]
+        assert "RuntimeError" in caplog.text and "SECRETKEY" not in caplog.text
+
+    @pytest.mark.regression
+    @pytest.mark.asyncio
+    async def test_a_radio_that_stops_stops_reading_the_lists(self):
+        """T-1108: a releitura seguia, gastando o balde de 1 por segundo de todas as rádios."""
+
+        async def never(genre):
+            await asyncio.Event().wait()
+
+        ports, clock = self.make_ports(never)
+        ports._panel_task = None
+        clock[0] += 86_400
+        ports._renew_when_due()
+        task = ports._renew_task
+        await asyncio.sleep(0)
+
+        ports.radio_stopped()
+        await asyncio.sleep(0)
+
+        assert task.cancelled()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("complete", "after"), [(True, 86_400), (False, 600)])
+    async def test_a_radio_that_starts_gets_the_weights_and_the_time_of_the_next_reading(self, complete, after):
+        fresh = AsyncMock(return_value=FeedResult([Track("A", "1"), Track("B", "2")], complete=complete))
+        ports, clock = self.make_ports(fresh)
+        ports.radio = SimpleNamespace(guild_id=5, source={"station": "g:rock"})
+        ports.station.unknown = ()
+        ports.pool.radio.stations = SimpleNamespace(get=AsyncMock(return_value=ports.station))
+        ports.pool.radio.resolved = None
+
+        await ports.prepare()
+
+        assert ports.session.weights == {("a", "1"): 4.0, ("b", "2"): 1.0} and ports.renew_at == clock[0] + after
+
 
 class TestABrokenSourceWaitsTenMinutes:
     """§3: pool vazio ou Last.fm fora para a rádio (continua ligada), com nova tentativa em 10 min e nenhuma consulta antes disso."""

@@ -14,7 +14,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from weakref import WeakValueDictionary
 
 import aiohttp
@@ -42,6 +42,14 @@ BUCKET_WAIT_S = 30.0
 Row = list[Any]  # uma música como o cache a guarda (listas e números, sem objetos)
 
 
+class Listed(NamedTuple):
+    """Uma lista da fonte. ``unknown``: ela não conhece o artista. ``stale``: a fonte falhou agora, e esta é a última lista boa."""
+
+    rows: list[Row]
+    unknown: bool = False
+    stale: bool = False
+
+
 class FeedUnavailable(Exception):
     """A fonte não respondeu (rede, limite, corpo grande ou inválido) e não há lista velha para usar."""
 
@@ -50,7 +58,7 @@ class FeedUnavailable(Exception):
 class FeedResult:
     tracks: list[Track]  # da mais para a menos popular
     unknown: tuple[str, ...] = ()  # artistas que a fonte não conhece (⚠️ nas duas telas)
-    complete: bool = True  # falso = alguma lista não veio agora: o pool está menor do que devia
+    complete: bool = True  # falso = alguma lista não veio agora (o pool está menor, ou com a lista velha)
 
 
 class TrackFeed:
@@ -127,16 +135,16 @@ class TrackFeed:
         except Exception as error:  # noqa: BLE001
             logger.warning("Cache das listas da rádio não gravado (%s)", type(error).__name__)
 
-    def _entry(self, doc: Mapping[str, Any] | None, max_age: float) -> tuple[list[Row], bool] | None:
-        """``(músicas, artista_desconhecido)`` de uma entrada do cache com no máximo ``max_age`` s, ou ``None``."""
+    def _entry(self, doc: Mapping[str, Any] | None, max_age: float) -> Listed | None:
+        """Uma entrada do cache com no máximo ``max_age`` s, ou ``None``."""
         if not doc:
             return None
         at = doc.get("fetched_at")
         if isinstance(at, bool) or not isinstance(at, int | float) or self._clock() - at > max_age:
             return None
-        return [row for row in doc.get("tracks", []) if isinstance(row, list)], bool(doc.get("unknown"))
+        return Listed([row for row in doc.get("tracks", []) if isinstance(row, list)], bool(doc.get("unknown")))
 
-    async def _rows(self, key: str, load: Callable[[], Awaitable[tuple[list[Row], bool]]]) -> tuple[list[Row], bool]:
+    async def _rows(self, key: str, load: Callable[[], Awaitable[Listed]]) -> Listed:
         """A lista ``key``, do cache ou de ``load``. Rádios que pedem a mesma lista ao mesmo tempo (a subida do bot) esperam uma requisição só."""
         lock = self._loading.setdefault(key, asyncio.Lock())
         async with lock:
@@ -144,10 +152,12 @@ class TrackFeed:
             if (fresh := self._entry(stored, FRESH_S)) is not None:
                 return fresh
             try:
-                rows, unknown = await load()
+                listed = await load()
             except FeedUnavailable:
                 if (stale := self._entry(stored, STALE_S)) is not None:
-                    return stale  # a fonte falhou: a última lista boa (até 7 d) segue tocando
+                    return stale._replace(stale=True)  # a fonte falhou: a última lista boa (até 7 d) segue tocando
                 raise
-            await self._store(key, {"tracks": rows, "fetched_at": self._clock(), "unknown": unknown}, stored)
-            return rows, unknown
+            await self._store(
+                key, {"tracks": listed.rows, "fetched_at": self._clock(), "unknown": listed.unknown}, stored
+            )
+            return listed

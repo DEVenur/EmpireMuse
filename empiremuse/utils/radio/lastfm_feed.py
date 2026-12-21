@@ -22,6 +22,7 @@ from empiremuse.utils.radio.track_feed import (
     TEXT_LIMIT,
     FeedResult,
     FeedUnavailable,
+    Listed,
     Row,
     TrackFeed,
 )
@@ -139,25 +140,30 @@ class LastFmFeed(TrackFeed):
         except ArtistNotFound:
             return []
         found = data.get("similartracks")
-        return _parse_similar(found.get("track") if isinstance(found, Mapping) else None)
+        if not isinstance(found, Mapping):  # 200 sem a lista não é "nada parecido"
+            raise LastFmUnavailable
+        return _parse_similar(found.get("track"))
 
-    async def artist_hits(self, artist: str) -> tuple[list[Hit], bool]:
-        """``(músicas, desconhecido)``, da mais ouvida para a menos: artista que o Last.fm não conhece é lista vazia e ``desconhecido`` (nunca erro).
+    async def artist_hits(self, artist: str) -> tuple[list[Hit], Listed]:
+        """``(músicas, lista)``, da mais ouvida para a menos: artista que o Last.fm não conhece é lista vazia e ``unknown`` (nunca erro).
 
         A nota é o lugar na lista DO artista: numa estação com um artista grande e um pequeno, os sucessos dos dois pesam igual."""
 
-        async def load() -> tuple[list[Row], bool]:
+        async def load() -> Listed:
             try:
                 data = await self._call(
                     {"method": "artist.gettoptracks", "artist": artist, "limit": str(ARTIST_LIMIT), "autocorrect": "1"}
                 )
             except ArtistNotFound:
-                return [], True
+                return Listed([], unknown=True)
             top = data.get("toptracks")
-            return _parse(top.get("track") if isinstance(top, Mapping) else None), False
+            if not isinstance(top, Mapping):  # 200 sem a lista não é um artista sem músicas: a última lista boa fica
+                raise LastFmUnavailable
+            return Listed(_parse(top.get("track")))
 
-        rows, unknown = await self._rows(f"lastfm:artist:{normalize_name(artist)}", load)
-        return [Hit(0, str(row[0]), str(row[1]), -place) for place, row in enumerate(rows) if len(row) == 2], unknown
+        listed = await self._rows(f"lastfm:artist:{normalize_name(artist)}", load)
+        rows = [row for row in listed.rows if len(row) == 2]
+        return [Hit(0, str(row[0]), str(row[1]), -place) for place, row in enumerate(rows)], listed
 
     async def artists_tracks(self, artists: Sequence[str]) -> FeedResult:
         """As maiores músicas de cada artista. Um artista que o Last.fm não entregou agora não derruba a estação: vale o resto. Só se NADA veio é que
@@ -166,16 +172,19 @@ class LastFmFeed(TrackFeed):
             raise LastFmMissing
         hits: list[Hit] = []
         unknown: list[str] = []
-        failed = 0
+        failed, complete = 0, True
         for artist in artists:
             try:
-                found, missing = await self.artist_hits(artist)
+                found, listed = await self.artist_hits(artist)
             except LastFmUnavailable:
                 failed += 1
                 continue
             hits.extend(found)
-            if missing:
+            complete = complete and not listed.stale
+            if listed.unknown:
                 unknown.append(artist)
         if not hits and failed:
             raise LastFmUnavailable
-        return FeedResult(build_hits(hits, artist_share(len(artists)), POOL_MAX), tuple(unknown), complete=not failed)
+        return FeedResult(
+            build_hits(hits, artist_share(len(artists)), POOL_MAX), tuple(unknown), complete=complete and not failed
+        )

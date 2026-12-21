@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from empiremuse.rules.errors import RuleError
-from empiremuse.rules.radio_genres import chart_strangers, check_catalog, find_genre, genre_groups
+from empiremuse.rules.radio_genres import ACCEPTS, chart_strangers, check_catalog, find_genre, genre_groups
+from empiremuse.rules.radio_hits import BY_GENRE
 from empiremuse.rules.radio_shuffle import Track, build_pool, next_pick, remember
 from empiremuse.rules.radio_station import (
     MAX_STATIONS_PER_GUILD,
@@ -53,6 +54,15 @@ class TestCatalog:
         assert chart_strangers(find_genre(catalog, "rock")) is None
         assert {a.id for a in find_genre(catalog, "piseiro_arrocha").artists} <= opened["sertanejo_uni"]
 
+    def test_medley_and_slowed_are_accepted_only_where_they_are_the_hit(self, catalog):
+        accepted = {name: {g.id for g in catalog if name in g.accepts} for name in ("medley", "slowed")}
+
+        assert accepted == {
+            "medley": {"pagode_samba", "funk_br", "piseiro_arrocha", "forro", "sertanejo_modao"},
+            "slowed": {"phonk", "phonk_br"},
+        }
+        assert set(BY_GENRE) == ACCEPTS  # o que o catálogo pode dizer é o que a regra sabe cumprir
+
     def test_an_unknown_genre_id_is_not_found(self, catalog):
         assert find_genre(catalog, "free-text") is None
         assert find_genre(catalog, None) is None
@@ -65,6 +75,11 @@ class TestCatalog:
             {"chart": {"id": 152, "open": False}},  # fechada sem convidados não serve para nada
             {"chart": {"id": 80, "open": True, "without": ["nope"]}},
             {"skip": [""]},
+            {"accepts": ["karaoke"]},
+            {"chart": {"id": 80, "open": True, "strangers": {"x": "id que não é número"}}},
+            {"chart": {"id": 80, "open": True, "without_charts": ["x1"]}},  # x1 não tem parada
+            {"chart": {"id": 80, "open": True, "guests": {"1": "A"}}},  # exceção a regra nenhuma
+            {"chart": {"id": 80, "open": False, "guests": {"1": "A"}, "strangers": {"2": "B"}}},
         ],
     )
     def test_a_broken_recipe_is_refused(self, broken):
