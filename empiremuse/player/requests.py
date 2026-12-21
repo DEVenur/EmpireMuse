@@ -101,6 +101,8 @@ class RequestBook:
     notice: Any = None  # o aviso no chat do player, um só, enquanto há pedidos
     next_notice: float = float("-inf")  # antes disto não sai outro aviso
     answers: dict[str, Any] = field(default_factory=dict)  # pedido -> a resposta dele que sai do chat quando ele acaba
+    failed_deletes: int = 0  # tentativas seguidas de apagar o que sobrou no chat
+    next_delete: float = float("-inf")
 
     def find(self, request_id: str) -> Optional[Request]:
         return next((request for request in self.items if request.id == request_id), None)
@@ -339,7 +341,8 @@ class RequestOps:
             book.task.add_done_callback(self._tasks.discard)
 
     async def _tend(self, player: Any) -> None:
-        """Enquanto há pedidos: tira os vencidos e mantém as mensagens do chat iguais ao que há. Uma tarefa por player."""
+        """Enquanto há pedidos, ou mensagens deles que não saíram do chat: tira os vencidos e mantém o chat igual ao que há. Uma tarefa por
+        player. As esperas contam do começo da rodada: o que o Discord demorou a responder já passou."""
         from empiremuse.utils.music import request_ui
 
         book: RequestBook = player.requests
@@ -350,14 +353,14 @@ class RequestOps:
             if len(kept) != len(book.items):
                 book.items = kept
                 self._changed()
-            wait = await request_ui.sync_notice(player, now)
-            await request_ui.drop_answers(book)
+            waits = [await request_ui.clear_messages(book, now), await request_ui.sync_notice(player, now)]
             if book.changed.is_set():
                 continue
-            if not book.items:
+            ends = [now + wait for wait in waits if wait is not None] + [request.until for request in book.items]
+            if not ends:
                 return
-            ends = min(request.until for request in book.items) - now
-            await self._until_change(book, ends if wait is None else min(ends, wait))
+            if (left := min(ends) - self.now()) > 0:
+                await self._until_change(book, left)
 
     async def _until_change(self, book: RequestBook, seconds: float) -> None:
         waits = {asyncio.ensure_future(self.sleep(seconds)), asyncio.ensure_future(book.changed.wait())}

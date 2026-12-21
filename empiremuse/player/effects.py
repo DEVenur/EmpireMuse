@@ -97,13 +97,13 @@ async def play_next(player: Any) -> None:
 
 async def rest(player: Any) -> None:
     """A rádio parou para uma música que não entrou: sem nada para tocar, o tempo ocioso começa."""
-    if player.current is None and not player.queue:
+    if player.current is None and not player.queue and not player.locked:  # travado: outra música carrega
         await playback_steps.go_idle(player)
 
 
 async def rest_if_forgotten(player: Any) -> None:
     """Um player que entrou na call sem música para tocar, só com um pedido que espera o DJ: o tempo ocioso começa, se ainda não corre."""
-    busy = player.locked or player.radio_mode is not None or player.station is not None
+    busy = player.radio_mode is not None or player.station is not None
     if not busy and getattr(player, "idle_task", None) is None:
         await rest(player)
 

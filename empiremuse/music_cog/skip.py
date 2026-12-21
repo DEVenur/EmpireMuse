@@ -243,7 +243,13 @@ class SkipMixin:
             if not await ask_leave_radio(self.bot.pool, bot, inter, player):
                 return
             result = await service.back(
-                actor, expected_track=seen, leave_radio=True, announce=announce, on_wait=reply.wait, ui=ui
+                actor,
+                expected_track=seen,
+                expected_queue=player.queue.version,  # a confirmação só vale para o player que perguntou
+                leave_radio=True,
+                announce=announce,
+                on_wait=reply.wait,
+                ui=ui,
             )
 
         await finish(inter, player, result, action="back")

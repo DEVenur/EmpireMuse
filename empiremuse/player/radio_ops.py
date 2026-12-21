@@ -97,6 +97,7 @@ class RadioOps:
 
     async def _bring_and_play(self, actor: Actor, station: str, request: Hashable) -> Result:
         """Um player só nasce ou entra depois de a estação ser achada."""
+        from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
         from empiremuse.utils.radio.live_play import local_node
 
         jukebox = self.pool.radio.jukebox
@@ -108,7 +109,12 @@ class RadioOps:
         async def check(bot: Any, channel_id: int) -> None:
             nonlocal found
             await jukebox.check_live(guild_id, channel_id, bot, station)
-            await jukebox.check_dj(bot.get_guild(guild_id).get_member(actor.user_id), bot, guild_id)
+            guild = bot.get_guild(guild_id)
+            if guild is None:
+                raise RadioRefused("player.control.bot_unavailable")
+            if (member := guild.get_member(actor.user_id)) is None:  # saiu do servidor durante a leitura
+                raise RadioRefused("player.you_must_join_a_voice_2")
+            await jukebox.check_dj(member, bot, guild_id)
             if not found:
                 await jukebox.find_station(actor.user_id, station)
                 found = True
