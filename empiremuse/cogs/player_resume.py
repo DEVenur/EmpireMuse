@@ -68,6 +68,11 @@ class PlayerSession(commands.Cog):
 
         await self.delete_data(player)
 
+    @commands.Cog.listener()
+    async def on_player_dj_list(self, player: LavalinkPlayer):
+        """``/add_dj`` ou ``/remove_dj``: salva já, sem esperar o intervalo."""
+        await self.save_info(player)
+
     @commands.Cog.listener("on_wavelink_track_end")
     async def track_end(self, player: LavalinkPlayer, *args, **kwargs):
         if len(player.queue) > 0:

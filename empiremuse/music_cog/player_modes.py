@@ -9,9 +9,11 @@ from empiremuse.player.results import Result
 from empiremuse.utils.music.jukebox_ui import server_station_md
 from empiremuse.utils.music.checks import (
     accept_dj,
+    announce_dj,
     check_voice,
     has_player,
     is_dj,
+    promote_dj,
 )
 from empiremuse.utils.music.models import (
     LavalinkPlayer,
@@ -61,6 +63,7 @@ class PlayerModesMixin:
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
         player.restrict_mode = not player.restrict_mode
+        granted = promote_dj(inter)  # antes da resposta: se ela falhar, quem ligou o modo ainda o desliga
 
         msg = ["ativou", "🔐"] if player.restrict_mode else ["desativou", "🔓"]
 
@@ -70,6 +73,7 @@ class PlayerModesMixin:
         ]
 
         await self.interaction_message(inter, text, emoji=msg[1])
+        await announce_dj(granted)
 
     @has_player()
     @check_voice()

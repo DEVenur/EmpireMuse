@@ -8,7 +8,7 @@ from __future__ import annotations
 import inspect
 from collections import deque
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from empiremuse.i18n.service import get_i18n
 from empiremuse.player.control_lock import ControlLock
@@ -125,6 +125,7 @@ class World:
             config={"YOUTUBE_TRACK_COOLDOWN": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
             get_color=lambda *_: 0,
+            dispatch=Mock(),
         )
         for uid in range(1, people + 1):
             self.join(uid)

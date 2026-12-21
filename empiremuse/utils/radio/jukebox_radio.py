@@ -551,10 +551,13 @@ class JukeboxRadio(JukeboxStationMixin):
         with suppress(Exception):
             await player.stop()  # o pedido segue e toca no lugar do ao vivo
 
-    async def leave_for_back(self, player: Any) -> None:
+    async def leave_for_back(self, player: Any, still_here: Callable[[], bool] = lambda: True) -> None:
         """O ``back`` já decidido pelo ``PlayerControlService`` (DJ ou votação que passou), que segura o ``control_lock``: sai de R sem outra
-        porta. Rádio que já acabou ou player fechado: nada."""
+        porta. ``still_here``: quem agiu ainda está na call, perguntado depois da espera do lock; não está = a rádio segue. Rádio que já
+        acabou ou player fechado: nada."""
         async with player.radio_lock:
+            if not still_here():
+                return
             if not player.is_closing and player.radio_mode is not None:
                 await self._leave_and_stop(player)
 
