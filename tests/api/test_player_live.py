@@ -498,6 +498,8 @@ async def test_an_open_tab_does_not_renew_the_session(guild_id):
         panel.say(type="pong")
         await panel.tick(MINUTE - 1)
         seen += panel.kinds(sub)
+        for _, session in panel.activity.sessions():
+            panel.activity.confirm(session)
     panel.say(type="pong")
     await panel.tick(MINUTE - 1)
 
