@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse.player import queue_ops
 from empiremuse.player.results import Actor, Done, Refused, Voted
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 from tests.support.player_world import World, song
@@ -114,8 +115,10 @@ QUEUE_ACTIONS = {
 
 @pytest.mark.parametrize("role", ["staff", "nobody"])
 @pytest.mark.parametrize("name", QUEUE_ACTIONS)
-async def test_every_queue_action_tells_after_its_effect_and_a_refusal_never(name, role):
+async def test_every_queue_action_tells_after_its_effect_and_a_refusal_never(monkeypatch, name, role):
     """O DJ de verdade faz todas; a pessoa sem cargo só pede no fim da fila. Quem ouve vê a fila já mudada e o lock livre."""
+    # o sorteio de verdade pode repetir a ordem
+    monkeypatch.setattr(queue_ops, "random", NS(sample=lambda tracks, _: tracks[::-1]))
     world = World(requester=2, queue=[song(uid, 2) for uid in "bcde"], staff={1} if role == "staff" else ())
     player, world.heard = world.player, []
     state = lambda: (player.queue.version, player.current.unique_id, player.control_lock.busy)  # noqa: E731
