@@ -10,7 +10,7 @@ import pytest
 from empiremuse import wavelink
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_steps, radio_guard
-from empiremuse.player import bring
+from empiremuse.player import bring, effects
 from empiremuse.player import call as player_call
 from empiremuse.player.requests import MAX_PER_PERSON, MAX_PER_PLAYER, REQUEST_TTL_S
 from empiremuse.player.results import Actor, Done
@@ -462,6 +462,31 @@ async def test_a_song_that_enters_while_the_last_one_stops_plays(starts):
 
 
 @pytest.mark.regression
+async def test_a_song_that_enters_while_the_autoplay_finds_nothing_plays():
+    """Nada toca e a busca segura o player (``locked``): o ``process_next`` de quem pôs a música na fila não a começou."""
+    world = call(current=None, queue=[], autoplay=True)
+    real_idle(world)
+    player = world.player
+
+    async def nothing_found():
+        player.queue.append(song("x"))
+
+    player.get_autoqueue_tracks = nothing_found
+    assert await playback_steps._pn_next_track(player, NS(track=None)) is True
+    assert player.current is not None and player.current.unique_id == "x" and player.idle_task is None
+
+
+@pytest.mark.regression
+async def test_the_idle_time_does_not_begin_over_a_song_that_loads(idle):
+    world = call(current=None, queue=[], locked=True)
+    await effects.rest(world.player)
+    idle.assert_not_awaited()
+    world.player.locked = False
+    await effects.rest(world.player)
+    idle.assert_awaited_once_with(world.player)
+
+
+@pytest.mark.regression
 async def test_an_accepted_song_does_not_wait_for_a_bot_that_cannot_come_back(monkeypatch, idle):
     world = call(current=None, queue=[])
     world.player.played.append(heard := song("x", 2))
@@ -620,6 +645,22 @@ async def test_a_notice_that_was_not_deleted_is_tried_again_and_never_gets_anoth
     world.expire.set()
     await settle()
     assert message.delete.await_count == 3 and book.notice is None and book.task.done()
+
+
+@pytest.mark.regression
+async def test_an_answer_that_was_not_deleted_is_tried_again_after_the_wait_and_then_given_up():
+    """A resposta do pedido no canal fixo, sem aviso nenhum no meio: só ela espera ``DELETE_RETRY_S`` entre uma tentativa e outra."""
+    answer, now = NS(delete=AsyncMock(side_effect=RuntimeError("x"))), 100.0
+    book = call().player.requests
+    book.answers["r1"] = answer
+
+    for tries in range(1, request_ui.DELETE_TRIES):
+        assert await request_ui.clear_messages(book, now) == request_ui.DELETE_RETRY_S
+        assert await request_ui.clear_messages(book, now + 10) == request_ui.DELETE_RETRY_S - 10
+        assert answer.delete.await_count == tries and "r1" in book.answers
+        now += request_ui.DELETE_RETRY_S
+    assert await request_ui.clear_messages(book, now) is None
+    assert answer.delete.await_count == request_ui.DELETE_TRIES and not book.answers
 
 
 @pytest.mark.regression
