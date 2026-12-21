@@ -90,3 +90,11 @@ def test_the_names_of_a_song_by_where_it_came_from(source, artist, title, names)
 )
 def test_only_the_link_of_a_known_site_and_never_a_secret_one(link, public):
     assert public_link(link) is public
+
+
+@pytest.mark.regression
+def test_a_huge_name_is_cut_before_it_is_read():
+    """Sem o corte, os espaços fazem a leitura custar o quadrado do tamanho, com o laço do bot parado."""
+    assert read_names("http", "Queen" + " " * 300_000 + "x", "One Vision" + " " * 300_000 + "x") == Track(
+        "Queen", "One Vision"
+    )

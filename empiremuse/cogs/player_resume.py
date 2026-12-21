@@ -427,7 +427,8 @@ class PlayerSession(commands.Cog):
                 }
             )
             await player.node.update_player(player.guild.id, data=data)
-            player.song_resumed(player.current)
+            if player.current is not None:
+                player.song_resumed(player.current)
         else:
             await player.node.update_player(player.guild.id, data=data)
             if player.current:

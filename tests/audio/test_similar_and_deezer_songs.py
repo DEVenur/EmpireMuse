@@ -156,3 +156,27 @@ async def test_an_error_about_one_search_does_not_stop_the_others():
         await find(songs)
 
     assert (await find(songs)).id == "7" and len(asked) == 2
+
+
+async def test_four_searches_at_a_time_and_who_waits_sees_the_rest():
+    gate, open_now, most, asked = asyncio.Event(), 0, 0, 0
+
+    async def request(path, params):
+        nonlocal open_now, most, asked
+        asked += 1
+        open_now += 1
+        most = max(most, open_now)
+        await gate.wait()
+        open_now -= 1
+        raise aiohttp.ClientConnectionError
+
+    clock = Clock()
+    songs = DeezerSongs(request, clock=clock, sleep=clock.sleep)
+    waiting = [asyncio.ensure_future(find(songs, Track("Djavan", f"Música {n}"))) for n in range(5)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    gate.set()
+    failed = await asyncio.gather(*waiting, return_exceptions=True)
+
+    assert most == asked == 4  # a quinta não pergunta: a falha das outras abriu o descanso
+    assert [type(each) for each in failed] == [DeezerDown] * 5

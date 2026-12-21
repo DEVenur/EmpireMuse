@@ -14,6 +14,7 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.text import clean_title
 
 NAME_MAX = 100
+READ_MAX = 500  # do texto de fora, antes das expressões, que num texto enorme custam o quadrado do tamanho
 SongKey = tuple[str, str]
 
 # As gravações que só entram quando o pedido é uma delas (procuradas no texto sem acento e em minúsculas).
@@ -105,6 +106,7 @@ def _split_upload(uploader: str, title: str) -> tuple[str, str]:
 
 def read_names(source: str, artist: str, title: str) -> Track | None:
     """O artista principal e o título de uma faixa de ``source``, ou ``None`` se não dá para saber (ou o texto não serve)."""
+    artist, title = artist[:READ_MAX], title[:READ_MAX]
     if source in _UPLOADS:
         artist, title = _split_upload(artist, title)
     name = clean_title(without_guests(_OTHER_ARTISTS.sub("", artist)), 1, NAME_MAX)

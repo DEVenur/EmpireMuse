@@ -1,13 +1,20 @@
 """A próxima do autoplay pelo gosto da call (I8c): de nome a música, a reserva quando o Last.fm ou o Deezer não ajudam, e o que nunca sai daqui."""
 
+import asyncio
 import logging
 import random
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from empiremuse.utils.music.deezer_song import DeezerDown
+from empiremuse.utils.music.models import next_song
+from empiremuse.utils.music.models.autoqueue_steps import _aq_report_failure
 from empiremuse.utils.music.models.next_song import choose_song
 from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
+from empiremuse.wavelink import TrackLoadError
+from tests.support.player_world import BOT_ID
 from tests.support.taste_world import TasteWorld, artist_of, track
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.critical]
@@ -70,6 +77,33 @@ async def test_the_reserve_keeps_the_windows_the_refusals_and_the_kind_of_record
     assert (await chosen(world)).title == "Livre"
 
 
+async def test_the_reserve_never_brings_the_song_now_nor_a_live_stream():
+    world = TasteWorld(node=["Agora", "Ao vivo", "Livre"])
+    nodes = world.player.node.get_tracks
+
+    async def with_stream(query, **kw):
+        found = await nodes(query, **kw)
+        found[1].is_stream = True
+        return found
+
+    world.player.node.get_tracks = with_stream
+    assert (await chosen(world)).title == "Livre"
+
+
+async def test_a_source_of_the_reserve_that_hangs_gives_way_to_the_next(monkeypatch):
+    monkeypatch.setattr(next_song, "SOURCE_S", 0)
+    world = TasteWorld()
+    world.player.node.search_providers = ["scsearch"]
+
+    async def node(query, **_):
+        if query.startswith("dzrec:"):
+            await asyncio.Event().wait()
+        return [track("Reserva", BOT_ID)]
+
+    world.player.node.get_tracks = node
+    assert (await chosen(world)).title == "Reserva"
+
+
 async def test_a_source_of_the_reserve_that_fails_leaves_its_error_for_the_notice():
     world = TasteWorld()
 
@@ -80,6 +114,25 @@ async def test_a_source_of_the_reserve_that_fails_leaves_its_error_for_the_notic
     choice = await choose_song(world.player, world.player.current, random.Random(1))
 
     assert choice.track is None and isinstance(choice.error, RuntimeError)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("load_error", [False, True])
+async def test_the_failure_shown_in_the_channel_goes_to_the_log_by_type_only(load_error, caplog):
+    said = "https://api.spotify.com/v1/search?q=Artista"
+    error = RuntimeError(said)
+    if load_error:
+        error = TrackLoadError(
+            NS(identifier="no-1"), "", {"exception": {"message": said, "cause": said, "severity": "common"}}
+        )
+    world = TasteWorld()
+    world.player.text_channel, world.player.node.identifier = NS(send=AsyncMock()), "no-1"
+
+    with caplog.at_level(logging.DEBUG), patch("asyncio.sleep", AsyncMock()):
+        await _aq_report_failure(world.player, error)
+
+    assert type(error).__name__ in caplog.text and "spotify" not in caplog.text
+    world.player.text_channel.send.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

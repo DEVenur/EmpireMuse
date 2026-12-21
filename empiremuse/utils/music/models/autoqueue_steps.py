@@ -19,7 +19,7 @@ from empiremuse.utils.music.models.tracks import LavalinkPlaylist, LavalinkTrack
 from empiremuse.utils.music.models.helpers import (
     exclude_tags,
     lavalink_text,
-    log_lavalink_failure,
+    log_autoplay_failure,
     logger,
     native_sources,
 )
@@ -29,20 +29,14 @@ async def _aq_report_failure(self, exception):
     """Avisa no canal que o autoplay não encontrou músicas."""
     if exception:
         if isinstance(exception, wavelink.TrackLoadError):
-            error_code = log_lavalink_failure(
-                "Falha ao obter dados do autoplay",
-                message=exception.message,
-                cause=exception.cause,
-                severity=exception.severity,
-                node=self.node.identifier,
-            )
+            error_code = log_autoplay_failure(exception, node=self.node.identifier, severity=exception.severity)
             error_msg = (
                 f"**Mensagem:** {lavalink_text(exception.message)}\n"
                 f"**Nível:** {md_code(exception.severity)}\n"
                 f"**Servidor de música:** {md_code(self.node.identifier)}{code_suffix(error_code, self.tr)}"
             )
         else:
-            error_code = log_unexpected_error(logger, exception, "autoplay")
+            error_code = log_autoplay_failure(exception, node=self.node.identifier)
             error_msg = f"**Ocorreu um erro inesperado.**{code_suffix(error_code, self.tr)}"
     else:
         error_msg = "Não houve resultados relacionados as músicas tocadas..."
