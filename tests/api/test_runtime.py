@@ -95,14 +95,25 @@ def test_as_contas_ligadas_so_ligam_pela_configuracao(pool, config):
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
-    pool.track_counts = TrackCounts(pool, enabled=enabled)
+    pool.track_counts, pool.similar_songs = TrackCounts(pool, enabled=enabled), SimpleNamespace(configured=False)
     status, _ = start(pool)
     try:
         ctx = status.server.request_callback.settings["default_handler_args"]["ctx"]
         assert (ctx.discover is not None) is enabled
-        assert pool.discover is ctx.discover  # por onde o desvínculo do Last.fm limpa "para você"
     finally:
         status.server.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [False, True])
+async def test_os_mixes_so_sao_montados_com_a_chave_do_last_fm(pool, configured):
+    pool.track_counts, pool.loop = TrackCounts(pool, enabled=True), asyncio.get_running_loop()
+    pool.similar_songs = SimpleNamespace(configured=configured)
+    with patch("empiremuse.api.runtime.Mixes.start") as started:
+        status, _ = start(pool)
+    status.server.stop()
+
+    assert started.called is configured
 
 
 @pytest.mark.regression
@@ -120,7 +131,8 @@ async def test_o_que_a_pessoa_achou_sai_da_memoria_no_prazo_sem_novo_pedido(pool
         status.server.stop()
 
 
-def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(pool):
+@pytest.mark.asyncio
+async def test_destruir_o_usuario_no_store_unico_limpa_as_respostas_guardadas_da_api(pool):
     status, _ = start(pool)
     try:
         idempotency = status.server.request_callback.settings["default_handler_args"]["ctx"].idempotency

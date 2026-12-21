@@ -458,31 +458,6 @@ async def test_t14_desvincular_zera_usuario_e_chave_no_banco_e_tira_o_cache(mund
 
 
 @pytest.mark.asyncio
-@pytest.mark.regression
-@pytest.mark.parametrize("fluxo", [{"desvincular": True}, {"chave": "NOVA", "usuario": "novo"}])
-async def test_desvincular_ou_trocar_de_conta_tira_o_para_voce_da_memoria(mundo, fluxo):
-    await gravar_usuario(mundo, ALVO, lastfm_username="fulano", lastfm_sessionkey=CHAVE, lastfm_scrobble=True)
-    mundo.pool.discover = SimpleNamespace(forget_user=Mock())
-    cog, visao, interacao = _fluxo(mundo, **fluxo)
-
-    assert await cog._save_link(interacao, visao, None, mundo.pool.erasure_tombstones.now()) is True
-
-    mundo.pool.discover.forget_user.assert_called_once_with(ALVO)
-
-
-@pytest.mark.asyncio
-@pytest.mark.regression
-async def test_a_chave_que_o_last_fm_recusou_tira_o_para_voce_da_memoria(mundo):
-    await gravar_usuario(mundo, ALVO, lastfm_username="fulano", lastfm_sessionkey=CHAVE, lastfm_scrobble=True)
-    mundo.pool.discover = SimpleNamespace(forget_user=Mock())
-    cog, *_ = _fluxo(mundo)
-
-    await cog._forget_session_key(ALVO, CHAVE, mundo.pool.erasure_tombstones.now())
-
-    mundo.pool.discover.forget_user.assert_called_once_with(ALVO)
-
-
-@pytest.mark.asyncio
 async def test_vincular_grava_a_chave_e_o_usuario_novos_e_enche_o_cache(mundo):
     cog, visao, interacao = _fluxo(mundo, chave="NOVA", usuario="novo")
     doc = await mundo.database.get_data(ALVO, db_name="users", collection="global", default_model=global_db_models)

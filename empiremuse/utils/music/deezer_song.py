@@ -17,6 +17,7 @@ from weakref import WeakValueDictionary
 import aiohttp
 from cachetools import TLRUCache
 
+from empiremuse.rules.isrc import valid_isrc
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import NAME_MAX, artist_key, same_song
 from empiremuse.rules.text import clean_title
@@ -39,7 +40,6 @@ TITLE_MAX = 200
 DURATION_MAX_S = 24 * 3600
 
 _QUERY_BREAKERS = re.compile(r'["\x00-\x1f\x7f]+')  # fechariam o campo da busca
-_ISRC = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
 
 Request = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
@@ -76,7 +76,7 @@ def read_song(row: object) -> DeezerSong | None:
     name, title = clean_title(artist.get("name"), 1, TITLE_MAX), clean_title(row.get("title"), 1, TITLE_MAX)
     if not (song_id and artist_id and name and title):
         return None
-    seconds, isrc = _whole(row.get("duration")), row.get("isrc")
+    seconds = _whole(row.get("duration"))
     return DeezerSong(
         id=str(song_id),
         artist_id=artist_id,
@@ -85,7 +85,7 @@ def read_song(row: object) -> DeezerSong | None:
         duration_ms=seconds * 1000 if seconds <= DURATION_MAX_S else 0,
         link=f"https://www.deezer.com/track/{song_id}",
         cover=clean_url(album.get("cover_big") if isinstance(album, Mapping) else None) or "",
-        isrc=isrc if isinstance(isrc, str) and _ISRC.fullmatch(isrc) else None,
+        isrc=valid_isrc(row.get("isrc")),
     )
 
 

@@ -2,6 +2,8 @@
 
 Regra pura sobre o armazenamento, com relógio injetado (nada de ``sleep``)."""
 
+import asyncio
+
 import pytest
 
 from empiremuse.api.idempotency import (
@@ -15,6 +17,8 @@ from empiremuse.api.idempotency import (
     Reply,
     request_fingerprint,
 )
+from empiremuse.utils.expiring import on_the_loop
+from tests.support.simulated_loop import simulated_run
 
 pytestmark = pytest.mark.critical
 
@@ -227,3 +231,19 @@ def test_purge_all_descarta_respostas_e_pedidos_em_andamento_de_todos():
     store.settle(pending, OK)  # o pedido que fecha depois não guarda nada
 
     assert store.claim("1", "k1", "f").replay is None and store.claim("2", "k2", "f").replay is None
+
+
+@pytest.mark.regression
+def test_a_resposta_vencida_sai_da_memoria_sem_novo_pedido():
+    async def scene():
+        store = IdempotencyStore(asyncio.get_running_loop().time, on_the_loop)
+        run(store, "1", "k1")
+        await asyncio.sleep(TTL_SECONDS / 2)
+        run(store, "2", "k2")
+        kept = []
+        for wait in (TTL_SECONDS / 2 - 1, 2, TTL_SECONDS / 2):
+            await asyncio.sleep(wait)
+            kept.append([user for user, _ in store._entries])
+        return kept
+
+    assert simulated_run(scene()) == [["1", "2"], ["2"], []]

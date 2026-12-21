@@ -1,4 +1,4 @@
-"""Rotas de descobrir (contrato do player, I8): as mais tocadas no bot, a parada do Deezer e "para você". Só com ``PLAYER_DISCOVER``."""
+"""Rotas da home (contrato do player, I8 e I8b): as mais tocadas no bot, a parada do Brasil, "Parecidas" e os mixes. Só com ``PLAYER_DISCOVER``."""
 
 from __future__ import annotations
 
@@ -6,9 +6,11 @@ from collections.abc import Awaitable
 from typing import Any, TypeVar
 
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
-from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError
+from empiremuse.api.errors import BOT_UNAVAILABLE, NOT_FOUND, SESSION_EXPIRED, ApiError
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.player.discover import Discover, DiscoverUnavailable
+from empiremuse.player.mixes import Mix, Mixes
+from empiremuse.player.snapshot import track_fields
 
 T = TypeVar("T")
 
@@ -41,24 +43,53 @@ class DiscoverHandler(ApiHandler):
         if not self.session_alive():
             raise ApiError(401, SESSION_EXPIRED)
 
-    def rows(self, tracks: list[Any]) -> list[dict[str, Any]]:
-        return self.discover.rows(self.user_id, tracks)
-
 
 class DiscoverTopHandler(DiscoverHandler):
     async def get(self) -> None:
-        self.write({"items": self.rows(await self.ask(self.discover.top(self.user_id)))})
+        self.write({"items": self.discover.rows(self.user_id, await self.ask(self.discover.top(self.user_id)))})
 
 
 class DiscoverChartHandler(DiscoverHandler):
     async def get(self) -> None:
-        self.write({"provider": "deezer", "items": self.rows(await self.ask(self.discover.chart(self.user_id)))})
+        songs = await self.ask(self.discover.chart())
+        self.write({"provider": "deezer", "items": self.discover.song_rows(self.user_id, songs)})
 
 
-class DiscoverForYouHandler(DiscoverHandler):
+class DiscoverSimilarHandler(DiscoverHandler):
     async def get(self) -> None:
-        tracks = await self.ask(self.discover.for_you(self.user_id, self.session_alive))
-        self.write({"provider": "last.fm", "linked": tracks is not None, "items": self.rows(tracks or [])})
+        assert self.ctx.similar is not None  # nasce com ``discover``
+        place = self.session.place
+        track, songs = await self.ask(self.ctx.similar.read(self.user_id, None if place is None else place.guild_id))
+        seed = None if track is None else {"track_id": track.unique_id, "title": track_fields(track)["title"]}
+        self.write({"provider": "last.fm", "seed": seed, "items": self.discover.song_rows(self.user_id, songs)})
+
+
+class MixesHandler(DiscoverHandler):
+    @property
+    def mixes(self) -> Mixes:
+        assert self.ctx.mixes is not None  # nasce com ``discover``
+        return self.ctx.mixes
+
+    def get(self) -> None:
+        day, mixes = self.mixes.today()
+        self.write({"day": day, "items": [self._card(mix) for mix in mixes.values()]})
+
+    def _card(self, mix: Mix) -> dict[str, Any]:
+        covers = self.discover.song_rows(self.user_id, mix.covers)
+        return {
+            "id": mix.id,
+            "count": len(mix.songs),
+            "duration_ms": mix.duration_ms,
+            "cover_refs": [row["ref"] for row in covers],
+        }
+
+
+class MixHandler(MixesHandler):
+    def get(self, genre_id: str) -> None:
+        day, mixes = self.mixes.today()
+        if (mix := mixes.get(genre_id)) is None:
+            raise ApiError(404, NOT_FOUND)
+        self.write({"id": mix.id, "day": day, "items": self.discover.song_rows(self.user_id, mix.songs)})
 
 
 def discover_routes() -> list[tuple[str, Any, str]]:
@@ -66,5 +97,7 @@ def discover_routes() -> list[tuple[str, Any, str]]:
     return [
         ("/discover/top", DiscoverTopHandler, "/discover/top"),
         ("/discover/chart", DiscoverChartHandler, "/discover/chart"),
-        ("/discover/for-you", DiscoverForYouHandler, "/discover/for-you"),
+        ("/discover/similar", DiscoverSimilarHandler, "/discover/similar"),
+        ("/discover/mixes", MixesHandler, "/discover/mixes"),
+        (r"/discover/mixes/([a-z][a-z0-9_]{1,23})", MixHandler, "/discover/mixes/{id}"),
     ]

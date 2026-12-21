@@ -18,7 +18,6 @@ from typing import Any, NamedTuple, Optional
 from empiremuse.player.saved import item_of
 from empiremuse.player.votes import call_listeners
 from empiremuse.rules.erasure import GLOBAL_DB
-from empiremuse.rules.public_link import public_link
 from empiremuse.rules.track_counts import (
     KEEP_DAYS,
     SHOWN_FROM,
@@ -30,6 +29,7 @@ from empiremuse.rules.track_counts import (
     heard_enough,
     is_key,
     next_day_in,
+    public_link,
     ranking,
     read_songs,
     shown,

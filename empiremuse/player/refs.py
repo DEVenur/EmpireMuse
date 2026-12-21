@@ -125,6 +125,9 @@ class RefStore:
         for drawer in self._drawers:
             drawer.pop(user_id, None)
 
+    def forget_lists(self, user_id: int) -> None:
+        self._lists.pop(user_id, None)
+
     def forget_all(self) -> None:
         for drawer in self._drawers:
             drawer.clear()

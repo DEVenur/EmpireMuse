@@ -3411,7 +3411,7 @@ paths:
 
         `items` vazio quer dizer que ainda não há músicas suficientes: a tela esconde a seção. A lista soma os 7 dias UTC já fechados e muda uma vez por dia: o que toca hoje só entra amanhã. A ordem é aproximada, por faixas da contagem. Uma música que o dono do bot esconde sai na hora.
 
-        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As três listas dividem o limite de 30 pedidos por minuto por pessoa.
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As listas da home dividem o limite de 30 pedidos por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3445,11 +3445,11 @@ paths:
       tags:
         - Descobrir
       operationId: getDiscoverChart
-      summary: A parada do Deezer
+      summary: A parada do Brasil, do Deezer
       description: |
-        Só existe com `player-discover` em `/meta.features` (`PLAYER_DISCOVER`). Aceita a sessão do painel e a da Activity. A parada pública do Deezer, lida pelo bot e guardada por 6 horas; a tela diz que é do Deezer. O país é o do servidor em que o bot roda. `503` se o Deezer falhou e não há uma parada guardada.
+        Só existe com `player-discover` em `/meta.features` (`PLAYER_DISCOVER`). Aceita a sessão do painel e a da Activity. A lista oficial "Top Brasil" do Deezer, lida pelo bot e guardada por 6 horas; a tela diz que é do Deezer. `503` se o Deezer falhou e não há uma parada guardada.
 
-        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As três listas dividem o limite de 30 pedidos por minuto por pessoa.
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As listas da home dividem o limite de 30 pedidos por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3478,16 +3478,18 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/NotReady"
-  /api/v1/discover/for-you:
+  /api/v1/discover/similar:
     get:
       tags:
         - Descobrir
-      operationId: getDiscoverForYou
-      summary: Músicas para a pessoa, pelo Last.fm dela
+      operationId: getDiscoverSimilar
+      summary: Parecidas com a música que toca na call
       description: |
-        Só tem músicas com `player-for-you` em `/meta.features` (`PLAYER_DISCOVER` e as chaves do Last.fm do bot). Aceita a sessão do painel e a da Activity. Parecidas com as que a pessoa mais ouve no Last.fm que ela já vinculou; sem o vínculo, `linked` é `false`. Fica 1 hora só na memória do bot e sai antes disso no apagamento de dados e quando o vínculo muda ou acaba. `503` se o Last.fm não respondeu.
+        Só tem músicas com `player-similar` em `/meta.features` (`PLAYER_DISCOVER` e a chave do Last.fm do bot). Aceita a sessão do painel e a da Activity. Até 8 músicas parecidas com a que toca na call da pessoa; o pedido nunca diz a música, e todos na mesma call recebem a mesma lista, na ordem do gosto da call. Ficam de fora a música de agora, as próximas 5 da fila, a que o autoplay já escolheu, as que a call recusou e as últimas 50.
 
-        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para `/player/queue`. A música do Last.fm não tem capa nem pode ser guardada numa playlist: ao tocar, o player a procura pelo nome. As três listas dividem o limite de 30 pedidos por minuto por pessoa.
+        `seed` é a música de que a lista parte: a tela só mostra a resposta se `seed.track_id` ainda é a música que toca. `seed: null` com `items` vazio: a pessoa está fora de uma call, nada toca, toca uma rádio ou um ao vivo, a música não pode ser contada para fora ou ela mudou durante a espera. A tela esconde a seção também com `items` vazio e em qualquer erro. A resposta leva até 10 segundos; `503` se o Last.fm ou o Deezer falhou.
+
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As listas da home dividem o limite de 30 pedidos por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3496,7 +3498,7 @@ paths:
         - $ref: "#/components/parameters/SessionToken"
       responses:
         "200":
-          description: As sugestões.
+          description: As parecidas, da mais próxima do gosto da call à menos.
           headers:
             Cache-Control:
               $ref: "#/components/headers/CacheControl"
@@ -3507,7 +3509,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DiscoverForYou"
+                $ref: "#/components/schemas/DiscoverSimilar"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
@@ -3516,6 +3518,87 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/NotReady"
+  /api/v1/discover/mixes:
+    get:
+      tags:
+        - Descobrir
+      operationId: listDiscoverMixes
+      summary: Os mixes de hoje
+      description: |
+        Só tem mixes com `player-mixes` em `/meta.features` (`PLAYER_DISCOVER` e a chave do Last.fm do bot). Aceita a sessão do painel e a da Activity. Até 8 por dia UTC, 4 de gêneros internacionais e 4 de brasileiros, com 15 a 30 músicas populares cada um: os mesmos para todo mundo, e nada do que alguém ouviu é lido.
+
+        O bot os monta em segundo plano e cada um aparece quando fica pronto; na virada do dia os de ontem ficam até todos os novos estarem prontos, e `day` diz de que dia eles são. `items` vazio: nenhum está pronto, e a tela esconde a seção. A API não dá o nome: o texto é da tela, pelo `id`, com um genérico para o que ela não conhece.
+
+        `cover_refs` são `ref`s de quem pediu, por 15 minutos, para a capa (`r/<ref>`). As listas da home dividem o limite de 30 pedidos por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: Os mixes prontos, na ordem em que ficaram prontos.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverMixes"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+  /api/v1/discover/mixes/{id}:
+    get:
+      tags:
+        - Descobrir
+      operationId: getDiscoverMix
+      summary: As músicas de um mix
+      description: |
+        Só tem mixes com `player-mixes` em `/meta.features`. Aceita a sessão do painel e a da Activity. `404` se o gênero não existe ou não tem um mix agora.
+
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As listas da home dividem o limite de 30 pedidos por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - name: id
+          in: path
+          required: true
+          description: O gênero, como em `/discover/mixes`.
+          schema: {type: string, pattern: "^[a-z][a-z0-9_]{1,23}$"}
+      responses:
+        "200":
+          description: O mix, na ordem em que toca.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverMix"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
   /api/v1/playlists:
     get:
       tags:
@@ -7542,14 +7625,48 @@ components:
       properties:
         provider: {const: deezer}
         items: {type: array, maxItems: 50, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
-    DiscoverForYou:
+    DiscoverSimilar:
       type: object
       additionalProperties: false
-      required: [provider, linked, items]
+      required: [provider, seed, items]
       properties:
         provider: {const: last.fm}
-        linked: {type: boolean, description: "A pessoa tem o Last.fm vinculado?"}
-        items: {type: array, maxItems: 20, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
+        seed:
+          description: A música de que a lista parte, ou `null` se não há uma.
+          type: [object, "null"]
+          additionalProperties: false
+          required: [track_id, title]
+          properties:
+            track_id: {type: string, description: "O `id` da música no estado do player."}
+            title: {type: string}
+        items: {type: array, maxItems: 8, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
+    DiscoverMixId: {type: string, pattern: "^[a-z][a-z0-9_]{1,23}$", description: "O gênero, um dos das rádios 24 h."}
+    DiscoverMixes:
+      type: object
+      additionalProperties: false
+      required: [day, items]
+      properties:
+        day: {type: string, format: date, description: "O dia UTC dos mixes."}
+        items:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, count, duration_ms, cover_refs]
+            properties:
+              id: {$ref: "#/components/schemas/DiscoverMixId"}
+              count: {type: integer, minimum: 15, maximum: 30}
+              duration_ms: {type: integer, minimum: 0}
+              cover_refs: {type: array, maxItems: 4, items: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}}
+    DiscoverMix:
+      type: object
+      additionalProperties: false
+      required: [id, day, items]
+      properties:
+        id: {$ref: "#/components/schemas/DiscoverMixId"}
+        day: {type: string, format: date}
+        items: {type: array, minItems: 15, maxItems: 30, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
     PlayerSearchResult:
       type: object
       additionalProperties: false

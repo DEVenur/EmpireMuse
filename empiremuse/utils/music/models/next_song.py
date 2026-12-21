@@ -14,9 +14,9 @@ from typing import Any, NamedTuple
 
 import empiremuse.wavelink as wavelink
 from empiremuse.rules.group_taste import Seed, Similar, Taste, disliked, open_songs, pick, ranked, seeds
-from empiremuse.rules.public_link import public_link
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import SongKey, read_names, recording_marks, song_key
+from empiremuse.rules.track_counts import public_link
 from empiremuse.utils.music.converters import fix_characters, md_link
 from empiremuse.utils.music.deezer_song import DeezerDown, DeezerSong, read_song
 from empiremuse.utils.music.live_mark import is_live

@@ -5,12 +5,12 @@ from dataclasses import asdict
 
 import pytest
 
-from empiremuse.rules.public_link import public_link
 from empiremuse.rules.track_counts import (
     doc_id,
     expires_at,
     heard_enough,
     next_day_in,
+    public_link,
     ranking,
     read_songs,
     shown,
@@ -45,6 +45,24 @@ def order(*counts, today=TODAY):
 
 def doc(n, day="2026-12-20"):
     return {**to_doc(song(n), day), "_id": doc_id(day, key(n))}
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://soundcloud.com/artista/musica/s-AbC123",
+        "https://soundcloud.com/artista/musica?secret_token=s-AbC123",
+        "https://soundcloud.com/artista/musica?secret%5Ftoken=s-AbC123",
+        "https://soundcloud.com/artista/musica?in=artista/sets/lista/s-AbC123",
+        "https://cdn.example.com/musica.mp3",
+        "http://127.0.0.1:8080/radio",
+        "https://discord.com/channels/1/2/3",
+        "",
+        None,
+    ],
+)
+def test_secret_and_direct_links_never_count(link):
+    assert public_link(link) is None
 
 
 def test_the_same_song_has_one_key_by_any_address_and_the_case_of_the_video_matters():

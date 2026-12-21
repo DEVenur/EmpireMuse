@@ -13,10 +13,10 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
+from urllib.parse import unquote
 
 from empiremuse.rules.node_links import SOUNDCLOUD
-from empiremuse.rules.player_links import BANDCAMP, PlayerLink
-from empiremuse.rules.public_link import public_link
+from empiremuse.rules.player_links import BANDCAMP, DESTINATION_MAX, PlayerLink, read_track_link
 from empiremuse.rules.user_playlists import Item
 
 WINDOW_DAYS = 7  # os dias fechados antes de hoje
@@ -27,9 +27,26 @@ LIST_MAX, LIST_MIN = 50, 10  # com menos de ``LIST_MIN`` músicas a lista inteir
 HEARD_MIN_S, HEARD_ENOUGH_S = 30, 240
 
 _KEY = re.compile(r"[0-9a-f]{32}", re.ASCII)
+_SECRET_PATH = re.compile(r"/s-[a-z0-9]")
 _BY_NAME = frozenset(
     {SOUNDCLOUD, BANDCAMP}
 )  # a faixa é o caminho inteiro, sem diferenciar maiúsculas; nos outros sites é o último id
+
+
+def public_link(raw: object) -> Optional[PlayerLink]:
+    """O link da faixa, se ele é de um dos sites conhecidos e não é secreto; ``None`` também para o áudio direto e a rádio.
+
+    O vídeo não listado do YouTube não se reconhece pelo link: quem o segura é ``SHOWN_FROM`` e a lista de escondidas do dono.
+    """
+    link = read_track_link(raw, DESTINATION_MAX)
+    if link is None or not isinstance(raw, str):
+        return None
+    text = unquote(raw).lower()
+    if link.source == SOUNDCLOUD and (
+        "secret_token" in text or _SECRET_PATH.search(text.partition("soundcloud.com/")[2])
+    ):
+        return None
+    return link
 
 
 def song_key(link: PlayerLink) -> str:
