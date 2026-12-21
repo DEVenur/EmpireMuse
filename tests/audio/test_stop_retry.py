@@ -13,7 +13,8 @@ from empiremuse.utils.music.models import LavalinkPlayer, event_steps
 
 @pytest.mark.asyncio
 @pytest.mark.regression
-async def test_a_stop_retry_preserves_the_replacement_song(monkeypatch):
+@pytest.mark.parametrize("saving", [False, True], ids=["replacement-on-the-node", "resource-saving"])
+async def test_a_stop_retry_only_stops_the_old_song(monkeypatch, saving):
     node = wavelink.Node.__new__(wavelink.Node)
     node.version, node.session_id, node.rest_uri, node.identifier = 4, 1, "http://local", "local"
     node._trusted_encoded, node._websocket = {"A", "B"}, NS(headers={})
@@ -38,8 +39,11 @@ async def test_a_stop_retry_preserves_the_replacement_song(monkeypatch):
     first, second = (NS(id=encoded, source_name="local") for encoded in ("A", "B"))
 
     async def start_replacement(delay):
-        await player.play(second)
         player.last_track = second
+        if saving:  # como ``_pn_start`` com ``auto_pause``: vira a atual sem ir ao nó
+            player.current, player.current_encoded = second, None
+        else:
+            await player.play(second)
 
     node.session = NS(patch=patch)
     monkeypatch.setattr(wavelink.node, "asyncio", NS(sleep=start_replacement))
@@ -49,4 +53,4 @@ async def test_a_stop_retry_preserves_the_replacement_song(monkeypatch):
         await event_steps._he_track_end(player, player.event_queue.get_nowait())
 
     assert player.current is second
-    assert player.current_encoded == playing == second.id
+    assert player.current_encoded == playing == (None if saving else second.id)
