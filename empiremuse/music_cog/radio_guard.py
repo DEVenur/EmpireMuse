@@ -21,6 +21,8 @@ from typing import Any, Optional
 
 import disnake
 
+from empiremuse.player.preparing import request_of
+from empiremuse.player.results import Actor
 from empiremuse.utils.music.errors import GenericError
 
 logger = logging.getLogger(__name__)
@@ -178,12 +180,17 @@ async def confirm_leave_radio(
     wait_for: Optional[Callable[..., Awaitable[Any]]] = None,
     clock: Callable[[], float] = time.monotonic,
     stopped_key: str = "jukebox.radio.leave.stopped",
+    now: bool = False,
 ) -> bool:
     """``True`` = o pedido segue (fora de R, a rádio parou, ou já tinha parado). ``False`` = parar em silêncio (cancelado, expirado, votação
-    aberta ou recusa no clique: a mensagem já disse), e o pedido não promove ninguém a DJ. ``GenericError`` = recusa direta, sem confirmação."""
+    aberta ou recusa no clique: a mensagem já disse), e o pedido não promove ninguém a DJ. ``GenericError`` = recusa direta, sem confirmação.
+    ``now``: o pedido é "tocar agora". No clique e antes de a rádio parar, o serviço confere o pedido e gasta o intervalo dele: um pedido
+    recusado levanta o erro dele e a rádio continua."""
     from empiremuse.utils.music.checks import drop_dj
 
-    proceed = await _leave_radio(pool, bot, inter, player, wait_for=wait_for, clock=clock, stopped_key=stopped_key)
+    proceed = await _leave_radio(
+        pool, bot, inter, player, wait_for=wait_for, clock=clock, stopped_key=stopped_key, now=now
+    )
     if not proceed:
         drop_dj(inter)
     return proceed
@@ -198,7 +205,9 @@ async def _leave_radio(
     wait_for: Optional[Callable[..., Awaitable[Any]]],
     clock: Callable[[], float],
     stopped_key: str,
+    now: bool,
 ) -> bool:
+    from empiremuse.music_cog.player_control import refusal
     from empiremuse.rules.radio_mode import Decision
     from empiremuse.utils.radio.jukebox_radio import Refused
 
@@ -226,6 +235,10 @@ async def _leave_radio(
         return await _close_and_fence(
             click, player, tr("jukebox.radio.leave.already_off" if alive else "jukebox.radio.player_closed"), alive
         )
+    actor = Actor(inter.author.id, "command", player.guild.id, player.bot.user.id)
+    if refused_song := await pool.player_control.admit(actor, request_of(inter), now=now):
+        await _close(click, tr("jukebox.radio.leave.cancelled"), clicked=True)
+        raise refusal(tr, refused_song, inter=inter)
     try:
         await jukebox.leave_for_music(click.author, player)  # a porta de verdade, refeita sob o lock
     except Refused as refused:

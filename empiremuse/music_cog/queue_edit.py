@@ -7,6 +7,7 @@ from empiremuse.utils.music.guild_text import guild_text
 from empiremuse.music_cog.player_control import Reply, actor_of, control_of, finish, placement_note
 from empiremuse.music_cog.radio_guard import confirm_leave_radio
 from empiremuse.i18n import localized
+from empiremuse.player.preparing import request_of
 from empiremuse.player.results import Done, Refused
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -115,7 +116,6 @@ class QueueEditMixin:
         name="readd",
         aliases=["rdd", "readicionar"],
         only_voiced=True,
-        cooldown=queue_manipulation_cd,
         max_concurrency=remove_mc,
     )
     async def readd_legacy(self, ctx: CustomContext):
@@ -126,7 +126,6 @@ class QueueEditMixin:
     @commands.slash_command(
         description=localized("cmd.readd_songs.description"),
         extras={"only_voiced": True},
-        cooldown=queue_manipulation_cd,
         max_concurrency=remove_mc,
     )
     @commands.contexts(guild=True)
@@ -160,6 +159,7 @@ class QueueEditMixin:
             actor_of(inter),
             [*reversed(player.failed_tracks), *reversed(player.played)],
             radio_epoch=player.radio_epoch,
+            request=request_of(inter),
             announce=announce,
             on_wait=reply.wait,
         )

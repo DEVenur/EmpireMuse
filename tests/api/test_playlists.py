@@ -311,6 +311,39 @@ class PlaylistPlayTest(PlaylistCase):
         track = self.world.player.queue[-1]
         assert (track.info["sourceName"], track.info["identifier"], track.id) == ("youtube", "video000001", None)
 
+    def test_segue_o_teto_da_fila_o_intervalo_e_o_modo_restrito_da_porta_unica(self):
+        mine, hers = self.new(songs=(1, 2, 3)), self.new("Dela", (4,), session=self.theirs)
+        self.world.bot.config["QUEUE_MAX_ENTRIES"], turns = 3, iter(range(9))
+
+        def play(playlist=mine, **kw):
+            return self.play(playlist, key=f"chave-da-porta-{next(turns)}", **kw)
+
+        added = body_of(play())  # uma já esperava: cabem duas
+        assert (added["added"], added["skipped"], len(self.queue())) == (2, 1, 3)
+        full = play()
+        assert (full.code, body_of(full)["error"]["details"]) == (409, {"limit": 3})
+        replaced = body_of(play(replace=True, expected_queue=self.world.player.queue.version))
+        assert (replaced["added"], replaced["skipped"], self.queue()) == (3, 0, [video(1), video(2), video(3)])
+
+        self.world.player.queue.clear()
+        self.world.player.restrict_mode = True
+        assert body_of(play(hers, session=self.theirs))["error"]["details"] == {"reason": "restricted"}
+        self.world.player.restrict_mode = False
+        self.world.bot.config["QUEUE_MAX_ENTRIES"] = 0
+        self.world.now += 60
+        answers = [play(hers, session=self.theirs) for _ in range(4)]
+        assert [answer.code for answer in answers] == [200, 200, 200, 429]
+        assert error_code(answers[3]) == "cooldown" and len(self.queue()) == 3
+
+    def test_com_a_radio_no_ar_pede_a_confirmacao(self):
+        playlist = self.new(songs=(1,))
+        self.world.player.radio_mode = SimpleNamespace()
+
+        response = self.play(playlist)
+
+        assert (response.code, error_code(response)) == (409, "radio_confirm_required")
+        assert self.queue() == ["https://example.com/antes"]
+
     def test_sem_a_chave_e_a_playlist_vazia(self):
         playlist = self.new()
 

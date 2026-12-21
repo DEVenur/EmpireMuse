@@ -72,6 +72,14 @@ async def test_only_a_real_dj_puts_a_radio_in_the_place_of_a_song(monkeypatch, w
     assert player.current != "música" or answer != "done"
 
 
+@pytest.mark.regression
+async def test_the_radio_that_started_answers_with_its_song(monkeypatch):
+    """Quem recebe a resposta usa ``track_id`` como a música que viu na próxima ação."""
+    world, player = radio_world(monkeypatch, current=None)
+    world.radio._open = AsyncMock(side_effect=lambda *_: setattr(player, "current", NS(unique_id="ao vivo")))
+    assert (await world.pool.player_control.radio_play(ME, UUID)).track_id == "ao vivo"
+
+
 @pytest.mark.parametrize("ask", [by_button, by_service])
 async def test_from_radio_to_radio_who_started_the_player_still_decides(monkeypatch, ask):
     world, player = radio_world(monkeypatch, who="creator", current=None)
@@ -126,6 +134,77 @@ async def test_the_song_that_starts_while_the_server_is_read_counts(monkeypatch)
 
     world.bot.get_data = read
     assert await by_service(world) == "vote" and player.radio_mode is None
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("ask", [by_button, by_service])
+@pytest.mark.parametrize("reading", ["premium", "directory", "server"])
+@pytest.mark.parametrize(("who", "answer"), [("nobody", "vote"), ("creator", "vote"), ("staff", "done")])
+async def test_songs_that_arrive_while_the_radio_is_checked_follow_the_rule_for_songs(
+    monkeypatch, ask, reading, who, answer
+):
+    """O serviço aceita músicas sob outro lock: a decisão tomada com o player ocioso não descarta as que entraram durante as leituras."""
+    world, player = radio_world(monkeypatch, who=who, current=None)
+    theirs, reads = object(), []
+    owner, name = {
+        "premium": (world.hub.premium, "fresh"),
+        "directory": (world.hub.directory, "fresh_for_play"),
+        "server": (world.bot, "get_data"),
+    }[reading]
+    read = getattr(owner, name)
+
+    async def slow(*args, **kwargs):
+        reads.append(name)
+        if len(reads) == (1 if reading == "directory" else 2):  # as primeiras vêm antes do lock e da primeira porta
+            player.queue.append(theirs)
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, slow)
+    assert await ask(world) == answer
+    assert list(player.queue) == ([] if answer == "done" else [theirs])
+    assert (player.radio_mode is not None) is (answer == "done")
+
+
+@pytest.mark.regression
+async def test_a_request_during_the_change_to_the_radio_finds_the_radio_on(monkeypatch):
+    """Entre o descarte da fila e o áudio há esperas (fechar a votação, parar a música): um pedido novo é recusado, não some depois."""
+    world, player = radio_world(monkeypatch)
+    assert await by_service(world) == "vote"
+    seen = []
+
+    async def edit(**_):
+        seen.append((player.radio_mode is not None, len(player.queue)))
+
+    player.radio_vote.message.edit = edit
+    player.queue.append("de outra pessoa")
+    world.members[10].guild_permissions.administrator = True
+    assert await by_service(world) == "done" and seen == [(True, 0)]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("when", ["before", "while_it_passes"])
+async def test_songs_that_arrive_after_the_vote_opened_need_half_of_the_call(monkeypatch, when):
+    """A votação abriu com o limite de 3 votos, sem músicas a tirar (só uma estação ligada); com músicas na fila ela precisa de metade."""
+    world, player = radio_world(monkeypatch, 10, current=None)
+    player.station = object()
+    assert await world.pool.player_control.radio_play(ME, UUID) == Voted("radio_play", 1, 3)
+    nonce, premium = player.radio_vote.nonce, world.hub.premium.fresh
+
+    async def song_arrives(*args):
+        player.queue.append("de outra pessoa")
+        return await premium(*args)
+
+    if when == "before":
+        player.queue.append("de outra pessoa")
+    else:
+        world.hub.premium.fresh = song_arrives
+    for voter in (11, 12):
+        await world.radio.vote_click(world.inter(world.members[voter]), nonce)
+    assert player.radio_mode is None and list(player.queue) == ["de outra pessoa"]
+    if when == "before":
+        for voter in (13, 14):
+            await world.radio.vote_click(world.inter(world.members[voter]), nonce)
+        assert player.radio_mode.uuid == UUID
 
 
 # ---------------------------------------------------------------------- recusas e saída

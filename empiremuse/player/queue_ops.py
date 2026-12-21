@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from empiremuse.player.authority import real_dj
 from empiremuse.player.results import Refused, Result
-from empiremuse.player.queue_rules import UNDO_WINDOW_S, Undo, owns, placed, queue_room, restore
+from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, UNDO_WINDOW_S, Undo, owns, placed, queue_room, restore
 
 if TYPE_CHECKING:
     from empiremuse.player.control_lock import OnWait
@@ -56,6 +56,12 @@ def remember_undo(
     undo_id, until = secrets.token_urlsafe(12), now + UNDO_WINDOW_S
     player.queue_undo = Undo(undo_id, user_id, until, player.radio_epoch, tuple(taken), frozenset(added), autoplay)
     return {"id": undo_id, "expires_ms": UNDO_WINDOW_S * 1000}
+
+
+def suggestions_room(suggestions: Any) -> int:
+    """Quantas sugestões do autoplay ainda cabem: a lista tem o próprio teto, e a fila cheia não conta."""
+    limit = MAX_QUEUE_TECHNICAL if suggestions.maxlen is None else suggestions.maxlen
+    return limit - len(suggestions)
 
 
 class QueueOps:
@@ -133,6 +139,8 @@ class QueueOps:
             if len(rest) == len(source) or (before_id is not None and before_id not in rest):
                 return queue_changed(player)
             index = max(0, position - 1) if position is not None else rest.index(before_id) if before_id else len(rest)
+            # só as que ainda estão na lista: uma que saiu durante a espera não foi movida
+            ctx.fields["tracks"] = [track for track in source if track.unique_id in chosen]
             return await self._reorder(ctx, source, placed(source, chosen, index))
 
         return await self._guarded(actor, "queue_move", body, expected_queue=expected_queue, on_wait=on_wait)
@@ -211,7 +219,7 @@ class QueueOps:
             ):
                 return Refused("undo_expired")
             source = player.queue_autoplay if undo.autoplay else player.queue
-            room = await self.room(ctx)
+            room = suggestions_room(source) if undo.autoplay else await self.room(ctx)
 
             async def effect() -> None:
                 tracks, added, skipped = restore(list(source), undo, room)

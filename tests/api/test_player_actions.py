@@ -231,6 +231,7 @@ class ActionsTest(PlayerWriteCase):
             ({"op": "queue_clear"}, ["expected_queue"]),
             ({"op": "queue_jump", "track_id": "c", "expected_track": "atual"}, ["expected_queue"]),
             ({"op": "radio_play", "station": "../x"}, ["station"]),
+            ({"op": "radio_play", "station": "96062a7b-0601-11e8-ae97-52543be04c81", "request": 77}, ["request"]),
         ]
         for body, fields in bad:
             self.ctx.limits.player_actions._hits.clear()
@@ -320,6 +321,7 @@ class ActionsTest(PlayerWriteCase):
         assert (response.code, error_code(response)) == (503, "bot_unavailable")
         assert "GenericError" in logs.output[0] and "sem conexão" not in "".join(logs.output)
         self.pool.radio.jukebox.play_live.assert_not_awaited()
+        assert self.world.player.done == ["destroy"] and self.world.bot.music.players == {}
 
     def test_a_espera_depois_de_uma_estacao_nao_achada_vem_com_o_tempo(self):
         response = self.radio_without_player(station=RadioRefused("jukebox.radio.switch_wait", retry_after=4.2))
@@ -381,6 +383,7 @@ class QueueTest(PlayerWriteCase):
             ({"items": ["x"]}, ["items"]),
             ({"items": [{**ref, "requester": 2}]}, ["items"]),
             ({"items": [ref], "requester": 2, "radio_epoch": 0}, ["radio_epoch", "requester"]),
+            ({"items": [ref], "request": 77}, ["request"]),
             ({"items": [ref], "now": 1}, ["now"]),
             ({"items": [ref, ref], "now": True}, ["now"]),
             ({"items": [ref], "now": True, "replace": True, "expected_queue": "1.0"}, ["now"]),

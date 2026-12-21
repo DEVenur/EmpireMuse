@@ -9,6 +9,7 @@ import pytest
 from empiremuse.cogs import legacy_cmds
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_messages, player_controller
+from empiremuse.player import preparing
 from empiremuse.player.preparing import PREPARING_S
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.others import PlayerControls
@@ -236,3 +237,119 @@ async def test_the_player_of_summon_stays_only_if_it_enters_the_call(monkeypatch
         with pytest.raises(ConnectionError):
             await summon
         assert world.player.done == ["destroy"] and world.bot.music.players == {}
+
+
+SCREENS = {
+    "enqueue": lambda world, uid: world.service.enqueue(Actor(uid, "panel"), new()),
+    "radio_play": lambda world, uid: world.service.radio_play(Actor(uid, "panel"), UUID),
+}
+
+
+@pytest.mark.parametrize("found", [False, True], ids=["created_by_it", "created_by_another"])
+@pytest.mark.parametrize("door", list(SCREENS))
+async def test_a_cancelled_request_leaves_nothing_behind(monkeypatch, door, found):
+    """O player que ele criou sai; no que outro criou, a marca dele acaba e a recusa do dono volta a desfazê-lo."""
+    world, jukebox = world_with_buttons(monkeypatch)
+    if found:
+        await world.music.create_player(world.inter(1), world.bot, world.guild, NS(id=3), guild_data={})
+    read, never = world.bot.get_data, asyncio.Event()
+
+    async def stuck(*args, **kwargs):
+        if world.created:
+            await never.wait()
+        return await read(*args, **kwargs)
+
+    world.bot.get_data = jukebox.check_live = stuck
+    request = asyncio.create_task(SCREENS[door](world, 2))
+    await settle()
+    assert world.created and world.player.done == []
+    request.cancel()
+    await asyncio.wait({request})
+    assert request.cancelled() and world.player.done == ([] if found else ["destroy"])
+    if found:
+        await world.service.preparing.finish(77, refused=True)
+        assert world.player.done == ["destroy"]
+    assert world.bot.music.players == {}
+
+
+@pytest.mark.parametrize("closes", [True, False], ids=["closes_late", "never_closes"])
+async def test_a_slow_closing_does_not_hold_the_answer(monkeypatch, closes):
+    """Quem espera a vaga ganha um player novo quando o fechamento acaba; no fim do prazo é recusado, sem o que está fechando."""
+    world, jukebox = world_with_buttons(monkeypatch)
+    end, dying = asyncio.Event(), Player.close
+
+    async def slow(player):
+        player.is_closing = True
+        await end.wait()
+        await dying(player)
+
+    async def check(*_):
+        if world.created:
+            raise RadioRefused("radio.refused.no_premium")
+
+    monkeypatch.setattr(Player, "close", slow)
+    monkeypatch.setattr(preparing, "ANSWER_WAIT_S", 0)
+    monkeypatch.setattr(preparing, "CLOSING_WAIT_S", None if closes else 0)
+    jukebox.check_live = check
+    assert await by_service(world, 1) == "refused:radio_unavailable:no_premium"
+    waiting = asyncio.create_task(SCREENS["enqueue"](world, 2))
+    await settle()
+    assert waiting.done() is not closes and len(world.created) == 1
+    end.set()
+    assert kind(await waiting) == ("done" if closes else "refused:no_free_bot")
+    await settle()
+    assert len(world.created) == (2 if closes else 1) and not world.service.preparing._removals
+
+
+async def test_a_removal_that_fails_does_not_change_the_answer(monkeypatch, caplog):
+    world, jukebox = world_with_buttons(monkeypatch)
+    jukebox.play_live = AsyncMock(side_effect=RadioRefused("radio.live.not_found"))
+    monkeypatch.setattr(Player, "destroy", AsyncMock(side_effect=RuntimeError("detalhe")))
+    assert await by_service(world, 1) == "refused:radio_unavailable:not_found"
+    assert "RuntimeError" in caplog.text and "detalhe" not in caplog.text
+
+
+@pytest.mark.parametrize("plays", [False, True], ids=["creator_refused", "creator_plays"])
+@pytest.mark.parametrize("people", [2, 3])
+async def test_the_last_refused_request_removes_the_player_its_creator_left_to_it(people, plays):
+    """A criação passa de um criador recusado para um dos pedidos que ainda contam com o player; de um que tocou, não passa."""
+    world = World(people=people)
+    await made_by_a_command(world)
+    asks = [Actor(uid, "command", 1, 900) for uid in range(1, people + 1)]
+    for actor in asks[1:]:
+        await world.cog(Music).create_player(
+            world.inter(actor.user_id, id=76 + actor.user_id), world.bot, world.guild, NS(id=3), guild_data={}
+        )
+    for actor in asks:
+        assert world.player.done == (["next"] if plays and actor.user_id > 1 else [])
+        stays = plays and actor.user_id == 1
+        if not stays:
+            world.leave(actor.user_id)
+        asked = await world.do.enqueue(actor, new(), request=76 + actor.user_id, connect=AsyncMock())
+        assert kind(asked) == ("done" if stays else "refused:not_in_voice")
+        world.player.current = None  # a música pode já ter acabado quando o próximo é recusado
+    assert world.player.done == (["next"] if plays else ["destroy"]) and len(world.created) == 1
+
+
+async def test_a_song_asked_on_the_player_of_a_refused_radio_stays(monkeypatch):
+    """Quem pede uma música com o player já na call conta com ele: a recusa de quem o criou não o desfaz no meio do pedido."""
+    world, jukebox = world_with_buttons(monkeypatch)
+    song_asked, read = asyncio.Event(), world.bot.get_data
+
+    async def play_live(*_, **__):
+        await song_asked.wait()
+        raise RadioRefused("radio.live.not_found")
+
+    async def slow_read(*args, **kwargs):
+        song_asked.set()
+        await asyncio.wait({radio})
+        return await read(*args, **kwargs)
+
+    jukebox.play_live = play_live
+    radio = asyncio.create_task(by_service(world, 1))
+    await settle()
+    assert world.player.done == [("connect", 50)]
+    world.bot.get_data = slow_read
+    asked = await world.do.enqueue(Actor(2, guild_id=1), new())
+    assert radio.result() == "refused:radio_unavailable:not_found" and isinstance(asked, Done)
+    assert world.player.done == [("connect", 50), "next"] and world.player.current.unique_id == "x"

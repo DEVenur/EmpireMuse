@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse.player import queue_ops
 from empiremuse.player.results import Actor, Done, Refused, Voted
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 from tests.support.player_world import World, song
@@ -114,8 +115,10 @@ QUEUE_ACTIONS = {
 
 @pytest.mark.parametrize("role", ["staff", "nobody"])
 @pytest.mark.parametrize("name", QUEUE_ACTIONS)
-async def test_every_queue_action_tells_after_its_effect_and_a_refusal_never(name, role):
+async def test_every_queue_action_tells_after_its_effect_and_a_refusal_never(monkeypatch, name, role):
     """O DJ de verdade faz todas; a pessoa sem cargo só pede no fim da fila. Quem ouve vê a fila já mudada e o lock livre."""
+    # o sorteio de verdade pode repetir a ordem
+    monkeypatch.setattr(queue_ops, "random", NS(sample=lambda tracks, _: tracks[::-1]))
     world = World(requester=2, queue=[song(uid, 2) for uid in "bcde"], staff={1} if role == "staff" else ())
     player, world.heard = world.player, []
     state = lambda: (player.queue.version, player.current.unique_id, player.control_lock.busy)  # noqa: E731
@@ -165,7 +168,30 @@ async def test_a_radio_action_tells_when_it_acts_or_opens_a_vote(operation, rais
     assert isinstance(result, answer) and len(seen) == told
 
 
+@pytest.mark.regression
+async def test_a_request_that_opens_the_radio_vote_tells_even_without_the_song():
+    world, seen = listening(radio_mode=object())
+    leave = AsyncMock(side_effect=RadioRefused("jukebox.radio.vote.opened"))
+    world.pool.radio.jukebox = NS(leave_for_music=leave, vote_view=lambda _: NS(votes=1, needed=2))
+
+    result = await world.service.enqueue(ME, [song("nova")], leave_radio=True)
+
+    assert isinstance(result, Refused) and result.fields["reason"] == "vote_opened"
+    assert seen == [([], 0, False)]
+
+
 # ---------------------------------------------------------------------- recusa no meio da ação e efeito que falha
+
+
+@pytest.mark.regression
+async def test_a_song_that_entered_the_queue_tells_even_if_playing_it_fails():
+    world, seen = listening(staff={1})
+    world.player.track_end = AsyncMock(side_effect=RuntimeError("nó fora"))
+
+    with pytest.raises(RuntimeError, match="nó fora"):
+        await world.service.enqueue(ME, [song("nova")], now=True)
+
+    assert len(world.player.queue) == 1 and seen == [([], 0, False)]
 
 
 @pytest.mark.parametrize("moment", ["decision", "answer"])

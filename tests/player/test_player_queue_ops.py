@@ -1,6 +1,7 @@
 """A fila no serviço: quem muda a dos outros (só o DJ de verdade), as próprias músicas e o desfazer de 30 s."""
 
 import random
+from collections import deque
 
 import pytest
 
@@ -21,7 +22,7 @@ OPS = {
     "clear": (lambda w: w.do.queue_clear(ME), ""),
     "move": (lambda w: w.do.queue_move(ME, ["d"], before_id="b"), "adbc"),
     "move_own": (lambda w: w.do.queue_move(ME, ["a"]), "bcda"),
-    "shuffle": (lambda w: w.do.queue_shuffle(ME), None),
+    "shuffle": (lambda w: w.do.queue_shuffle(ME), "dcba"),
     "reverse": (lambda w: w.do.queue_reverse(ME), "dcba"),
     "rotate": (lambda w: w.do.queue_rotate(ME, "c"), "cdab"),
     "jump": (lambda w: w.do.queue_jump(ME, "c"), "datualab"),
@@ -52,7 +53,7 @@ async def test_only_a_real_dj_changes_the_queue_of_others(op, who, restricted, m
     before = (queue_of(world), world.player.queue.version, set(world.player.dj))
     result = await OPS[op][0](world)
     if who in ("real_dj", "named"):
-        assert isinstance(result, Done) and OPS[op][1] in (None, queue_of(world))
+        assert isinstance(result, Done) and OPS[op][1] == queue_of(world)
         assert result.queue_version == world.player.queue.version != before[1]
     else:
         assert kind(result) == NOT_DJ and not world.player.votes.ballots
@@ -177,6 +178,21 @@ async def test_undo_stops_at_the_ceiling_and_says_how_many_did_not_fit(option, l
     result = await world.do.queue_undo(ME, undo_id)
     assert (result.fields["added"], result.fields["skipped"]) == (2, 2)
     assert len(world.player.queue) == length + 2
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("ceiling", "added"), [(30, 1), (2, 0)])
+async def test_undo_of_a_suggestion_uses_the_room_of_the_suggestions(ceiling, added):
+    """A fila cheia não conta; a lista de sugestões cheia descartaria outra pela ponta, então nada volta."""
+    world = queue_world()
+    world.bot.config["QUEUE_MAX_ENTRIES"] = 4
+    world.player.queue_autoplay = deque([song(uid, 900, autoplay=True) for uid in "st"], maxlen=ceiling)
+    undo_id = (await world.do.queue_remove(ME, ["s"])).fields["undo"]["id"]
+    if not added:
+        world.player.queue_autoplay.append(song("u", 900, autoplay=True))
+    result = await world.do.queue_undo(ME, undo_id)
+    assert (result.fields["added"], result.fields["skipped"]) == (added, 1 - added)
+    assert "".join(t.unique_id for t in world.player.queue_autoplay) == ("st" if added else "tu")
 
 
 async def test_undo_with_nothing_playing_starts_the_queue_again():
