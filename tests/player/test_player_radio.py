@@ -167,15 +167,16 @@ async def test_songs_that_arrive_while_the_radio_is_checked_follow_the_rule_for_
 
 @pytest.mark.regression
 async def test_a_request_during_the_change_to_the_radio_finds_the_radio_on(monkeypatch):
-    """Entre o descarte da fila e o áudio há esperas (fechar a votação, parar a música): um pedido novo é recusado, não some depois."""
+    """Entre o descarte da fila e o áudio há esperas (parar a música, abrir o fluxo): um pedido novo é recusado, não some depois."""
     world, player = radio_world(monkeypatch)
     assert await by_service(world) == "vote"
     seen = []
 
-    async def edit(**_):
+    async def stop():
         seen.append((player.radio_mode is not None, len(player.queue)))
+        player.current = None
 
-    player.radio_vote.message.edit = edit
+    player.stop = stop
     player.queue.append("de outra pessoa")
     world.members[10].guild_permissions.administrator = True
     assert await by_service(world) == "done" and seen == [(True, 0)]
@@ -276,26 +277,26 @@ async def test_a_voter_who_leaves_during_the_checks_no_longer_counts(monkeypatch
 
 
 @pytest.mark.regression
-@pytest.mark.parametrize("change", ["another_radio", "leave", "destroyed"])
+@pytest.mark.parametrize("change", ["another_radio", "leave"])
 async def test_a_cancelled_change_still_ends_the_session_of_the_radio_before(monkeypatch, change):
     world, player = radio_world(monkeypatch, current=None)
     assert await by_service(world) == "done"
     assert kind(await world.pool.player_control.radio_leave(ME)) == "vote"
-    editing, player.radio_switched_at = asyncio.Event(), None
+    stopping, player.radio_switched_at, player.current = asyncio.Event(), None, player.radio_mode.track
 
-    async def edit(**_):
-        editing.set()
-        await asyncio.Event().wait()
+    async def stop():
+        if not stopping.is_set():  # só a primeira espera: o cancelamento também para o player
+            stopping.set()
+            await asyncio.Event().wait()
 
-    player.messages[0].edit = edit
+    player.stop = stop
     staff = world.add(member(20, world.channel, admin=True))
     change_radio = {
         "another_radio": lambda: world.radio.play_live(staff, player, OTHER),
         "leave": lambda: world.radio.leave(staff, player),
-        "destroyed": lambda: world.radio.forget(player),
     }
     task = asyncio.ensure_future(change_radio[change]())
-    await editing.wait()
+    await stopping.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

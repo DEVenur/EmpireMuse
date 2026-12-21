@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse.rules.radio_mode import SWITCH_COOLDOWN_S
 from empiremuse.rules.skip_vote import Action, Ballot, SongVotes
 from empiremuse.i18n.service import get_i18n
 from empiremuse.music_cog import radio_guard
@@ -24,7 +25,7 @@ from empiremuse.utils.radio.custom_source import FAIL_STREAK_MAX
 from empiremuse.utils.radio.jukebox_radio import Refused
 from empiremuse.utils.radio.jukebox_station import STATION_MARK, StationNext
 from empiremuse.utils.radio.stations import StationStore
-from tests.cogs.test_jukebox_radio_mode import member, settle
+from tests.cogs.test_jukebox_radio_mode import UUID, member, settle
 from tests.cogs.test_jukebox_station import ROCK, chooser, make_world, pick, song, started, station_player
 
 HOSTILE = "@everyone <@&123> [clique](https://discord.gg/x) **negrito** `código`"
@@ -793,13 +794,15 @@ async def test_a_fast_failure_of_the_alternative_during_play_still_drops_the_tra
 async def test_a_request_queued_while_the_station_starts_is_not_discarded(world):
     """Sentinela Minor 1: o descarte vem logo depois do epoch; o que entra durante as esperas seguintes fica na fila."""
     player = station_player(world, creator=10)
-    late = song(11)
+    await world.radio.request_live(world.inter(world.members[10]), UUID)
+    world.clock.t += SWITCH_COOLDOWN_S
+    late, stop = song(11), player.stop
 
-    async def slow_edit(**kwargs):
-        player.queue.append(late)  # /play durante a edição da mensagem do voto que cai
-        return None
+    async def slow_stop():
+        player.queue.append(late)  # /play enquanto o ao vivo de antes para
+        await stop()
 
-    player.radio_vote = NS(task=None, message=NS(edit=AsyncMock(side_effect=slow_edit)))
+    player.stop, player.process_next = slow_stop, AsyncMock()
     await world.radio.request_station(world.inter(world.members[10]), ROCK)
     assert player.station is not None and list(player.queue) == [late]
 
