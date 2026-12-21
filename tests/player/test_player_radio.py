@@ -72,6 +72,14 @@ async def test_only_a_real_dj_puts_a_radio_in_the_place_of_a_song(monkeypatch, w
     assert player.current != "música" or answer != "done"
 
 
+@pytest.mark.regression
+async def test_the_radio_that_started_answers_with_its_song(monkeypatch):
+    """Quem recebe a resposta usa ``track_id`` como a música que viu na próxima ação."""
+    world, player = radio_world(monkeypatch, current=None)
+    world.radio._open = AsyncMock(side_effect=lambda *_: setattr(player, "current", NS(unique_id="ao vivo")))
+    assert (await world.pool.player_control.radio_play(ME, UUID)).track_id == "ao vivo"
+
+
 @pytest.mark.parametrize("ask", [by_button, by_service])
 async def test_from_radio_to_radio_who_started_the_player_still_decides(monkeypatch, ask):
     world, player = radio_world(monkeypatch, who="creator", current=None)
