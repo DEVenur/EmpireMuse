@@ -2788,6 +2788,71 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/PlayerRefused"
+  /api/v1/player/requests/{id}:
+    post:
+      tags:
+        - Player
+      operationId: postPlayerRequest
+      summary: Aceita, recusa ou retira um pedido que espera o DJ
+      description: |
+        Só existe com `player-approval` em `/meta.features`. Aceita a sessão do painel e a da Activity. Num servidor com `queue_approval`, o pedido de quem não é DJ de verdade espera aqui, só em memória, por até 10 minutos.
+
+        `approve: true` é só do DJ de verdade (os outros recebem `403` com `not_dj`, exista o pedido ou não): a música entra no fim da fila, com quem pediu como dono (`added` e `skipped` dizem quantas). `approve: false` recusa; quem pediu só retira o próprio. O `id` só vale na call de quem decide: vencido, já decidido, de outra call ou, para quem não é DJ, de outra pessoa é `404`. `queue_full` e `radio_active` deixam o pedido esperando.
+
+        Limite: o mesmo das ações, 60 por minuto por pessoa, no máximo 10 em 10 s.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,64}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlayerRequestWrite"
+      responses:
+        "200":
+          description: O pedido foi aceito, recusado ou retirado.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerActionResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/PlayerRefused"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/PlayerRefused"
+        "415":
+          $ref: "#/components/responses/UnsupportedMedia"
+        "429":
+          $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/PlayerRefused"
   /api/v1/player/queue:
     post:
       tags:
@@ -2798,6 +2863,8 @@ paths:
         Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity. `items` são os `ref` que a própria pessoa recebeu de `/player/search` ou `/player/resolve`; um `ref` vencido ou de outra pessoa é `404`. Uma lista inteira vai num pedido só, com até 300: um lugar na fila e um desfazer. Sem player na call, o bot entra nela.
 
         `now` (com um item só) e `replace` são do DJ de verdade: para os outros o `now` entra no fim da fila (`placed: queue`) e o `replace` é recusado. `replace` exige `expected_queue`. Com uma rádio no ar a resposta é `radio_confirm_required`: repita com `leave_radio: true`; se isso abriu uma votação, `radio_active` com `reason: vote_opened`, e a música não fica guardada.
+
+        Num servidor com `queue_approval`, o pedido de quem não é DJ de verdade não entra na fila nem para a rádio: espera o DJ (`placed: request`). Até 3 por pessoa e 20 por player; além disso, `queue_full` com `reason: own_requests` ou `requests`. A mesma música já esperando é `unchanged` com `reason: already_requested`.
 
         `pending: true`: a música entrou e o player ainda a carrega, ou o bot falhou ao entrar na call com ela já na fila. Não peça de novo; o estado chega pelo `/player/stream`. Limite: 20 por minuto por pessoa.
       security:
@@ -6102,7 +6169,7 @@ components:
         autoplay: {type: boolean}
         volume: {type: integer, minimum: 0}
         restricted: {type: boolean}
-        approval: {type: boolean, description: "Pedidos com aprovação do DJ; hoje sempre `false`."}
+        approval: {type: boolean, description: "O DJ aprova as músicas de quem não é DJ (`queue_approval` do servidor)."}
     PlayerCan:
       description: "O que a pessoa pode agora. Só orienta a tela: cada ação é decidida de novo. `no` em `skip`, `back` e `stop` é não poder nem votar; quem já votou vê isso em `voted`."
       type: object
@@ -6114,7 +6181,7 @@ components:
         back: {enum: [direct, vote, "no"]}
         stop: {enum: [direct, vote, "no"]}
         queue: {type: boolean, description: "Mexer na fila dos outros: pular para uma música, tocar agora, mover, embaralhar, limpar, trocar."}
-        add: {enum: [queue, ask, "no"]}
+        add: {enum: [queue, ask, "no"], description: "`ask`: a música espera o DJ. A rádio e a estação, nesse caso, são só dele."}
     PlayerMe:
       type: object
       additionalProperties: false
@@ -6125,6 +6192,28 @@ components:
           items: {enum: [back, skip, stop]}
         can:
           $ref: "#/components/schemas/PlayerCan"
+        requests:
+          description: "Os pedidos que esperam o DJ: todos para o DJ de verdade, só os próprios para os outros. Só vem com a aprovação ligada ou com algum pedido esperando."
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/PlayerRequest"
+    PlayerRequest:
+      type: object
+      additionalProperties: false
+      required: [id, track, total]
+      properties:
+        id: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+        track:
+          $ref: "#/components/schemas/PlayerQueueItem"
+          description: A primeira música do pedido e quem pediu. A capa só existe depois que ela entra na fila (`has_cover` é sempre `false`).
+        total: {type: integer, minimum: 1, description: Quantas músicas o pedido tem.}
+    PlayerRequestWrite:
+      type: object
+      additionalProperties: false
+      required: [approve]
+      properties:
+        approve: {type: boolean}
     PlayerSnapshot:
       type: object
       additionalProperties: false
@@ -6293,8 +6382,8 @@ components:
             votes: {type: integer, minimum: 0}
             needed: {type: integer, minimum: 1}
         undo: {$ref: "#/components/schemas/PlayerUndo"}
-        added: {type: integer, minimum: 0, description: "Só no `queue_undo`: quantas voltaram."}
-        skipped: {type: integer, minimum: 0, description: "Só no `queue_undo`: quantas não couberam."}
+        added: {type: integer, minimum: 0, description: "No `queue_undo`, quantas voltaram; num pedido aceito, quantas entraram."}
+        skipped: {type: integer, minimum: 0, description: "No `queue_undo` e num pedido aceito: quantas não couberam."}
         dj_granted: {const: true, description: A call não tinha DJ e a pessoa entrou na lista automática.}
       oneOf:
         - required: [pending]
@@ -6325,7 +6414,15 @@ components:
       properties:
         added: {type: integer, minimum: 0}
         skipped: {type: integer, minimum: 0, description: Quantas não couberam na fila.}
-        placed: {enum: [now, queue]}
+        placed: {enum: [now, queue, request], description: "`request`: nada entrou na fila; o pedido espera o DJ (`added` é 0)."}
+        request:
+          description: "Só com `placed: request`."
+          type: object
+          additionalProperties: false
+          required: [id, expires_ms]
+          properties:
+            id: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$", description: "O que `/player/requests/{id}` recebe para retirar."}
+            expires_ms: {type: integer, minimum: 0}
         pending: {type: boolean}
         queue_version: {type: [string, "null"], description: "Só sem `pending`."}
         undo: {$ref: "#/components/schemas/PlayerUndo"}

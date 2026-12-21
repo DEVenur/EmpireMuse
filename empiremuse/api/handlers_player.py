@@ -16,7 +16,14 @@ from empiremuse.api.live import detached_reason
 from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
-from empiremuse.api.writes_player import Enqueue, parse_action, parse_enqueue, parse_resolve, parse_search
+from empiremuse.api.writes_player import (
+    Enqueue,
+    parse_action,
+    parse_decision,
+    parse_enqueue,
+    parse_resolve,
+    parse_search,
+)
 from empiremuse.player.call import Call, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
@@ -157,6 +164,22 @@ class PlayerQueueHandler(PlayerWriteHandler):
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
 
 
+class PlayerRequestHandler(PlayerWriteHandler):
+    """``POST /player/requests/{id}``: o DJ aceita ou recusa um pedido; quem o fez só o retira (``approve: false``)."""
+
+    own_limit = "player_actions"
+
+    async def post(self, request_id: str) -> None:
+        body = self.json_body()
+        approve = parse_decision(body)
+
+        async def work() -> Reply:
+            decided = await self.ctx.pool.player_control.request_decide(self.actor(), request_id, approve)
+            return action_reply("request_decide", decided)
+
+        await self.run_write(body, work)
+
+
 class PlayerEnginesHandler(PlayerWriteHandler):
     """``GET /player/engines``: os motores de busca que atendem a call da pessoa agora."""
 
@@ -242,6 +265,7 @@ def player_routes() -> list[tuple[str, Any, str]]:
         ("/player/stream", PlayerStreamHandler, "/player/stream"),
         ("/player/actions", PlayerActionsHandler, "/player/actions"),
         ("/player/queue", PlayerQueueHandler, "/player/queue"),
+        ("/player/requests/([A-Za-z0-9_-]{1,64})", PlayerRequestHandler, "/player/requests/{id}"),
         ("/player/engines", PlayerEnginesHandler, "/player/engines"),
         ("/player/search", PlayerSearchHandler, "/player/search"),
         ("/player/resolve", PlayerResolveHandler, "/player/resolve"),
