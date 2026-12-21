@@ -1,5 +1,6 @@
 """Uma call de verdade o bastante para o ``PlayerControlService``: pool, bot, servidor, canal, pessoas e um player que registra o que
-fez. As pessoas têm ids 1, 2, …; o bot que toca é o 900. O relógio é ``world.now`` (nada de relógio real)."""
+fez. As pessoas têm ids 1, 2, …; o bot que toca é o 900. O relógio é ``world.now`` (nada de relógio real). ``inter`` e ``cog`` montam
+o comando de uma pessoa sobre a mesma call, para comparar comando e serviço."""
 
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ class Player:
         self.radio_mode = self.station = self.radio_id = None
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
+        self.controller_link, self.static, self.text_channel, self.settle_pending = "", False, None, False
         for name, value in state.items():
             setattr(self, name, value)
 
@@ -76,16 +78,33 @@ class Player:
 class World:
     """``people`` pessoas na call do bot; ``movers`` têm mover membros; ``dj_role`` têm o cargo DJ do servidor."""
 
-    def __init__(self, people=3, *, current="atual", requester=1, queue=(), movers=(), dj_role=(), staff=(), **state):
+    def __init__(
+        self,
+        people=3,
+        *,
+        current="atual",
+        requester=1,
+        queue=(),
+        movers=(),
+        dj_role=(),
+        staff=(),
+        player=Player,
+        **state,
+    ):
         self.now, self.movers, self.staff, self.dj_role = 1000.0, set(movers), set(staff), set(dj_role)
         self.channel = NS(id=50, members=[], voice_states={})
         self.channel.permissions_for = lambda member: NS(move_members=member.id in self.movers)
-        self.guild = NS(id=1, me=NS(voice=NS(channel=self.channel)), get_member=lambda uid: self.people.get(uid))
+        self.guild = NS(
+            id=1,
+            me=NS(voice=NS(channel=self.channel)),
+            get_member=lambda uid: self.people.get(uid),
+            preferred_locale="pt-BR",
+        )
         self.people = {}
         for uid in range(1, people + 1):
             self.join(uid)
         track = song(current, requester) if current else None
-        self.player = Player(self, track, list(queue), **state)
+        self.player = player(self, track, list(queue), **state)
         self.bot = NS(
             user=NS(id=BOT_ID),
             identifier="a",
@@ -97,8 +116,14 @@ class World:
             config={"YOUTUBE_TRACK_COOLDOWN": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
         )
-        self.pool = NS(get_all_bots=lambda: [self.bot], radio=NS(jukebox=None))
-        self.service = PlayerControlService(self.pool, now=lambda: self.now)
+        self.pool = NS(
+            get_all_bots=lambda: [self.bot],
+            radio=NS(jukebox=None),
+            i18n=get_i18n(),
+            song_select_cooldown=NS(get_bucket=lambda inter: NS(update_rate_limit=lambda: None)),
+        )
+        self.bot.pool = self.pool
+        self.service = self.pool.player_control = PlayerControlService(self.pool, now=lambda: self.now)
 
     def member(self, uid):
         perms = NS(administrator=False, manage_guild=False, manage_channels=uid in self.staff, move_members=False)
@@ -122,3 +147,22 @@ class World:
         self.channel.members.remove(member)
         self.channel.voice_states.pop(uid, None)
         member.voice = None
+
+    def inter(self, uid, **extra):
+        """O comando da pessoa ``uid`` neste servidor, visto pelo bot que toca."""
+        response = NS(is_done=lambda: False, defer=AsyncMock(), edit_message=AsyncMock())
+        fields = dict(author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot, music_bot=self.bot)
+        fields.update(music_guild=self.guild, channel=NS(id=3), channel_id=3, send=AsyncMock(), response=response)
+        return NS(**(fields | extra))
+
+    def cog(self, mixin):
+        """O mixin do cog de música com as mensagens gravadas em ``cog.said`` (a segunda linha de cada resposta)."""
+        cog = mixin.__new__(mixin)
+        cog.bot = NS(pool=self.pool, user=self.bot.user, music=self.bot.music, get_color=lambda *_: 0)
+        cog.said = []
+
+        async def say(inter, txt, emoji="", **_):
+            cog.said.append(txt[1] if isinstance(txt, list) else txt)
+
+        cog.interaction_message, cog.is_jukebox_channel = say, AsyncMock(return_value=False)
+        return cog

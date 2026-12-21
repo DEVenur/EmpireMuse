@@ -892,6 +892,14 @@
   "legacy.skip.voted_log": "voted to skip the current song (votes: {votes} of {needed}).",
   "legacy.skip.voted": "{user} voted to skip the current song (votes: {votes} of {needed}).",
   "legacy.skip.vote_passed": "The vote passed: skipping the song.",
+  "legacy.skip.voted_back": "{user} voted to go back to the previous song (votes: {votes} of {needed}).",
+  "legacy.skip.voted_back_log": "voted to go back to the previous song (votes: {votes} of {needed}).",
+  "legacy.skip.voted_stop": "{user} voted to stop the player (votes: {votes} of {needed}).",
+  "legacy.skip.voted_stop_log": "voted to stop the player (votes: {votes} of {needed}).",
+  "legacy.skip.already_voted_back": "**You have already voted to go back to the previous song.**",
+  "legacy.skip.already_voted_stop": "**You have already voted to stop the player.**",
+  "legacy.skip.vote_passed_back": "The vote passed: going back to the previous song.",
+  "legacy.skip.vote_passed_stop": "The vote passed: stopping the player.",
   "legacy.skip.song": "⏭️ **⠂{user} skipped the song:\n╰{link}**{controller}",
   "legacy.skip.to_song": "⤵️ **⠂{user} skipped to the song:**\n╰{link}{controller}",
   "legacy.tracks.mix_needs_lastfm": "**Mix/recommendations aren't supported right now because Last.fm hasn't been configured on my side.**",
@@ -1494,5 +1502,9 @@
   "skin.unchanged": "No skin settings were changed.",
   "skin.custom_rejected_one": "{count} custom skin of this server is in an incompatible format and was ignored.",
   "skin.custom_rejected_other": "{count} custom skins of this server are in an incompatible format and were ignored.",
-  "skin.command_log": "{mention} changed the player skin."
+  "skin.command_log": "{mention} changed the player skin.",
+  "player.control.busy": "**Another player action is in progress.** Try again in a moment.",
+  "player.control.track_changed": "**The song changed before your request.** Check the player and try again.",
+  "player.control.bot_unavailable": "**I'm reconnecting to Discord.** Try again in a moment.",
+  "player.control.refused": "**That can't be done right now.**"
 }

@@ -84,6 +84,9 @@ class LavalinkPlayer(
         self.dj: set = set()  # a promoção automática de quem agiu numa call sem DJ
         self.named_dj: set = set()  # os nomeados por ``/add_dj``: DJ de verdade (núcleo 4b)
         self.control_lock = asyncio.Lock()  # toda ação de uma pessoa roda sob ele; sempre antes do ``radio_lock``
+        self.settle_pending = (
+            False  # uma mudança na call chegou com o ``control_lock`` ocupado: quem o segura refaz a conta
+        )
         # Modo rádio da Jukebox (T-434 J2a): só memória, nunca gravado. NUNCA ``radio_id`` (esse é o player da rádio 24 h, §0.1).
         self.radio_mode: Any = None  # ``jukebox_radio.RadioMode`` enquanto toca o ao vivo
         self.station: Any = None  # ``jukebox_station.ActiveStation`` com a estação da Jukebox ligada (J2b; nunca junto com ``radio_mode``)

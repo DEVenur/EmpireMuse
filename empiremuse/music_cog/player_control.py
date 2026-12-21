@@ -1,0 +1,146 @@
+"""Os comandos e botões do player diante do ``PlayerControlService``: quem age (``Actor``), as respostas de voto e a recusa
+transformada no erro que o comando já mostrava. Nada aqui decide quem pode: isso é do serviço (tabela I1b do contrato)."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Callable, Optional
+
+import disnake
+from disnake.ext import commands
+
+from empiremuse.player.results import Actor, Done, Refused, Result, Voted
+from empiremuse.utils.music.checks import get_available_bots_info
+from empiremuse.utils.music.converters import time_format
+from empiremuse.utils.music.errors import DiffVoiceChannel, GenericError, NoPlayer, NoSource, NoVoice, NotDJorStaff
+
+logger = logging.getLogger(__name__)
+
+Translate = Callable[..., str]
+
+VOTE_LINES = {
+    "skip": ("legacy.skip.voted_log", "legacy.skip.voted"),
+    "back": ("legacy.skip.voted_back_log", "legacy.skip.voted_back"),
+    "stop": ("legacy.skip.voted_stop_log", "legacy.skip.voted_stop"),
+}
+ALREADY_VOTED = {
+    "skip": "legacy.skip.already_voted",
+    "back": "legacy.skip.already_voted_back",
+    "stop": "legacy.skip.already_voted_stop",
+}
+VOTE_PASSED = {
+    "skip": "legacy.skip.vote_passed",
+    "back": "legacy.skip.vote_passed_back",
+    "stop": "legacy.skip.vote_passed_stop",
+}
+UNCHANGED = {
+    "already_paused": "playback.pause.already",
+    "not_paused": "playback.resume.not_paused",
+    "loop_active": "playback.loop.already_active",
+}
+SIMPLE = {
+    "not_seekable": "playback.seek.livestream",
+    "radio_active": "jukebox.radio.loop_refused",
+    "out_of_range": "playback.volume.out_of_range",
+    "track_changed": "player.control.track_changed",
+    "queue_changed": "player.control.track_changed",
+    "bot_unavailable": "player.control.bot_unavailable",
+}
+
+
+def actor_of(inter: Any) -> Actor:
+    surface = "button" if isinstance(inter, disnake.MessageInteraction) else "command"
+    return Actor(inter.author.id, surface, inter.guild_id)
+
+
+def control_of(cog: Any) -> Any:
+    return cog.bot.pool.player_control
+
+
+def vote_lines(tr: Translate, voted: Voted, mention: str) -> list[str]:
+    log_key, key = VOTE_LINES[voted.action]
+    count = {"votes": voted.votes, "needed": voted.needed}
+    return [tr(log_key, **count), tr(key, user=mention, **count)]
+
+
+def _busy(tr: Translate, reason: Optional[str]) -> Exception:
+    if reason == "loading":
+        return GenericError(tr("legacy.checks.queue_loading"))
+    if reason == "in_flight":
+        return commands.MaxConcurrencyReached(1, commands.BucketType.member)
+    return GenericError(tr("player.control.busy"))
+
+
+def _cooldown(tr: Translate, fields: dict, mention: str) -> Exception:
+    retry = fields.get("retry_after", 1)
+    if fields.get("reason") == "youtube":
+        return GenericError(
+            tr("legacy.checks.youtube_cooldown", user=mention, time=time_format(retry * 1000, use_names=True))
+        )
+    cooldown = commands.Cooldown(fields.get("rate", 1), fields.get("per", 1))
+    return commands.CommandOnCooldown(cooldown, retry, commands.BucketType.member)
+
+
+def _restricted(tr: Translate, inter: Any) -> Exception:
+    """A mesma recusa do modo restrito de hoje, com os outros bots livres para chamar."""
+    if inter is None:
+        return GenericError(tr("legacy.checks.restrict_mode"))
+    txt, components = get_available_bots_info(inter.bot.pool, inter.guild_id, inter.author)
+    return GenericError(tr("legacy.checks.restrict_mode") + txt, components=components)
+
+
+def refusal(tr: Translate, refused: Refused, *, action: str = "skip", inter: Any = None) -> Exception:
+    """O erro que o comando mostrava para cada recusa do serviço (o tratador de erros escreve o texto)."""
+    code, fields = refused.code, refused.fields
+    reason = fields.get("reason")
+    mention = inter.author.mention if inter is not None else ""
+    if code == "not_in_voice":
+        return NoVoice()
+    if code == "no_player":
+        return NoPlayer()
+    if code in ("other_call", "ambiguous_call"):
+        return DiffVoiceChannel()
+    if code == "nothing_playing":
+        return GenericError(tr("legacy.queue.no_played")) if reason == "no_previous" else NoSource()
+    if code == "forbidden" and reason == "not_eligible":
+        return GenericError(tr("jukebox.radio.vote.not_eligible"))
+    if code == "forbidden" and reason == "restricted":
+        return _restricted(tr, inter)
+    if code == "forbidden":
+        return NotDJorStaff()
+    if code == "busy":
+        return _busy(tr, reason)
+    if code == "stage_locked":
+        remaining = fields.get("retry_after", 1)
+        return GenericError(tr("legacy.checks.status_lock", time=time_format(remaining * 1000, use_names=True)))
+    if code == "cooldown":
+        return _cooldown(tr, fields, mention)
+    if code == "already_voted":
+        return GenericError(tr(VOTE_PASSED[action] if reason == "closed" else ALREADY_VOTED[action]))
+    if code == "unchanged" and reason in UNCHANGED:
+        return GenericError(tr(UNCHANGED[reason]))
+    if code in SIMPLE:
+        return GenericError(tr(SIMPLE[code]))
+    return GenericError(tr("player.control.refused"))
+
+
+async def finish(inter: Any, player: Any, result: Result, *, action: str = "skip") -> None:
+    """Depois do serviço: a recusa vira o erro de hoje; quem entrou na lista de DJ (call sem DJ) ganha o aviso de hoje."""
+    if isinstance(result, Refused):
+        raise refusal(player.tr, result, action=action, inter=inter)
+    if isinstance(result, Done) and result.dj_granted:
+        await post_dj_granted(inter, player)
+
+
+async def post_dj_granted(inter: Any, player: Any) -> None:
+    try:
+        bot = inter.music_bot
+        channel = bot.get_channel(inter.channel.id)
+    except AttributeError:
+        channel = inter.channel
+    voice = getattr(player.guild.me, "voice", None)
+    text = player.tr("legacy.checks.dj_added", user=inter.author.mention, channel=getattr(voice.channel, "id", ""))
+    try:
+        await channel.send(embed=disnake.Embed(description=text, color=player.bot.get_color()), delete_after=10)
+    except (AttributeError, disnake.HTTPException) as error:
+        logger.debug("Aviso de DJ não enviado: %s", type(error).__name__)

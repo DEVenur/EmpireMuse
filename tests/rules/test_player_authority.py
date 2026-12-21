@@ -8,6 +8,7 @@ from empiremuse.player.authority import (
     Standing,
     control_power,
     end_door,
+    may_name_dj,
     real_dj,
     seek_door,
 )
@@ -33,6 +34,17 @@ ACTORS = {
 )
 def test_real_dj_never_counts_who_started_the_player_or_the_automatic_list(who, expected):
     assert real_dj(ACTORS[who]) is expected
+
+
+@pytest.mark.critical
+@pytest.mark.parametrize(
+    ("who", "expected"),
+    [("real_dj", True), ("staff", True), ("move_members", True)]
+    + [(who, False) for who in ("named", "requester", "creator", "self_promoted", "nobody")],
+)
+def test_who_may_name_or_remove_djs(who, expected):
+    """``/add_dj`` e ``/remove_dj``: staff, mover membros ou o cargo DJ; nem quem foi nomeado nem quem começou o player."""
+    assert may_name_dj(ACTORS[who]) is expected
 
 
 # Cada porta do núcleo 4b, por ator: skip, back, stop com músicas de outros, stop sem elas, jump.

@@ -5,14 +5,16 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.i18n import localized
+from empiremuse.music_cog.player_control import actor_of, control_of, finish, vote_lines
+from empiremuse.player.results import Done, Result, Voted
 from empiremuse.rules.i18n import fit
 from empiremuse.utils.music.checks import (
     check_voice,
     has_source,
     is_dj,
     check_pool_bots,
-    check_stage_topic,
     check_queue_loading,
+    has_perm,
 )
 from empiremuse.utils.music.converters import time_format, string_to_seconds, percentage, md_link
 from empiremuse.utils.music.errors import (
@@ -24,7 +26,6 @@ from empiremuse.utils.music.interactions import (
 from empiremuse.utils.music.models import (
     LavalinkPlayer,
 )
-from empiremuse.utils.music.models.event_steps import store_network_resume_position
 from empiremuse.utils.others import (
     CustomContext,
     pool_command,
@@ -38,7 +39,6 @@ class PlaybackControlsMixin:
 
     volume_mc = commands.MaxConcurrency(1, per=commands.BucketType.member, wait=False)
 
-    @is_dj()
     @has_source()
     @check_voice()
     @pool_command(
@@ -55,7 +55,6 @@ class PlaybackControlsMixin:
 
         await self.volume.callback(self=self, inter=ctx, value=int(level))
 
-    @is_dj()
     @has_source()
     @check_voice()
     @commands.slash_command(
@@ -109,10 +108,8 @@ class PlaybackControlsMixin:
 
             value = view.volume
 
-        elif not 4 < value < 151:
-            raise GenericError(tr("playback.volume.out_of_range"))
-
-        await player.set_volume(value)
+        # o intervalo do volume fica no comando (exceção da tabela I1b); a regra de DJ é do serviço
+        await finish(inter, player, await control_of(self).volume(actor_of(inter), value))
 
         txt = [
             tr("playback.volume.log", value=value),
@@ -120,32 +117,15 @@ class PlaybackControlsMixin:
         ]
         await self.interaction_message(inter, txt, emoji="🔊")
 
-    pause_resume_cd = commands.CooldownMapping.from_cooldown(2, 7, commands.BucketType.member)
-
-    pause_resume_mc = commands.MaxConcurrency(1, per=commands.BucketType.member, wait=False)
-
-    @is_dj()
     @has_source()
     @check_voice()
-    @pool_command(
-        name="pause",
-        aliases=["pausar"],
-        only_voiced=True,
-        cooldown=pause_resume_cd,
-        max_concurrency=pause_resume_mc,
-    )
+    @pool_command(name="pause", aliases=["pausar"], only_voiced=True)
     async def pause_legacy(self, ctx: CustomContext):
         await self.pause.callback(self=self, inter=ctx)
 
-    @is_dj()
     @has_source()
     @check_voice()
-    @commands.slash_command(
-        description=localized("cmd.pause.description"),
-        extras={"only_voiced": True},
-        cooldown=pause_resume_cd,
-        max_concurrency=pause_resume_mc,
-    )
+    @commands.slash_command(description=localized("cmd.pause.description"), extras={"only_voiced": True})
     @commands.contexts(guild=True)
     async def pause(self, inter: disnake.ApplicationCommandInteraction):
         try:
@@ -156,38 +136,22 @@ class PlaybackControlsMixin:
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
-        if player.paused:
-            raise GenericError(tr("playback.pause.already"))
-
-        await player.set_pause(True)
+        await finish(inter, player, await control_of(self).pause(actor_of(inter)))
 
         txt = [tr("playback.pause.log"), tr("playback.pause.done", mention=inter.author.mention)]
 
         await self.interaction_message(inter, txt, rpc_update=True, emoji="⏸️")
         await player.update_stage_topic()
 
-    @is_dj()
     @has_source()
     @check_voice()
-    @pool_command(
-        name="resume",
-        aliases=["unpause", "retomar"],
-        only_voiced=True,
-        cooldown=pause_resume_cd,
-        max_concurrency=pause_resume_mc,
-    )
+    @pool_command(name="resume", aliases=["unpause", "retomar"], only_voiced=True)
     async def resume_legacy(self, ctx: CustomContext):
         await self.resume.callback(self=self, inter=ctx)
 
-    @is_dj()
     @has_source()
     @check_voice()
-    @commands.slash_command(
-        description=localized("cmd.resume.description"),
-        extras={"only_voiced": True},
-        cooldown=pause_resume_cd,
-        max_concurrency=pause_resume_mc,
-    )
+    @commands.slash_command(description=localized("cmd.resume.description"), extras={"only_voiced": True})
     @commands.contexts(guild=True)
     async def resume(self, inter: disnake.ApplicationCommandInteraction):
         try:
@@ -198,49 +162,24 @@ class PlaybackControlsMixin:
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
-        if not player.paused:
-            raise GenericError(tr("playback.resume.not_paused"))
-
-        await player.set_pause(False)
-        if getattr(player, "radio_mode", None) is not None:
-            await self.bot.pool.radio.jukebox.resume_live(
-                player
-            )  # A6: ao retomar, toca o ao vivo DE AGORA, não o que ficou no buffer
+        # no modo rádio o serviço retoma o ao vivo de agora, não o que ficou no buffer (A6)
+        await finish(inter, player, await control_of(self).resume(actor_of(inter)))
 
         txt = [tr("playback.resume.log"), tr("playback.resume.done", mention=inter.author.mention)]
         await self.interaction_message(inter, txt, rpc_update=True, emoji="▶️")
         await player.update_stage_topic()
 
-    seek_cd = commands.CooldownMapping.from_cooldown(2, 10, commands.BucketType.member)
-
-    seek_mc = commands.MaxConcurrency(1, per=commands.BucketType.member, wait=False)
-
-    @check_stage_topic()
-    @is_dj()
     @check_queue_loading()
     @has_source()
     @check_voice()
-    @pool_command(
-        name="seek",
-        aliases=["sk"],
-        only_voiced=True,
-        cooldown=seek_cd,
-        max_concurrency=seek_mc,
-    )
+    @pool_command(name="seek", aliases=["sk"], only_voiced=True)
     async def seek_legacy(self, ctx: CustomContext, *, position: str):
         await self.seek.callback(self=self, inter=ctx, position=position)
 
-    @check_stage_topic()
-    @is_dj()
     @check_queue_loading()
     @has_source()
     @check_voice()
-    @commands.slash_command(
-        description=localized("cmd.seek.description"),
-        extras={"only_voiced": True},
-        cooldown=seek_cd,
-        max_concurrency=seek_mc,
-    )
+    @commands.slash_command(description=localized("cmd.seek.description"), extras={"only_voiced": True})
     @commands.contexts(guild=True)
     async def seek(
         self,
@@ -257,9 +196,6 @@ class PlaybackControlsMixin:
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
-        if player.current.is_stream:
-            raise GenericError(tr("playback.seek.livestream"))
-
         position = position.split(" | ")[0].replace(" ", ":")
 
         seconds = string_to_seconds(position)
@@ -267,14 +203,17 @@ class PlaybackControlsMixin:
         if seconds is None:
             raise GenericError(tr("playback.seek.invalid_time"))
 
-        milliseconds = seconds * 1000
+        async def announce_vote(result: Result) -> None:
+            if isinstance(result, Voted):  # perto do fim é um voto para pular (núcleo 4b)
+                await self.interaction_message(inter, vote_lines(player.tr, result, inter.author.mention), emoji="✋")
 
-        if milliseconds < 0:
-            milliseconds = 0
+        result = await control_of(self).seek(actor_of(inter), seconds * 1000, announce=announce_vote)
+        await finish(inter, player, result)
+        if not isinstance(result, Done):
+            return
 
-        if milliseconds > player.position:
-            emoji = "⏩"
-
+        milliseconds, emoji = result.fields["position_ms"], "⏩" if result.fields["forward"] else "⏪"
+        if result.fields["forward"]:
             txt = [
                 tr("playback.seek.forward_log", time=time_format(milliseconds)),
                 tr(
@@ -284,22 +223,13 @@ class PlaybackControlsMixin:
                     time=time_format(milliseconds),
                 ),
             ]
-
         else:
-            emoji = "⏪"
-
             txt = [
                 tr("playback.seek.back_log", time=time_format(milliseconds)),
                 tr(
                     "playback.seek.back_done", emoji=emoji, mention=inter.author.mention, time=time_format(milliseconds)
                 ),
             ]
-
-        if not store_network_resume_position(player, milliseconds):  # na pausa por rede não há faixa no nó
-            await player.seek(milliseconds)
-
-        if player.paused:
-            await player.set_pause(False)
 
         await self.interaction_message(inter, txt, emoji=emoji)
 
@@ -348,19 +278,14 @@ class PlaybackControlsMixin:
 
         return seeks
 
+    # o modo de repetição passa pelo serviço; o intervalo e a espera do menu ficam no prefixo, que também leva ao loop_amount
     loop_cd = commands.CooldownMapping.from_cooldown(3, 5, commands.BucketType.member)
 
     loop_mc = commands.MaxConcurrency(1, per=commands.BucketType.member, wait=False)
 
-    @is_dj()
     @has_source()
     @check_voice()
-    @pool_command(
-        aliases=["repetir"],
-        only_voiced=True,
-        cooldown=loop_cd,
-        max_concurrency=loop_mc,
-    )
+    @pool_command(aliases=["repetir"], only_voiced=True, cooldown=loop_cd, max_concurrency=loop_mc)
     async def loop(self, ctx: CustomContext, mode: str = None):
         tr = await self.bot.pool.i18n.for_guild(ctx.guild)
         if not mode:
@@ -401,6 +326,7 @@ class PlaybackControlsMixin:
             if len(mode) > 2 or int(mode) > 10:
                 raise GenericError(tr("playback.loop.invalid_amount", mode=mode))
 
+            await has_perm(ctx)  # a mesma regra de DJ do /loop_amount, que não passa pelo serviço
             await self.loop_amount.callback(self=self, inter=ctx, value=int(mode))
             return
 
@@ -409,15 +335,9 @@ class PlaybackControlsMixin:
 
         await self.loop_mode.callback(self=self, inter=ctx, mode=mode)
 
-    @is_dj()
     @has_source()
     @check_voice()
-    @commands.slash_command(
-        description=localized("cmd.loop_mode.description"),
-        extras={"only_voiced": True},
-        cooldown=loop_cd,
-        max_concurrency=loop_mc,
-    )
+    @commands.slash_command(description=localized("cmd.loop_mode.description"), extras={"only_voiced": True})
     @commands.contexts(guild=True)
     async def loop_mode(
         self,
@@ -438,35 +358,26 @@ class PlaybackControlsMixin:
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
-        if getattr(player, "radio_mode", None) is not None:
-            raise GenericError(player.tr("jukebox.radio.loop_refused"))  # o ao vivo não tem fim (A6)
         tr = await self.bot.pool.i18n.for_guild(inter.guild)
 
-        if mode == player.loop:
-            raise GenericError(tr("playback.loop.already_active"))
+        # no modo rádio o serviço recusa: o ao vivo não tem fim (A6)
+        await finish(inter, player, await control_of(self).loop(actor_of(inter), mode))
 
         if mode == "off":
-            mode = False
-            player.current.info["extra"]["track_loops"] = 0
             emoji = "⭕"
             txt = [tr("playback.loop.off_log"), tr("playback.loop.off_done", emoji=emoji, mention=inter.author.mention)]
-
         elif mode == "current":
-            player.current.info["extra"]["track_loops"] = 0
             emoji = "🔂"
             txt = [
                 tr("playback.loop.current_log"),
                 tr("playback.loop.current_done", emoji=emoji, mention=inter.author.mention),
             ]
-
         else:  # queue
             emoji = "🔁"
             txt = [
                 tr("playback.loop.queue_log"),
                 tr("playback.loop.queue_done", emoji=emoji, mention=inter.author.mention),
             ]
-
-        player.loop = mode
 
         bot.loop.create_task(player.process_rpc())
 

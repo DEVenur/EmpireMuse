@@ -229,3 +229,32 @@ async def test_named_djs_survive_a_restart_and_an_old_session_loads_none(monkeyp
     old = sessao_minima()
     old.pop("named_dj", None)
     assert session.validate_session(old)["named_dj"] == []
+
+
+@pytest.mark.critical
+@pytest.mark.parametrize(
+    ("who", "expected"),
+    [("staff", "done"), ("movers", "done"), ("dj_role", "done")]
+    + [(who, "refused:forbidden:not_dj") for who in ("named", "creator", "self_promoted", "nobody")],
+)
+async def test_who_may_name_djs_and_add_writes_only_the_named_list(who, expected):
+    world = World(people=3, **({who: {1}} if who in ("staff", "movers", "dj_role") else {}))
+    if who == "named":
+        world.player.named_dj.add(1)
+    if who == "creator":
+        world.player.player_creator = 1
+    if who == "self_promoted":
+        world.player.dj.add(1)
+    result = await world.service.name_dj(ME, 3, add=True)
+    assert kind(result) == expected
+    assert (3 in world.player.named_dj) is (expected == "done") and 3 not in world.player.dj
+
+
+@pytest.mark.critical
+async def test_remove_dj_takes_the_person_out_of_both_lists():
+    world = World(people=3, staff={1})
+    world.player.named_dj.add(3)
+    world.player.dj.update({2, 3})
+    assert isinstance(await world.service.name_dj(ME, 3, add=False), Done)
+    assert world.player.named_dj == set() and world.player.dj == {2}
+    assert kind(await world.service.name_dj(ME, 3, add=False)) == "refused:unchanged:not_named"

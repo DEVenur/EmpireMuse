@@ -906,6 +906,14 @@
   "legacy.skip.voted_log": "votou para pular a música atual (votos: {votes} de {needed}).",
   "legacy.skip.voted": "{user} votou para pular a música atual (votos: {votes} de {needed}).",
   "legacy.skip.vote_passed": "A votação passou: pulando a música.",
+  "legacy.skip.voted_back": "{user} votou para voltar para a música anterior (votos: {votes} de {needed}).",
+  "legacy.skip.voted_back_log": "votou para voltar para a música anterior (votos: {votes} de {needed}).",
+  "legacy.skip.voted_stop": "{user} votou para parar o player (votos: {votes} de {needed}).",
+  "legacy.skip.voted_stop_log": "votou para parar o player (votos: {votes} de {needed}).",
+  "legacy.skip.already_voted_back": "**Você já votou para voltar para a música anterior.**",
+  "legacy.skip.already_voted_stop": "**Você já votou para parar o player.**",
+  "legacy.skip.vote_passed_back": "A votação passou: voltando para a música anterior.",
+  "legacy.skip.vote_passed_stop": "A votação passou: parando o player.",
   "legacy.skip.song": "⏭️ **⠂{user} pulou a música:\n╰{link}**{controller}",
   "legacy.skip.to_song": "⤵️ **⠂{user} pulou para a música:**\n╰{link}{controller}",
   "legacy.tracks.mix_needs_lastfm": "**No momento não há suporte a mix/recomendações devido o Last.fm não ter sido configurado na minha estrutura.**",
@@ -1512,5 +1520,9 @@
   "skin.custom_rejected_one": "{count} skin personalizada do servidor está num formato incompatível e foi ignorada.",
   "skin.custom_rejected_other": "{count} skins personalizadas do servidor estão num formato incompatível e foram ignoradas.",
   "skin.custom_rejected_many": "{count} skins personalizadas do servidor estão num formato incompatível e foram ignoradas.",
-  "skin.command_log": "{mention} alterou a skin do player."
+  "skin.command_log": "{mention} alterou a skin do player.",
+  "player.control.busy": "**Outra ação no player está em andamento.** Tente de novo em instantes.",
+  "player.control.track_changed": "**A música mudou antes do seu pedido.** Confira o player e tente de novo.",
+  "player.control.bot_unavailable": "**Estou me reconectando ao Discord.** Tente de novo em instantes.",
+  "player.control.refused": "**Não foi possível fazer isso agora.**"
 }

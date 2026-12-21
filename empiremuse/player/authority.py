@@ -53,6 +53,12 @@ def real_dj(standing: Standing) -> bool:
     return standing.staff or standing.move_members or standing.dj_role or standing.named
 
 
+def may_name_dj(standing: Standing) -> bool:
+    """Quem nomeia ou tira DJs (``/add_dj`` e ``/remove_dj``): staff, mover membros ou o cargo DJ. Nem quem foi nomeado nem quem
+    começou o player nomeiam outros."""
+    return standing.staff or standing.move_members or standing.dj_role
+
+
 def control_power(standing: Standing, *, call_has_dj: bool) -> Power:
     """A regra de DJ: fora do modo restrito, todos na call passam. ``would_promote``: ninguém na call tem poder de DJ, então quem
     agir entra em ``player.dj``, mas só depois de uma ação aceita (quem só lê nunca é promovido)."""

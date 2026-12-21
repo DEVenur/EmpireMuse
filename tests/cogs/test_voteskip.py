@@ -1,7 +1,6 @@
 """``/voteskip`` e a recontagem quando alguém sai, entra ou ensurdece: o comando e o ``track_end`` de verdade, com call e player falsos."""
 
 import asyncio
-from collections import deque
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -9,76 +8,58 @@ import disnake
 import pytest
 
 from empiremuse.cogs.music import Music
-from empiremuse.i18n.service import get_i18n
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models.player_events import PlayerEventsMixin
+from tests.support.player_world import Player as WorldPlayer
+from tests.support.player_world import World
 
 
 def song(uid="a", **extra):
     info = {"extra": {"track_loops": extra.pop("loops", 0)}}
-    track = NS(unique_id=uid, info=info, is_stream=False, duration=200_000, autoplay=False, **extra)
+    track = NS(unique_id=uid, info=info, is_stream=False, duration=200_000, autoplay=False, requester=1, **extra)
     track.track_loops = info["extra"]["track_loops"]
     return track
 
 
-class Player(PlayerEventsMixin):
-    def __init__(self, guild, current, queue=(), loop=False):
-        self.guild, self.current, self.last_track, self.queue = guild, current, current, deque(queue)
-        self.votes, self.loop, self.locked, self.is_closing = SongVotes(), loop, False, False
-        self.is_previows_music, self.played, self.ignore_np_once = False, deque(), False
-        self.tr, self.logs, self.nexts = get_i18n().for_locale("pt-BR"), [], 0
+class Player(PlayerEventsMixin, WorldPlayer):
+    """O player da call falsa com o ``track_end`` de verdade (repetição, voltas e histórico)."""
 
-    def set_command_log(self, text="", emoji="", controller=False):
-        self.logs.append(text)
+    nexts = 0
 
-    async def process_next(self, inter=None):
+    async def process_next(self, inter=None, force_np=False):
         self.nexts += 1
         self.current = self.last_track = self.queue.popleft() if self.queue else None
 
 
 class Call:
-    """A call com ``people`` pessoas (ids 1, 2, …), o bot que toca e o cog."""
+    """A call com ``people`` pessoas (ids 1, 2, …), o bot que toca, o serviço e o cog."""
 
-    def __init__(self, monkeypatch, people, **player):
+    def __init__(self, monkeypatch, people, current=None, queue=None, loop=False):
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-        self.channel = NS(id=50, members=[])
-        self.guild = NS(id=1, me=NS(voice=NS(channel=self.channel)), preferred_locale=None)
-        self.people = {i: self._member(i) for i in range(1, people + 1)}
-        self.channel.members = list(self.people.values())
-        self.player = Player(self.guild, **({"current": song("a"), "queue": [song("b"), song("c")]} | player))
-        self.bot = NS(
-            user=NS(id=900),
-            music=NS(players={1: self.player}),
-            config={"VOTE_SKIP_AMOUNT": 3},
-            pool=NS(i18n=get_i18n()),
-            get_color=lambda *_: 0,
-        )
-        self.cog = Music.__new__(Music)
-        self.cog.bot, self.said = self.bot, []
-        monkeypatch.setattr(Music, "interaction_message", self._say)
+        queue = [song("b"), song("c")] if queue is None else queue
+        self.world = World(people, current=None, queue=queue, player=Player, loop=loop)
+        self.player, self.channel, self.guild = self.world.player, self.world.channel, self.world.guild
+        self.player.current = self.player.last_track = current or song("a")
+        self.people, self.bot = self.world.people, self.world.bot
+        self.cog = self.world.cog(Music)
+        self.said, self.say = self.cog.said, self.cog.interaction_message
 
-    def _member(self, uid, deaf=False):
-        voice = NS(channel=self.channel, self_deaf=deaf, deaf=False)
-        return NS(id=uid, bot=False, voice=voice, mention=f"<@{uid}>", guild=self.guild)
-
-    async def _say(self, inter, txt, emoji="", **_):
-        self.said.append(txt[1])
+    def answer(self, reply):
+        """O que acontece enquanto o bot responde ao voto."""
+        self.cog.interaction_message = reply
 
     async def vote(self, uid):
-        inter = NS(author=self.people[uid], guild_id=1, guild=self.guild, bot=self.bot)
-        await Music.voteskip.callback(self.cog, inter)
+        await Music.voteskip.callback(self.cog, self.world.inter(uid))
 
     async def change(self, uid, *, deaf=None, leave=False):
         member = self.people[uid]
         before = NS(**vars(member.voice))
         if leave:
-            self.channel.members.remove(member)
+            self.world.leave(uid)
             member.voice = NS(channel=None, self_deaf=False, deaf=False)
         else:
-            if member not in self.channel.members:
-                self.channel.members.append(member)  # voltou para a call
-            member.voice = NS(channel=self.channel, self_deaf=deaf, deaf=False)
+            self.world.join(uid, deaf=bool(deaf))  # voltou para a call ou mudou o áudio
         await self.cog.skip_vote_recount(member, before, member.voice)
 
 
@@ -154,14 +135,18 @@ async def test_refused_votes_say_why_and_change_nothing(monkeypatch):
 @pytest.mark.critical
 @pytest.mark.asyncio
 async def test_a_vote_during_the_answer_of_the_winning_one_does_not_skip_the_next_song(monkeypatch):
+    give_way = asyncio.sleep  # o Call troca o sleep; este deixa o outro voto começar
     call = Call(monkeypatch, people=2)
+    late = []
 
-    async def late_vote(_, inter, txt, emoji="", **__):
-        with pytest.raises(GenericError, match="passou"):
-            await call.vote(2)
+    async def late_vote(inter, txt, emoji="", **__):  # o voto da pessoa 2 chega enquanto o bot responde ao que passou
+        late.append(asyncio.ensure_future(call.vote(2)))
+        await give_way(0)
 
-    monkeypatch.setattr(Music, "interaction_message", late_vote)
+    call.answer(late_vote)
     await call.vote(1)
+    with pytest.raises(GenericError, match="A música mudou"):
+        await late[0]
     assert call.player.nexts == 1 and call.player.current.unique_id == "b"
 
 
@@ -178,7 +163,7 @@ async def test_the_song_that_passed_is_the_one_skipped_even_if_the_answer_fails_
             raise failure
         call.player.current = song("outra")  # a música terminou sozinha enquanto o bot respondia
 
-    monkeypatch.setattr(Music, "interaction_message", answer)
+    call.answer(answer)
     if failure is None:
         await call.vote(1)
     else:
@@ -246,7 +231,7 @@ async def test_a_vote_that_passes_while_the_player_fails_is_applied_when_the_son
     async def fails(*_, **__):
         call.player.current, call.player.locked = None, True
 
-    monkeypatch.setattr(Music, "interaction_message", fails)
+    call.answer(fails)
     await call.vote(1)
     assert call.player.nexts == 0
     call.player.current, call.player.locked = voted, False
@@ -263,7 +248,7 @@ async def test_a_song_voted_out_in_its_last_second_does_not_repeat(monkeypatch):
     async def ending(*_, **__):
         call.player.locked = True
 
-    monkeypatch.setattr(Music, "interaction_message", ending)
+    call.answer(ending)
     await call.vote(1)
     assert (call.player.loop, current.info["extra"]["track_loops"], call.player.nexts) == (False, 0, 0)
 
@@ -277,7 +262,7 @@ async def test_a_song_that_ends_while_its_vote_is_answered_does_not_start_again(
         await call.player.track_end()  # o fim natural, com a repetição ligada quando o voto chegou
         await call.player.process_next()
 
-    monkeypatch.setattr(Music, "interaction_message", ends)
+    call.answer(ends)
     await call.vote(1)
     assert call.player.current.unique_id == "b" and call.player.nexts == 1
     assert [t.unique_id for t in call.player.queue] == ["c"]
@@ -294,10 +279,10 @@ async def test_a_vote_that_lost_its_quorum_during_the_answer_does_not_skip(monke
         await call.change(1, deaf=False)
         await call.cog.skip_vote_on_start(call.player)
 
-    monkeypatch.setattr(Music, "interaction_message", recovers)
+    call.answer(recovers)
     await call.vote(2)
     assert call.player.nexts == 0 and {b.user_id for b in call.player.votes.ballots} == {2}
-    monkeypatch.setattr(Music, "interaction_message", call._say)
+    call.answer(call.say)
     await call.vote(3)
     assert call.player.nexts == 1 and call.player.current.unique_id == "b"
 
@@ -311,7 +296,7 @@ async def test_a_voter_who_left_during_the_answer_is_not_counted_before_the_call
     async def leaves(*_, **__):  # a pessoa já saiu da call, mas o evento de voz ainda não foi tratado
         call.channel.members.remove(call.people[1])
 
-    monkeypatch.setattr(Music, "interaction_message", leaves)
+    call.answer(leaves)
     await call.vote(2)
     assert call.player.nexts == 0 and {b.user_id for b in call.player.votes.ballots} == {2}
 
@@ -320,7 +305,8 @@ async def test_a_voter_who_left_during_the_answer_is_not_counted_before_the_call
 @pytest.mark.asyncio
 async def test_the_answers_use_the_language_already_loaded(monkeypatch):
     call = Call(monkeypatch, people=4)
-    call.bot.pool = NS(i18n=NS(for_guild=AsyncMock(side_effect=AssertionError("esperou o idioma no banco"))))
+    waits = NS(for_guild=AsyncMock(side_effect=AssertionError("esperou o idioma no banco")))
+    call.cog.bot.pool = NS(i18n=waits, player_control=call.world.service)
     await call.vote(1)
     with pytest.raises(GenericError, match="já votou"):
         await call.vote(1)

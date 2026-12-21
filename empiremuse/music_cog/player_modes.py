@@ -4,6 +4,8 @@ import disnake
 from disnake.ext import commands
 
 from empiremuse.i18n import localized
+from empiremuse.music_cog.player_control import actor_of, control_of, finish
+from empiremuse.player.results import Result
 from empiremuse.utils.music.jukebox_ui import server_station_md
 from empiremuse.utils.music.checks import (
     check_voice,
@@ -68,19 +70,9 @@ class PlayerModesMixin:
 
         await self.interaction_message(inter, text, emoji=msg[1])
 
-    autoplay_cd = commands.CooldownMapping.from_cooldown(2, 15, commands.BucketType.member)
-
-    autoplay_mc = commands.MaxConcurrency(1, per=commands.BucketType.member, wait=False)
-
     @has_player()
     @check_voice()
-    @pool_command(
-        name="autoplay",
-        aliases=["ap"],
-        only_voiced=True,
-        cooldown=autoplay_cd,
-        max_concurrency=autoplay_mc,
-    )
+    @pool_command(name="autoplay", aliases=["ap"], only_voiced=True)
     async def autoplay_legacy(self, ctx: CustomContext):
         await self.autoplay.callback(self=self, inter=ctx)
 
@@ -90,8 +82,6 @@ class PlayerModesMixin:
         name="autoplay",
         description=localized("cmd.autoplay.description"),
         extras={"only_voiced": True},
-        cooldown=autoplay_cd,
-        max_concurrency=autoplay_mc,
     )
     @commands.contexts(guild=True)
     async def autoplay(self, inter: disnake.ApplicationCommandInteraction):
@@ -102,27 +92,27 @@ class PlayerModesMixin:
 
         player: LavalinkPlayer = bot.music.players[inter.guild_id]
 
-        jukebox = getattr(getattr(self.bot.pool, "radio", None), "jukebox", None)
-        if jukebox is not None and getattr(player, "station", None) is not None:
+        async def announce(result: Result) -> None:
+            await self.announce_autoplay(inter, player, result)
+
+        # só estar na call, sem a regra de DJ; o intervalo e uma ação por vez são do serviço
+        await finish(inter, player, await control_of(self).autoplay(actor_of(inter), announce=announce))
+
+    async def announce_autoplay(self, inter, player: LavalinkPlayer, result: Result):
+        if (name := result.fields.get("station")) is not None:
             # com a estação da Jukebox ligada o botão é "📻 Estação: {nome}" e desliga a estação (S → M, A5); o autoplay fica como estava
-            name = await jukebox.end_station(player)
-            if name is not None:
-                station = server_station_md(name)
-                await self.interaction_message(
-                    inter,
-                    [
-                        player.tr("jukebox.station.off_log", station=station),
-                        player.tr("jukebox.station.off", member=inter.author.mention, station=station),
-                    ],
-                    emoji="📻",
-                )
-                if not player.current:
-                    await player.process_next()
-                return
+            station = server_station_md(name)
+            await self.interaction_message(
+                inter,
+                [
+                    player.tr("jukebox.station.off_log", station=station),
+                    player.tr("jukebox.station.off", member=inter.author.mention, station=station),
+                ],
+                emoji="📻",
+            )
+            return
 
-        player.autoplay = not player.autoplay
-
-        msg = ["ativou", "🔄"] if player.autoplay else ["desativou", "❌"]
+        msg = ["ativou", "🔄"] if result.fields["autoplay"] else ["desativou", "❌"]
 
         text = [
             f"{msg[0]} a reprodução automática.",
@@ -134,5 +124,3 @@ class PlayerModesMixin:
             return
 
         await self.interaction_message(inter, text)
-
-        await player.process_next()

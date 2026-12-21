@@ -23,6 +23,7 @@ from empiremuse.player.authority import (
     Standing,
     control_power,
     end_door,
+    may_name_dj,
     near_end,
     real_dj,
     seek_door,
@@ -67,6 +68,12 @@ SPECS = {
     "autoplay": Spec(needs_song=False, bucket="autoplay"),
     "volume": Spec(),  # o intervalo do volume fica no cog (exceção da tabela I1b)
     "stop": Spec(needs_song=False),
+    "name_dj": Spec(needs_song=False),
+}
+PASSED_TEXT = {
+    EndAction.SKIP: "legacy.skip.vote_passed",
+    EndAction.BACK: "legacy.skip.vote_passed_back",
+    EndAction.STOP: "legacy.skip.vote_passed_stop",
 }
 
 
@@ -138,7 +145,10 @@ class PlayerControlService:
             try:
                 return await self._inside(found, actor, spec, body, **expect)
             finally:
-                lock.release()
+                try:
+                    await self._settle_pending(found.player)
+                finally:
+                    lock.release()
         finally:
             self._in_flight.discard(key)
 
@@ -263,29 +273,43 @@ class PlayerControlService:
         if action is EndAction.BACK and nothing_before(player):
             return
         player.votes = SongVotes()
-        player.set_command_log(emoji="⏭️", text=player.tr("legacy.skip.vote_passed"))
+        player.set_command_log(emoji="⏭️", text=player.tr(PASSED_TEXT[action]))
         await effects.end_current(player, action)
 
     async def settle(self, player: Any) -> None:
-        """Entrar, sair, ensurdecer ou uma música começar mudam quem vota: refaz a conta e faz a ação que passou."""
+        """Entrar, sair, ensurdecer ou uma música começar mudam quem vota: refaz a conta e faz a ação que passou. Com uma ação em
+        curso, quem segura o ``control_lock`` refaz a conta antes de soltá-lo."""
+        lock = player.control_lock
+        if lock.locked():
+            player.settle_pending = True
+            return
         try:
-            await asyncio.wait_for(player.control_lock.acquire(), LOCK_WAIT_S)
+            await asyncio.wait_for(lock.acquire(), LOCK_WAIT_S)
         except TimeoutError:
-            return  # a ação em curso termina a música ou a próxima mudança refaz a conta
+            player.settle_pending = True
+            return
         try:
+            player.settle_pending = False
             await self._settle_locked(player)
         finally:
-            player.control_lock.release()
+            lock.release()
+
+    async def _settle_pending(self, player: Any) -> None:
+        if getattr(player, "settle_pending", False):
+            player.settle_pending = False
+            await self._settle_locked(player)
 
     # ------------------------------------------------------------------ operações
 
-    async def vote_skip(self, actor: Actor, *, announce: Announce = None) -> Result:
+    async def vote_skip(
+        self, actor: Actor, *, expected_track: Optional[str] = None, announce: Announce = None
+    ) -> Result:
         async def body(ctx: Ctx) -> Result:
             if refused := await self._admit(ctx):
                 return refused
             return await self._vote(ctx, EndAction.SKIP, announce)
 
-        return await self._guarded(actor, "vote_skip", body)
+        return await self._guarded(actor, "vote_skip", body, expected_track=expected_track)
 
     async def skip(
         self, actor: Actor, *, expected_track: Optional[str] = None, announce: Announce = None, ui: Any = None
@@ -442,3 +466,35 @@ class PlayerControlService:
             return done
 
         return await self._guarded(actor, "autoplay", body)
+
+    async def name_dj(self, actor: Actor, user_id: int, *, add: bool, announce: Announce = None) -> Result:
+        """``/add_dj`` põe ``user_id`` em ``named_dj``; ``/remove_dj`` tira das duas listas (a nomeada e a automática). Só quem
+        ``may_name_dj``. Tirar quem começou o player pede gerenciar servidor, como hoje."""
+
+        async def body(ctx: Ctx) -> Result:
+            player = ctx.player
+            if not may_name_dj(ctx.standing):
+                return Refused("forbidden", {"reason": "not_dj"})
+            if add:
+                if user_id in player.named_dj:
+                    return Refused("unchanged", {"reason": "already_named"})
+                return await self._commit(ctx, announce, lambda: self._set_named(player, user_id, True))
+            creator = user_id == player.player_creator
+            if creator and not ctx.call.member.guild_permissions.manage_guild:
+                return Refused("forbidden", {"reason": "creator"})
+            if not creator and user_id not in player.named_dj and user_id not in player.dj:
+                return Refused("unchanged", {"reason": "not_named"})
+            ctx.fields["creator"] = creator
+            return await self._commit(ctx, announce, lambda: self._set_named(player, user_id, False))
+
+        return await self._guarded(actor, "name_dj", body)
+
+    @staticmethod
+    async def _set_named(player: Any, user_id: int, add: bool) -> None:
+        if add:
+            player.named_dj.add(user_id)
+            return
+        player.named_dj.discard(user_id)
+        player.dj.discard(user_id)
+        if user_id == player.player_creator:
+            player.player_creator = None

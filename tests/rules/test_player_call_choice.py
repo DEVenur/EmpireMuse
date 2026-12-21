@@ -1,8 +1,10 @@
 """Qual call o serviço do player usa, se o gateway do bot ainda conta, quando o seek é "perto do fim" e a versão da fila. Regras puras."""
 
+from types import SimpleNamespace as NS
+
 import pytest
 
-from empiremuse.player.call import AMBIGUOUS, Sighting, choose_call, gateway_alive
+from empiremuse.player.call import AMBIGUOUS, Sighting, choose_call, gateway_alive, last_receive
 from empiremuse.player.authority import END_GUARD_MS, near_end
 from empiremuse.player.track_queue import TrackQueue
 
@@ -75,3 +77,20 @@ def test_reading_the_queue_keeps_the_version():
     before = queue.version
     _ = (list(queue), len(queue), queue[0], "a" in queue, queue.count("a"), queue.index("b"), queue.copy())
     assert queue.version == before == "7.0"
+
+
+@pytest.mark.critical
+@pytest.mark.parametrize(
+    ("ws", "expected"),
+    [
+        (NS(_keep_alive=NS(_last_recv=1040.0)), 1040.0),
+        (NS(_keep_alive=None), 1000.0),
+        (NS(_keep_alive=NS()), 1000.0),
+        (NS(_keep_alive=NS(_last_recv="1040")), 1000.0),
+        (None, 1000.0),
+    ],
+    ids=["disnake", "sem keep-alive", "sem o campo", "campo de outro tipo", "sem conexão"],
+)
+def test_the_last_receive_falls_back_to_ready_or_resumed_when_disnake_has_no_keep_alive_time(ws, expected):
+    """O tempo vem de ``ws._keep_alive._last_recv`` (privado do disnake); sem ele, vale o ready ou resumed."""
+    assert last_receive(NS(ws=ws, gateway_seen_at=1000.0)) == expected
