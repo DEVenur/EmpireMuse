@@ -90,6 +90,8 @@ class Reply:
         return bool(await self.cog.is_jukebox_channel(self.inter)) if self.ephemeral is None else self.ephemeral
 
     async def message(self, txt: Any, **kwargs: Any) -> None:
+        if self.deferred and isinstance(self.inter, disnake.MessageInteraction):
+            kwargs["force"] = True  # um clique adiado não redesenha o player pela resposta
         await self.cog.interaction_message(self.inter, txt, defered=self.deferred, **kwargs)
 
     async def send(self, embed: disnake.Embed) -> None:

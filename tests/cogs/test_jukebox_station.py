@@ -520,7 +520,7 @@ async def test_the_autoplay_command_turns_the_station_off_instead_of_toggling_au
     from empiremuse.music_cog.player_modes import PlayerModesMixin
     from tests.support.player_world import World
 
-    world = World(people=1, current=None, station=object() if station_on else None)
+    world = World(people=1, current=None, station=NS(name="Rock") if station_on else None)
     jukebox = world.pool.radio.jukebox = NS(end_station=AsyncMock(return_value="Rock"))
     await PlayerModesMixin.autoplay.callback(world.cog(PlayerModesMixin), world.inter(1))
     assert world.player.autoplay is (not station_on)  # com a estação, o autoplay fica como estava (S → M)

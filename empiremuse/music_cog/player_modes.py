@@ -101,6 +101,8 @@ class PlayerModesMixin:
         # só estar na call, sem a regra de DJ; o intervalo e uma ação por vez são do serviço
         result = await control_of(self).autoplay(actor_of(inter), announce=announce, on_wait=reply.wait)
         await finish(inter, player, result)
+        # a resposta saiu antes da mudança: o botão clicado mostra o estado novo já, sem esperar o ciclo do player
+        await player.update_message(force=isinstance(inter, disnake.MessageInteraction))
 
     @commands.Cog.listener("on_slash_command_completion")
     @commands.Cog.listener("on_command_completion")

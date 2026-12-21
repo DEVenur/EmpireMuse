@@ -296,8 +296,8 @@ async def test_a_command_defers_only_while_another_action_holds_the_player(kind,
     world.player.process_rpc = Mock(return_value=NS(close=lambda: None))
     cog, inter, sent = world.cog(Music), click(world, 1, kind), []
 
-    async def say(inter, txt, emoji="", *, defered=False, **_):
-        sent.append(defered)
+    async def say(inter, txt, emoji="", *, defered=False, force=False, **_):
+        sent.append((defered, force))
 
     cog.interaction_message = say
     if busy:
@@ -309,7 +309,10 @@ async def test_a_command_defers_only_while_another_action_holds_the_player(kind,
     else:
         await getattr(Music, op).callback(cog, inter, **args.get(op, {}))
         inter.response.defer.assert_not_awaited()
-    assert sent == [busy]
+    clicked = kind is disnake.MessageInteraction
+    assert sent == [(busy, busy and clicked)]  # o clique adiado não redesenha o player sozinho
+    if op == "autoplay":  # muda depois da resposta: o botão clicado é redesenhado com o estado novo
+        world.player.update_message.assert_awaited_once_with(force=clicked)
 
 
 @pytest.mark.parametrize("busy", [True, False])

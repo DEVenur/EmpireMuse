@@ -617,26 +617,27 @@ class PlayerControlService:
         self, actor: Actor, *, on: Optional[bool] = None, announce: Announce = None, on_wait: OnWait = None
     ) -> Result:
         """O autoplay (só estar na call, sem a regra de DJ). ``on`` diz o estado pedido; sem ele (o comando) alterna, e com a estação da
-        Jukebox ligada alternar desliga a estação. O estado muda antes da resposta, que já redesenha o player com ele."""
+        Jukebox ligada alternar desliga a estação. O estado muda depois da resposta: quem pediu redesenha o player."""
 
         async def body(ctx: Ctx) -> Result:
             if refused := await self._admit(ctx):
                 return refused
             player = ctx.player
-            before = player.autoplay
             jukebox = getattr(getattr(self.pool, "radio", None), "jukebox", None)
-            station = await jukebox.end_station(player) if jukebox and player.station is not None else None
-            if on is not None:
-                player.autoplay = on
-            elif station is None:
-                player.autoplay = not player.autoplay
-            ctx.fields.update(station=station, autoplay=player.autoplay)
+            station = player.station if jukebox else None
+            toggled = player.autoplay if station is not None else not player.autoplay
+            target = toggled if on is None else on
+            ctx.fields.update(station=station.name if station is not None else None, autoplay=target)
 
-            async def start() -> None:
-                if player.current is None and (station is not None or player.autoplay != before):
+            async def change() -> None:
+                changed = player.autoplay != target
+                player.autoplay = target
+                if station is not None and player.station is station:
+                    changed = await jukebox.end_station(player) is not None or changed
+                if player.current is None and changed:
                     await player.process_next()
 
-            return await self._answer_then(ctx, announce, self._done(ctx), start) or self._done(ctx)
+            return await self._answer_then(ctx, announce, self._done(ctx), change) or self._done(ctx)
 
         return await self._guarded(actor, "autoplay", body, on_wait=on_wait)
 

@@ -4,6 +4,7 @@ votos adiada, uma ação por pessoa e as proteções que saíram dos decoradores
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import disnake
@@ -95,6 +96,19 @@ async def test_autoplay_asked_twice_stays_as_asked_and_the_command_toggles(on):
         assert (await world.service.autoplay(ME, on=on)).fields["autoplay"] is on
     world.now += 60
     assert (await world.service.autoplay(ME)).fields["autoplay"] is not on
+
+
+@pytest.mark.parametrize("station", [False, True])
+async def test_autoplay_stays_as_it_was_when_the_person_leaves_during_the_answer(station):
+    world = World(people=2, station=NS(name="Rock") if station else None)
+    jukebox = world.pool.radio.jukebox = NS(end_station=AsyncMock(return_value="Rock"))
+
+    async def leaves(result):
+        assert result.fields == {"station": "Rock" if station else None, "autoplay": not station}
+        world.leave(1)
+
+    assert kind(await world.do.autoplay(ME, announce=leaves)) == "refused:other_call"
+    assert world.player.autoplay is False and jukebox.end_station.await_count == 0
 
 
 # ---------------------------------------------------------------------- esperando o lock

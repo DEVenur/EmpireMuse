@@ -46,7 +46,7 @@ class Player:
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
         self.controller_link, self.static, self.text_channel = "", False, None
-        self.update_stage_topic, self.process_rpc = AsyncMock(), AsyncMock()
+        self.update_stage_topic, self.process_rpc, self.update_message = AsyncMock(), AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)
 
