@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from empiremuse.panel.sessions import MAX_SESSIONS_PER_USER, PanelUser, _api_id
+from empiremuse.panel.sessions import MAX_SESSIONS_PER_USER, ActivitySessionStore, PanelUser, _api_id
 from empiremuse.utils.user_ban import UserBanRecord, UserBans
 from tests.api.helpers import SERVICE_KEY
 from tests.api.support import ACCESS_TOKEN, CLIENT_ID, CODE, USER, VERIFIER, ApiTestCase, body_of, error_code
@@ -351,6 +351,7 @@ def test_destroy_user_drops_the_guild_authorizer_cache_through_the_runtime_wirin
     store = SessionStore(load_settings(https_config()), clock=clock)
     pool = SimpleNamespace(bots=[])
     ctx = SimpleNamespace(
+        activity_store=ActivitySessionStore(),
         idempotency=IdempotencyStore(clock),
         authorizer=GuildAuthorizer(pool, clock=clock),
         member_authorizer=MemberAuthorizer(pool, clock=clock),

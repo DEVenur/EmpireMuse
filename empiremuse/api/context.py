@@ -20,7 +20,7 @@ from empiremuse.panel.services.radio_setup import RadioSetupService
 from empiremuse.panel.services.radio_stations import StationsPage
 from empiremuse.panel.services.service import SettingsService
 from empiremuse.panel.services.tokens import SignedTokens
-from empiremuse.panel.sessions import SessionStore
+from empiremuse.panel.sessions import ActivitySessionStore, SessionStore
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,9 @@ class ApiContext:
     settings: ExternalPanelSettings
     keys: ServiceKeys
     store: SessionStore
+    activity_store: (
+        ActivitySessionStore  # as sessões da Activity (PT-01); nunca lida por uma rota que não declara o tipo
+    )
     limits: ApiLimits
     oauth_provider: Callable[[], Optional[DiscordOAuthClient]]
     pool: Any

@@ -20,6 +20,7 @@ from empiremuse.api.errors import (
     ApiError,
     rate_limited,
 )
+from empiremuse.api.session_kinds import PANEL_ONLY, find_session
 from empiremuse.panel.sessions import Session, SessionStore, sessions_available
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.rules.error_code import safe_error_code
@@ -54,6 +55,7 @@ class ApiHandler(tornado.web.RequestHandler):
     """Toda rota da API herda daqui. Cookies são ignorados (nunca lidos) e toda resposta sai ``no-store``."""
 
     auth = AUTH_KEY
+    session_kinds = PANEL_ONLY  # quais sessões a rota aceita; a da Activity só na rota que a declara
     creates_sessions = False  # a rota gasta também o balde de criação de sessões
     revokes_before_ready = (
         False  # C5: o ``DELETE`` desta rota revoga o token mesmo antes do ``ready`` (só ``/session``)
@@ -134,7 +136,7 @@ class ApiHandler(tornado.web.RequestHandler):
         session = None
         if _SESSION_TOKEN.fullmatch(token):
             store = self.ctx.store
-            session = store.get_api(token, self.key_fingerprint)
+            session = find_session(self.ctx, token, self.key_fingerprint, self.session_kinds)
             bans = user_bans_of(self.ctx.pool)
             if session is not None and bans is not None and bans.is_blocked(session.user.id):
                 _destroy_user(store, session.user.id)  # E5: o banido perde todas as sessões
@@ -144,6 +146,10 @@ class ApiHandler(tornado.web.RequestHandler):
                 raise ApiError(401, SESSION_EXPIRED)
             return
         self.session_token, self.session = token, session
+
+    def session_alive(self) -> bool:
+        """A sessão desta requisição ainda existe (não foi encerrada pelo apagamento de dados nem pelo banimento)."""
+        return find_session(self.ctx, self.session_token or "", self.key_fingerprint, self.session_kinds) is not None
 
     # ------------------------------------------------------------------ corpo e resposta
 

@@ -7,6 +7,9 @@ store não está ``ready`` e as rotas de sessão respondem 503. Revogações rec
 
 Um relógio só (C3): ``SessionStore.now()`` (epoch, em segundos) é a fonte do store, do apagamento e das datas da API. Os ids de
 cookie e os tokens da API ficam na memória e no banco só pelo SHA-256.
+
+As sessões da Activity (``ActivitySessionStore``) são outra coisa (``Session.kind``): só memória, limites próprios, e só valem na rota da API
+que declara o tipo ``activity`` (``api/session_kinds.py``).
 """
 
 from __future__ import annotations
@@ -44,6 +47,12 @@ CLOSE_TIMEOUT_S = 5.0
 MS = 1000
 # 256 bits, opaco: o token da API do painel externo (``X-EM-Session``); o store só guarda o SHA-256 dele
 API_TOKEN_BYTES = 32
+SESSION_PANEL = "panel"  # login pelo navegador (painel genérico e API)
+SESSION_ACTIVITY = "activity"  # a pessoa dentro da Activity, presa ao servidor e à instância
+ACTIVITY_SESSIONS_PER_USER = 3
+ACTIVITY_SESSIONS_TOTAL = 2_000
+ACTIVITY_IDLE_SECONDS = 60 * 60
+ACTIVITY_TTL_SECONDS = 4 * 60 * 60
 
 Clock = Callable[[], float]
 
@@ -65,6 +74,14 @@ class ManagedGuild:
     owner: bool
 
 
+@dataclass(frozen=True)
+class ActivityPlace:
+    """Onde a sessão da Activity nasceu. Nada disto é credencial."""
+
+    guild_id: int
+    instance_id: str = field(repr=False)
+
+
 @dataclass
 class Session:
     user: PanelUser
@@ -76,6 +93,8 @@ class Session:
     # T-660: só os ids dos servidores em que a pessoa é MEMBRO (não gerencia) e que têm bot pronto, lidos no login da API externa.
     # Pré-filtro da visão de membro, nunca decisão; fora de ``repr`` e de todo payload; o painel legado deixa vazio.
     member_guild_ids: frozenset[str] = field(default=frozenset(), repr=False)
+    kind: str = SESSION_PANEL
+    place: Optional[ActivityPlace] = None  # só nas da Activity
 
 
 def _ms(seconds: float) -> int:
@@ -351,6 +370,13 @@ class SessionStore:
         """Sessão da API pelo token; só vale para a chave de serviço que a criou (outra impressão = ausente)."""
         return self._lookup(_api_id(token) if token else None, key_fingerprint)
 
+    def peek_api(self, id_hash: str, key_fingerprint: str) -> Optional[Session]:
+        """A sessão da API pelo hash do token, sem contar como uso: um socket aberto a confere e não renova a ociosidade."""
+        session = self._sessions.get(id_hash)
+        if session is None or session.key_fingerprint != key_fingerprint or self._is_expired(session, self.now()):
+            return None
+        return session
+
     def _lookup(self, id_hash: Optional[str], key_fingerprint: Optional[str]) -> Optional[Session]:
         if not id_hash:
             return None
@@ -520,9 +546,7 @@ class SessionStore:
             self._user_listeners.append(listener)
 
     def _is_expired(self, session: Session, now: float) -> bool:
-        if max(session.created_at, session.last_seen) > now + FUTURE_SKEW_SECONDS:
-            return True  # C3: o relógio voltou
-        return now - session.created_at >= self._ttl or now - session.last_seen > self._idle
+        return _expired(session, now, self._ttl, self._idle)
 
     def _sweep(self, now: float) -> None:
         if now < self._next_sweep - SWEEP_INTERVAL_SECONDS:  # o relógio voltou: a varredura não fica adiada pelo salto
@@ -532,6 +556,79 @@ class SessionStore:
         self._next_sweep = now + SWEEP_INTERVAL_SECONDS
         for sid in [sid for sid, s in self._sessions.items() if self._is_expired(s, now)]:
             self._forget(sid)
+
+
+def _expired(session: Session, now: float, ttl: float, idle: float) -> bool:
+    if max(session.created_at, session.last_seen) > now + FUTURE_SKEW_SECONDS:
+        return True  # C3: o relógio voltou
+    return now - session.created_at >= ttl or now - session.last_seen > idle
+
+
+class ActivitySessionStore:
+    """Sessões da Activity (PT-01): só na memória, nunca gravadas, 3 por pessoa e 2.000 no total, então nunca tiram uma sessão do painel.
+    Mesmo relógio e mesmos ouvintes de apagamento, banimento e ``hardreset`` do ``SessionStore`` (ligados em ``api/runtime.py``)."""
+
+    def __init__(self, clock: Clock = time.time) -> None:
+        self._clock = clock
+        self._sessions: OrderedDict[str, Session] = OrderedDict()  # chave: SHA-256 do token
+
+    def create(self, user: PanelUser, place: ActivityPlace, key_fingerprint: str) -> str:
+        """Devolve o token (mostrado uma única vez). Acima de um limite sai a sessão mais antiga."""
+        now = self._clock()
+        self._sessions = OrderedDict(item for item in self._sessions.items() if not self._is_expired(item[1], now))
+        own = [sid for sid, session in self._sessions.items() if session.user.id == user.id]
+        for sid in own[: max(0, len(own) - ACTIVITY_SESSIONS_PER_USER + 1)]:
+            del self._sessions[sid]
+        while len(self._sessions) >= ACTIVITY_SESSIONS_TOTAL:
+            self._sessions.popitem(last=False)
+        token = secrets.token_urlsafe(API_TOKEN_BYTES)
+        self._sessions[_api_id(token)] = Session(
+            user,
+            (),
+            created_at=now,
+            last_seen=now,
+            key_fingerprint=key_fingerprint,
+            kind=SESSION_ACTIVITY,
+            place=place,
+        )
+        return token
+
+    def get_api(self, token: Optional[str], key_fingerprint: str) -> Optional[Session]:
+        """A sessão pelo token (conta como uso); só vale para a chave de serviço que a criou."""
+        session = self.peek_api(_api_id(token), key_fingerprint) if token else None
+        if session is not None:
+            session.last_seen = self._clock()
+        return session
+
+    def peek_api(self, id_hash: str, key_fingerprint: str) -> Optional[Session]:
+        """A sessão pelo hash do token, sem contar como uso."""
+        session = self._sessions.get(id_hash)
+        if session is None or session.key_fingerprint != key_fingerprint:
+            return None
+        if self._is_expired(session, self._clock()):
+            del self._sessions[id_hash]
+            return None
+        return session
+
+    def expires_at(self, session: Session) -> float:
+        return session.created_at + ACTIVITY_TTL_SECONDS
+
+    def destroy_api(self, token: Optional[str]) -> None:
+        if token:
+            self._sessions.pop(_api_id(token), None)
+
+    def destroy_user(self, user_id: str) -> None:
+        """Apagamento de dados e banimento: saem as sessões da pessoa, e só as dela."""
+        uid = str(user_id)
+        for sid in [sid for sid, session in self._sessions.items() if session.user.id == uid]:
+            del self._sessions[sid]
+
+    def forget_all(self) -> None:
+        self._sessions.clear()
+
+    @staticmethod
+    def _is_expired(session: Session, now: float) -> bool:
+        return _expired(session, now, ACTIVITY_TTL_SECONDS, ACTIVITY_IDLE_SECONDS)
 
 
 def sessions_available(store: Any, bans: Any) -> bool:
