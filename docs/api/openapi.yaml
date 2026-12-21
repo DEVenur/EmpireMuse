@@ -56,6 +56,8 @@ tags:
     description: Login do usuário pelo OAuth do Discord, reautenticação e logout.
   - name: Conta
     description: Dados pessoais do usuário da sessão (prefixo, favoritos, integrações, Last.fm, token do RPC, rádios favoritas).
+  - name: Contas ligadas
+    description: As contas do YouTube e do Spotify que a pessoa ligou, e as playlists públicas delas.
   - name: Servidores
     description: Servidores que o usuário gerencia.
   - name: Configurações
@@ -909,6 +911,267 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "409":
           $ref: "#/components/responses/IdempotencyConflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/account/connections:
+    get:
+      tags:
+        - Contas ligadas
+      operationId: listLinkedAccounts
+      summary: As contas ligadas da pessoa
+      description: |
+        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** As do YouTube e do Spotify que ela ligou, no máximo uma de cada. Limite das leituras: 6 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: As contas ligadas; vazia se não há.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedAccountList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+    post:
+      tags:
+        - Contas ligadas
+      operationId: linkAccounts
+      summary: Liga as contas, com a volta do consentimento
+      description: |
+        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** O painel entrega aqui, sem mudar, o `code`, o `state` e o `iss` que o Discord mandou para `<EXTERNAL_PANEL_URL>/auth/connections/callback`. O bot confere que o `state` é o desta sessão (uso único, 10 minutos) e que o `iss` é o do Discord, lê a conta e as contas ligadas dela uma vez e revoga o token, que nunca é guardado. Só ficam as do YouTube e do Spotify que estão verificadas, não revogadas e visíveis para todos no perfil do Discord. A lista nova **troca a de antes inteira**: ligar de novo é também como se atualiza; uma lista vazia diz que nenhuma conta serviu.
+
+        `400` com `fields`: `state` (de outra sessão, já usado ou vencido, sem dizer qual), `iss` ou `code`. Depois de qualquer falha com o `state` certo, o painel começa de novo pelo `authorize`. Divide com o `authorize` e o desligamento o limite de 6 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LinkedAccountsAnswer"
+      responses:
+        "200":
+          description: As contas que ficaram.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedAccountList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "`reauth_user_mismatch`: a conta do Discord que autorizou não é a da sessão. Nada foi lido nem guardado."
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorForbidden"
+        "415":
+          $ref: "#/components/responses/UnsupportedMedia"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "502":
+          description: Falha ao falar com o Discord. As contas de antes ficam como estavam.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDiscordUnavailable"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/account/connections/authorize:
+    post:
+      tags:
+        - Contas ligadas
+      operationId: authorizeLinkedAccounts
+      summary: Começa a ligação das contas
+      description: |
+        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** É um consentimento à parte do login (`identify connections`), que nunca muda o do login. Devolve o endereço do Discord para onde o painel manda o navegador. Sem corpo. Um começo novo na mesma sessão invalida o anterior. Se a pessoa recusar, o Discord volta com `error` no lugar do `code` e nada é chamado aqui. Limite: o de ligar as contas.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: O endereço e quanto tempo ele vale.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedAccountsConsent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/account/connections/export:
+    get:
+      tags:
+        - Contas ligadas
+      operationId: exportLinkedAccounts
+      summary: Exporta as contas ligadas
+      description: |
+        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** Tudo o que o bot guarda delas, também o ID. Limite próprio: 6 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: O arquivo de exportação.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedAccountsExport"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/account/connections/{type}:
+    delete:
+      tags:
+        - Contas ligadas
+      operationId: unlinkAccount
+      summary: Desliga uma conta
+      description: |
+        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** Apaga a conta guardada e as listas dela na memória, e para uma leitura em curso. A que não está ligada dá o mesmo `204`. Limite: o de ligar as contas.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - name: type
+          in: path
+          required: true
+          schema: {$ref: "#/components/schemas/LinkedAccountType"}
+      responses:
+        "204":
+          description: Desligada, sem corpo.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/account/connections/{type}/playlists:
+    get:
+      tags:
+        - Contas ligadas
+      operationId: listLinkedAccountPlaylists
+      summary: As playlists públicas de uma conta ligada
+      description: |
+        Só existe com `linked-accounts` em `/meta.features` (`LINKED_ACCOUNTS`). **Só a sessão do painel.** Conta como uso: a conta sai sozinha depois de 180 dias sem ele. Só nome e link; o link serve em `/player/resolve` e em `/playlists/import`. YouTube: até 50. Spotify: até 10, as que a página pública do perfil mostra. A lista vale 10 minutos e uma falha, 1. `404`: esta conta não está ligada. Limite próprio: 6 por minuto por pessoa.
+
+        `empty` e `unavailable` não são erros: a tela diz que a lista não pôde ser obtida e oferece colar o link de uma playlist pública.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - name: type
+          in: path
+          required: true
+          schema: {$ref: "#/components/schemas/LinkedAccountType"}
+      responses:
+        "200":
+          description: A resposta da conta, com ou sem lista.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedAccountPlaylists"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -5135,6 +5398,79 @@ components:
     ErrorConflict:
       description: "`conflict`, com `current_version` quando a versão esperada é velha."
       $ref: "#/components/schemas/Error"
+    LinkedAccountType:
+      type: string
+      enum: [youtube, spotify]
+    LinkedAccountName: {type: string, minLength: 1, maxLength: 100}
+    LinkedAccountDay: {type: string, format: date, description: "O dia do último uso, em UTC. A conta sai 180 dias depois dele."}
+    LinkedAccountList:
+      type: object
+      additionalProperties: false
+      required: [connections]
+      properties:
+        connections:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, name, linked_at, last_used_day]
+            properties:
+              type: {$ref: "#/components/schemas/LinkedAccountType"}
+              name: {$ref: "#/components/schemas/LinkedAccountName"}
+              linked_at: {type: string, format: date-time}
+              last_used_day: {$ref: "#/components/schemas/LinkedAccountDay"}
+    LinkedAccountsAnswer:
+      type: object
+      required: [code, state, iss]
+      properties:
+        code: {type: string, minLength: 1, maxLength: 512}
+        state: {type: string, minLength: 1, maxLength: 128}
+        iss: {type: string, minLength: 1, maxLength: 128, description: "O parâmetro `iss` da volta do Discord. Sem ele o painel não chama a rota: a volta não é aceita."}
+    LinkedAccountsConsent:
+      type: object
+      additionalProperties: false
+      required: [url, expires_in]
+      properties:
+        url: {type: string, format: uri, description: O endereço de autorização do Discord.}
+        expires_in: {type: integer, minimum: 1, description: Segundos de validade (600).}
+    LinkedAccountPlaylists:
+      type: object
+      additionalProperties: false
+      required: [status, playlists]
+      properties:
+        status:
+          type: string
+          enum: [listed, empty, unavailable]
+          description: "`listed`: há playlists. `empty`: a conta não mostra nenhuma. `unavailable`: a lista não pôde ser obtida agora."
+        playlists:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, url]
+            properties:
+              name: {type: string, minLength: 1}
+              url: {type: string, format: uri}
+    LinkedAccountsExport:
+      type: object
+      additionalProperties: false
+      required: [connections]
+      properties:
+        connections:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, id, name, linked_at, last_used_day]
+            properties:
+              type: {$ref: "#/components/schemas/LinkedAccountType"}
+              id: {type: string, description: O canal do YouTube ou o perfil do Spotify.}
+              name: {$ref: "#/components/schemas/LinkedAccountName"}
+              linked_at: {type: string, format: date-time}
+              last_used_day: {$ref: "#/components/schemas/LinkedAccountDay"}
     ErasurePrepared:
       type: object
       additionalProperties: false

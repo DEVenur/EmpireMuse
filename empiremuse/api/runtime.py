@@ -11,6 +11,7 @@ from empiremuse.api.context import ApiContext
 from empiremuse.api.idempotency import IdempotencyStore
 from empiremuse.api.keys import ServiceKeys
 from empiremuse.api.limits import ApiLimits
+from empiremuse.api.linked_accounts import Consents, LinkedAccounts
 from empiremuse.api.server import ApiHTTPServer, listen
 from empiremuse.api.signing import PURPOSE_ERASURE, PURPOSE_JUKEBOX, PURPOSE_RADIO_RESET, derive_key
 from empiremuse.api.settings import (
@@ -31,11 +32,14 @@ from empiremuse.panel.services.radio_stations import StationsPage
 from empiremuse.panel.sessions import ActivitySessionStore
 from empiremuse.panel.settings import PanelConfigError, load_session_limits
 from empiremuse.panel.state import SessionSecret, ensure_panel_state
+from empiremuse.player.linked_lists import LinkedLists, channel_extractor
 from empiremuse.player.refs import RefStore
 from empiremuse.player.search import PlayerSearch
 from empiremuse.rules.cover import DEFAULT_COVER_HOSTS, parse_cover_hosts
 from empiremuse.rules.user_playlists import limits_of
+from empiremuse.utils.music.audio_sources.spotify_profile import profile_reader
 from empiremuse.utils.music.player_covers import PlayerCovers
+from empiremuse.utils.user_connections import UserConnections
 from empiremuse.utils.user_playlists import UserPlaylists
 from empiremuse.version import image_version
 
@@ -122,6 +126,17 @@ def start_external_api(
         playlists=UserPlaylists(pool, limits_of(config), wall_clock=wall_clock)
         if config.get("USER_PLAYLISTS")
         else None,
+        linked_accounts=LinkedAccounts(
+            UserConnections(pool, wall_clock=wall_clock),
+            LinkedLists(
+                channel_extractor(pool),
+                lambda: profile_reader(config.get("COVER_HOSTS", DEFAULT_COVER_HOSTS)),
+                clock=clock,
+            ),
+            Consents(clock),
+        )
+        if config.get("LINKED_ACCOUNTS")
+        else None,
     )
     try:
         server = listen(ctx, settings)
@@ -144,8 +159,9 @@ def start_external_api(
 
 def register_user_listeners(store: Any, ctx: ApiContext) -> None:
     """O que o apagamento de dados e o banimento (``destroy_user``) limpam em memória além das sessões: as respostas guardadas da
-    ``Idempotency-Key``, as sessões da Activity, as músicas achadas pela busca do player e as decisões de servidor em cache do
-    ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset`` descarta também as sessões da Activity, essas músicas e todas as respostas
+    ``Idempotency-Key``, as sessões da Activity, as músicas achadas pela busca do player, os
+    consentimentos e as listagens das contas ligadas e as decisões de servidor em cache do
+    ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset`` descarta também as sessões da Activity, essas músicas, o das contas ligadas e todas as respostas
     guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
     store.add_reset_listener(ctx.activity_store.forget_all)
     store.add_reset_listener(ctx.idempotency.purge_all)
@@ -153,5 +169,8 @@ def register_user_listeners(store: Any, ctx: ApiContext) -> None:
     store.add_user_listener(ctx.activity_store.destroy_user)
     store.add_user_listener(ctx.idempotency.purge_user)
     store.add_user_listener(lambda user_id: ctx.player_search.forget_user(int(user_id)))
+    if (linked := ctx.linked_accounts) is not None:
+        store.add_reset_listener(linked.forget_all)
+        store.add_user_listener(lambda user_id: linked.forget_user(int(user_id)))
     store.add_user_listener(ctx.authorizer.purge_user)
     store.add_user_listener(ctx.member_authorizer.purge_user)

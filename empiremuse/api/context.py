@@ -9,6 +9,7 @@ from typing import Any, Callable, Optional
 from empiremuse.api.idempotency import IdempotencyStore
 from empiremuse.api.keys import ServiceKeys
 from empiremuse.api.limits import ApiLimits
+from empiremuse.api.linked_accounts import LinkedAccounts
 from empiremuse.api.live import LiveLinks
 from empiremuse.api.settings import ExternalPanelSettings
 from empiremuse.panel.authz import GuildAuthorizer
@@ -57,6 +58,9 @@ class ApiContext:
     player_covers: PlayerCovers
     playlists: Optional[UserPlaylists] = (
         None  # ``None``: as playlists de cada pessoa estão desligadas e as rotas não existem
+    )
+    linked_accounts: Optional[LinkedAccounts] = (
+        None  # ``None``: as contas ligadas estão desligadas e as rotas não existem
     )
     live_links: LiveLinks = field(default_factory=LiveLinks)  # as conexões abertas do estado ao vivo do player
 
