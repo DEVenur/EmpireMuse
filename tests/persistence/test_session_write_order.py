@@ -47,10 +47,21 @@ class Store:
         self.pending.append((write, future))
         return future
 
-    async def finish(self):
-        """Termina as gravações em curso, a mais nova primeiro."""
-        while self.pending:
-            write, future = self.pending.pop()
+    def slow_delete(self):
+        """O apagamento no MongoDB também espera o teste o terminar."""
+        delete = self.mongo.delete_data
+
+        async def delete_data(*args, **kwargs):
+            await (await self.hold(lambda: asyncio.ensure_future(delete(*args, **kwargs))))
+
+        self.mongo.delete_data = delete_data
+
+    async def finish(self, last=()):
+        """Termina o que está em curso, o mais novo primeiro e o que está em ``last`` só no fim."""
+        while waiting := [held for held in self.pending if held not in last] or self.pending:
+            held = waiting[-1]
+            self.pending.remove(held)
+            write, future = held
             result = write()
             if not future.cancelled():
                 future.set_result(result)
@@ -109,15 +120,34 @@ async def test_a_write_that_hangs_does_not_hold_the_end_of_the_player(kind, monk
     await store.finish()
     await first
     assert await store.named() == set()
-    monkeypatch.setattr(player_resume, "SESSION_WAIT_S", 0, raising=False)
+    monkeypatch.setattr(player_resume, "SESSION_WAIT_S", 0)
     late = asyncio.create_task(store.cog.save_info(player))
     await settle()
 
     player.is_closing = True
     end = asyncio.create_task(store.cog.on_player_destroy(player))
     await settle()
-    assert end.done() and await store.named() is None
+    assert end.done()
 
-    await store.finish()  # a gravação presa enfim termina
+    await store.finish()  # a gravação presa enfim termina, e o apagamento que esperava a vez dele a apaga
     await late
     assert await store.named() is None
+
+
+async def test_a_slow_delete_of_the_old_player_keeps_the_session_of_the_new_one(monkeypatch, tmp_path):
+    store, player = Store("mongo", monkeypatch, tmp_path), jogador_falso()
+    store.slow_delete()
+    monkeypatch.setattr(player_resume, "SESSION_WAIT_S", 0)
+    tasks = [asyncio.create_task(store.cog.save_info(player))]
+    await settle()
+    hung = list(store.pending)
+    player.is_closing = True
+    tasks.append(asyncio.create_task(store.cog.on_player_destroy(player)))
+    await settle()
+    tasks.append(asyncio.create_task(store.cog.save_info(jogador_falso(named_dj={5}))))
+    await settle()
+
+    await store.finish(last=[held for held in store.pending if held not in hung])
+    await asyncio.gather(*tasks)
+
+    assert await store.named() == {5}
