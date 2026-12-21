@@ -37,10 +37,16 @@ class PlayerTasteMixin:
         listeners = call_listeners(self)
         return None if listeners is None else {listener.user_id for listener in listeners}
 
+    def group_taste(self: Any) -> bool:
+        """``GROUP_TASTE``: o pedido de cada pessoa pesa no gosto da call. Desligado, ninguém fica na memória e o autoplay parte só do que tocou."""
+        return bool(self.bot.pool.config.get("GROUP_TASTE", False))
+
     def _remember(self: Any, track: Any) -> None:
         if (names := names_of(track)) is None:
             return
-        asked_by = None if chosen_by_bot(self, track) or song_of(track) is None else track.requester
+        asked_by = None
+        if self.group_taste() and not chosen_by_bot(self, track) and song_of(track) is not None:
+            asked_by = track.requester
         self.taste = song_played(self.taste, names, asked_by if isinstance(asked_by, int) else None)
         self._keep_asked({**self.asked_tracks, song_key(names): track})
 

@@ -113,6 +113,9 @@ DEFAULT_CONFIG = {
     # Descobrir, no painel e na Activity: as mais tocadas do bot (que só conta com isto ligado), a parada, as parecidas e os mixes. Desligado até a
     # Política de Privacidade que fala da contagem estar publicada.
     "PLAYER_DISCOVER": False,
+    # O gosto da call no autoplay: o pedido de cada pessoa pesa na próxima música. Desligado, o autoplay parte só das músicas que tocaram e não guarda
+    # quem pediu. Desligado até a Política de Privacidade que fala dele estar publicada.
+    "GROUP_TASTE": False,
     "EXTRA_HINTS": "",
     "HINT_RATE": 4,
     "IGNORE_SKINS": "",
@@ -421,6 +424,7 @@ def load_config():
         "USER_PLAYLISTS",
         "LINKED_ACCOUNTS",
         "PLAYER_DISCOVER",
+        "GROUP_TASTE",
     ]:
         if isinstance(
             CONFIG[i], bool
