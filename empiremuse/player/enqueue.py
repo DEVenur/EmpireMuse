@@ -37,7 +37,8 @@ Gone = list[tuple[Any, int, Any]]  # o que saiu do histórico: a lista, o lugar 
 class Order:
     """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``radio_epoch``: o do player quando o comando
     passou pela porta da rádio; uma rádio que começou depois descarta o pedido. ``admitted``: o ``admit`` já gastou o intervalo dele.
-    ``on_write``: chamado com ``True`` logo antes de a fila mudar e com ``False`` se as músicas saíram dela."""
+    ``on_write``: chamado com ``True`` logo antes de a fila mudar e com ``False`` se as músicas saíram todas dela sem
+    tocar: nada do pedido ficou."""
 
     tracks: tuple[Any, ...]
     now: bool = False
@@ -62,11 +63,12 @@ def _forget_history(player: Any, ids: set[str]) -> Gone:
 
 
 def _back_to_history(gone: Gone, ids: set[str]) -> None:
-    """As músicas ``ids`` voltam ao lugar em que estavam."""
+    """As músicas ``ids`` voltam ao lugar em que estavam, contado sem as que não voltam."""
     for items, position, track in gone:
         if track.unique_id in ids:
+            lost = sum(old is items and at < position and other.unique_id not in ids for old, at, other in gone)
             tracks = list(items)
-            tracks.insert(position, track)
+            tracks.insert(position - lost, track)
             refill(items, tracks)
 
 
@@ -125,7 +127,7 @@ class EnqueueOps:
         comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
         pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado
         com ``True`` logo antes de a fila mudar: até ali o pedido não deixou nada. Se o bot não consegue entrar na call, as músicas do pedido saem
-        da fila, e ele é chamado com ``False``."""
+        da fila, e ele é chamado com ``False`` se eram todas."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
@@ -200,8 +202,15 @@ class EnqueueOps:
         player, call = ctx.player, ctx.call
         if player.is_closing or call.bot.music.players.get(call.guild_id) is not player:
             return Refused("no_player")  # alguém parou o player durante a resposta
-        if not player.is_connected and (refused := await self._enter(ctx, connect)):
-            return refused
+        if not player.is_connected:
+            entered = False
+            try:
+                if refused := await self._enter(ctx, connect):
+                    return refused
+                entered = True
+            finally:
+                if not entered and not now:
+                    self._changed()  # fora do lock: a fila voltou ao que era, ou a música toca
         if player.current is None:
             await player.process_next()
             if not now:
@@ -308,14 +317,16 @@ class EnqueueOps:
                 undo = player.queue_undo
                 swapped = order.replace and undo is not None and undo.id == ctx.fields["undo"]["id"]
                 old = waiting | {track.unique_id for _, track in taken}
-                mine = {track.unique_id for track in tracks} - (set() if swapped else old)
-                left = {track.unique_id for track in player.queue} & mine
+                asked, queued = {track.unique_id for track in tracks}, {track.unique_id for track in player.queue}
+                mine = asked - (set() if swapped else old)
+                left = queued & mine
                 rest = [track for track in player.queue if track.unique_id not in mine]
                 refill(player.queue, [*(track for _, track in taken), *rest] if swapped else rest)
                 _back_to_history(gone, left)
                 if swapped:
                     player.queue_undo = None
-                if order.on_write is not None:
+                # uma que já tocou, ou que outra ação tirou e pode devolver, ainda é efeito do pedido
+                if order.on_write is not None and asked <= queued and swapped is order.replace:
                     order.on_write(False)
 
             if tracks:
