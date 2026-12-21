@@ -18,6 +18,7 @@ from empiremuse.api.handlers_account import account_routes
 from empiremuse.api.handlers_erasure import erasure_routes
 from empiremuse.api.handlers_guilds import guild_routes
 from empiremuse.api.handlers_jukebox import jukebox_routes
+from empiremuse.api.handlers_player import player_routes
 from empiremuse.api.handlers_radio import radio_routes
 from empiremuse.api.handlers_member import member_routes
 from empiremuse.api.handlers_radio_favorites import radio_favorite_routes
@@ -46,6 +47,7 @@ def build_api_app(ctx: ApiContext) -> tornado.web.Application:
             *radio_favorite_routes(),
             *station_routes(),
             *member_routes(),
+            *player_routes(),
         ]
     ]
     return tornado.web.Application(

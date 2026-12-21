@@ -33,6 +33,7 @@ from empiremuse.api.errors import (
     validation_failed,
 )
 from empiremuse.panel.services.account_erase import CONFIRMATION_WORD, AccountEraseService, EraseOutcome, EraseResult
+from empiremuse.panel.sessions import SESSION_PANEL
 from empiremuse.panel.services.tokens import TOKEN_TTL_SECONDS
 from empiremuse.rules.erasure import login_is_recent
 
@@ -70,7 +71,9 @@ class ErasureHandler(DataHandler):
 
     def require_recent_login(self) -> None:
         """Idade do login = ``now - Session.created_at`` no relógio do store (``store.now()``, C3; §3.5 r4-E1); ``consented_at``
-        nunca entra. Idade negativa (relógio voltou) = não recente."""
+        nunca entra. Idade negativa (relógio voltou) = não recente. Só o login do painel serve: a idade é a única prova aqui."""
+        if self.session.kind != SESSION_PANEL:
+            raise ApiError(401, SESSION_EXPIRED)
         if not login_is_recent(self.session.created_at, self.ctx.store.now()):
             raise ApiError(401, REAUTH_REQUIRED)
 

@@ -10,6 +10,7 @@ from empiremuse.panel.ratelimit import RateLimiter
 USER_READ_PER_MINUTE = 120
 USER_WRITE_PER_MINUTE = 20
 KEY_PER_MINUTE = 600
+PLAYER_READ_PER_MINUTE = 30
 SESSIONS_PER_MINUTE = 120
 KEY_FAILURES_PER_MINUTE = 30
 WARN_WINDOW_SECONDS = 60
@@ -24,6 +25,8 @@ class ApiLimits:
         self.user_read = RateLimiter(USER_READ_PER_MINUTE, clock=clock)
         self.user_write = RateLimiter(USER_WRITE_PER_MINUTE, clock=clock)
         self.key = RateLimiter(KEY_PER_MINUTE, clock=clock)
+        # as rotas do player têm baldes próprios por pessoa: uma call movimentada não gasta os do resto do painel nem o da chave
+        self.player_read = RateLimiter(PLAYER_READ_PER_MINUTE, clock=clock)
         self.sessions = RateLimiter(SESSIONS_PER_MINUTE, clock=clock)
         self.key_failures = RateLimiter(KEY_FAILURES_PER_MINUTE, clock=clock)
         self._clock = clock

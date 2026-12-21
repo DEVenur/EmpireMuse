@@ -28,6 +28,7 @@ from empiremuse.panel.services.jukebox import JukeboxService
 from empiremuse.panel.services.radio import RadioPage
 from empiremuse.panel.services.radio_setup import RadioSetupService
 from empiremuse.panel.services.radio_stations import StationsPage
+from empiremuse.panel.sessions import ActivitySessionStore
 from empiremuse.panel.settings import PanelConfigError, load_session_limits
 from empiremuse.panel.state import SessionSecret, ensure_panel_state
 from empiremuse.version import image_version
@@ -85,6 +86,7 @@ def start_external_api(
         settings=settings,
         keys=ServiceKeys(settings.service_key, settings.previous_key, settings.previous_expires_at),
         store=state.session_store,
+        activity_store=ActivitySessionStore(state.session_store.now),
         limits=ApiLimits(clock),
         oauth_provider=make_client_provider(pool, settings),
         pool=pool,
@@ -119,6 +121,8 @@ def start_external_api(
         )
         return ExternalApiStatus(blocked=True)
     register_user_listeners(state.session_store, ctx)  # só com o listener aberto
+    # a tela ao vivo vê cada ação sem esperar o próximo segundo
+    pool.player_control.add_change_listener(ctx.live_links.poke)
     pool.panel_api_server = server
     logger.info("API do painel externo ativa em %s:%d (/api/v1).", settings.bind, settings.port)
     return ExternalApiStatus(server=server, panel_url=settings.base_url)
@@ -126,9 +130,11 @@ def start_external_api(
 
 def register_user_listeners(store: Any, ctx: ApiContext) -> None:
     """O que o apagamento de dados e o banimento (``destroy_user``) limpam em memória além das sessões: as respostas guardadas da
-    ``Idempotency-Key`` e as decisões de servidor em cache do ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset``
-    descarta também todas as respostas guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
+    ``Idempotency-Key``, as sessões da Activity e as decisões de servidor em cache do ``GuildAuthorizer`` e do ``MemberAuthorizer``. O ``hardreset``
+    descarta também as sessões da Activity e todas as respostas guardadas (``forget_all``): nenhuma resposta de antes volta depois de um novo login."""
+    store.add_reset_listener(ctx.activity_store.forget_all)
     store.add_reset_listener(ctx.idempotency.purge_all)
+    store.add_user_listener(ctx.activity_store.destroy_user)
     store.add_user_listener(ctx.idempotency.purge_user)
     store.add_user_listener(ctx.authorizer.purge_user)
     store.add_user_listener(ctx.member_authorizer.purge_user)

@@ -7,7 +7,11 @@ levanta. Vale para todo lugar que controla o player (comando, botão, painel e A
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import NamedTuple
+from typing import NamedTuple, Optional
+
+from empiremuse.player.results import Refused
+from empiremuse.rules.radio_mode import Actor as RadioActor
+from empiremuse.rules.radio_mode import Decision, PlayerState, Target, gate
 
 END_GUARD_MS = 30_000  # avançar para menos que isso do fim é terminar a música
 
@@ -81,6 +85,16 @@ def end_door(action: EndAction, standing: Standing, *, others_in_queue: bool) ->
     if standing.requester and action is EndAction.STOP and not others_in_queue:
         return Door.DIRECT
     return Door.VOTE
+
+
+def radio_back(standing: Standing, door: Door, *, playing: bool, queued: bool, leave_radio: bool) -> Optional[Refused]:
+    """O ``back`` no modo rádio, depois de ``end_door``: o DJ de verdade confirma antes (``leave_radio``); quem a porta da rádio nega
+    (modo restrito) é recusado; os outros votam sem confirmação e a rádio toca até a votação passar."""
+    if door is Door.DIRECT:
+        return None if leave_radio else Refused("radio_confirm_required")
+    state = PlayerState(playing=playing, queued=queued, radio=True)
+    decision = gate(RadioActor(is_dj=standing.creator, restricted=standing.restricted), state, Target.LEAVE)
+    return Refused("forbidden", {"reason": "restricted"}) if decision.decision is Decision.DENY else None
 
 
 def near_end(position_ms: int, duration_ms: int) -> bool:
