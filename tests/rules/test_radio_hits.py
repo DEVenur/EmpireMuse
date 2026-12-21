@@ -5,7 +5,7 @@ from collections import Counter
 
 import pytest
 
-from empiremuse.rules.radio_hits import Hit, build_hits, of_genre, popularity_weights
+from empiremuse.rules.radio_hits import Hit, artist_key, build_hits, of_genre, popularity_weights
 from empiremuse.rules.radio_shuffle import Track, next_pick, remember
 
 pytestmark = pytest.mark.critical
@@ -122,3 +122,10 @@ class TestDraw:
     def test_the_weight_falls_from_four_to_one(self):
         assert list(popularity_weights([Track("A", "1"), Track("A", "2"), Track("A", "3")]).values()) == [4.0, 2.5, 1.0]
         assert popularity_weights([Track("A", "1")]) == {("a", "1"): 4.0} and popularity_weights([]) == {}
+
+
+@pytest.mark.parametrize(
+    ("typed", "known"), [("beatles", "The Beatles"), ("joao gomes", "João Gomes"), ("acdc", "AC/DC"), ("!!!", "!!!")]
+)
+def test_a_typed_artist_is_the_known_one(typed, known):
+    assert artist_key(typed) == artist_key(known) != artist_key("Outro")

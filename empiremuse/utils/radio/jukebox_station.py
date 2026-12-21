@@ -34,7 +34,6 @@ from empiremuse.utils.radio.custom_source import (
     load_pool,
 )
 from empiremuse.utils.radio.jukebox_errors import Refused, Reply
-from empiremuse.utils.radio.lastfm_feed import LastFmMissing
 from empiremuse.utils.radio.playlist_tracks import PlaylistsUnavailable, radio_playlist_tracks
 from empiremuse.utils.radio.track_feed import FeedUnavailable
 
@@ -169,7 +168,7 @@ class JukeboxStationMixin:
         return station
 
     async def _station_pool(self: JukeboxRadio, player: Any, station: CustomStation) -> Loaded:
-        """O pool da estação (``load_pool``, §2.6). Recusas de hoje: sem faixas, sem ``LASTFM_KEY`` (artistas), Deezer ou Last.fm fora."""
+        """O pool da estação (``load_pool``, §2.6). Recusas de hoje: sem faixas, a fonte (Deezer e Last.fm) fora."""
 
         async def playlist_tracks(names: Sequence[str]) -> list[Track]:
             return await self._playlist_tracks(player, names)
@@ -178,8 +177,6 @@ class JukeboxStationMixin:
             return await load_pool(self.hub, station, playlist_tracks, random.Random())
         except EmptyStation:
             raise Refused("jukebox.station.empty") from None
-        except LastFmMissing:
-            raise Refused("radio.station.ui.lastfm_missing") from None
         except FeedUnavailable, PlaylistsUnavailable:
             raise Refused("radio.owner.unavailable") from None
 
