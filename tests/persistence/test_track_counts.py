@@ -402,6 +402,7 @@ async def heard_to_the_end(world):
 def ready_for_a_hardreset(world, tmp_path, monkeypatch):
     monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path))
     world.pool.radio = NS(manager=NS(known_radios=lambda: [], stop_radios=AsyncMock()), forget_all=lambda: None)
+    world.pool.similar_songs = world.pool.deezer_songs = NS(forget_all=lambda: None)
     world.pool.user_prefix_cache, world.pool.guild_prefix_cache = {}, {}
 
 
