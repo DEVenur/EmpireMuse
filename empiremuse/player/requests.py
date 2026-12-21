@@ -106,7 +106,7 @@ class RequestOps:
         channel = getattr(getattr(member, "voice", None), "channel", None)
         return approval_on(guild_data) and not real_dj(read_standing(member, player, channel, guild_data))
 
-    async def _ask_dj(self, ctx: Ctx, tracks: tuple[Any, ...]) -> Result:
+    async def _ask_dj(self, ctx: Ctx, tracks: tuple[Any, ...], on_write: Optional[Callable[[], Any]] = None) -> Result:
         """Guarda o pedido, sem tocar na fila, na rádio nem na lista de DJs. O que já está na fila ou já espera não é pedido de novo."""
         player, book = ctx.player, ctx.player.requests
 
@@ -126,6 +126,9 @@ class RequestOps:
             request = Request(secrets.token_urlsafe(12), ctx.actor.user_id, wanted, self.now() + REQUEST_TTL_S)
             ctx.fields["request"] = {"id": request.id, "expires_ms": REQUEST_TTL_S * 1000}
             ctx.fields["requested"] = request
+            if on_write is not None:
+                on_write()
+            ctx.take_back = lambda: self._without(player, request.id)
             self._set_requests(player, (*book.items, request))
 
         return await self._commit(ctx, None, effect)

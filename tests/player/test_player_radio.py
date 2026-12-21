@@ -96,7 +96,7 @@ async def test_ten_people_need_half_of_the_call_only_over_a_song(monkeypatch, ov
         await by_service(world, OTHER)
         world.clock.t += 60
     asked = await world.pool.player_control.radio_play(ME, UUID)
-    assert asked == Voted("radio_play", 1, needed)
+    assert (asked.votes, asked.needed, asked.pending) == (1, needed, False)
     nonce = player.radio_vote.nonce
     for voter in range(11, 10 + needed):
         assert player.radio_mode is None or player.radio_mode.uuid == OTHER
@@ -188,7 +188,8 @@ async def test_songs_that_arrive_after_the_vote_opened_need_half_of_the_call(mon
     """A votação abriu com o limite de 3 votos, sem músicas a tirar (só uma estação ligada); com músicas na fila ela precisa de metade."""
     world, player = radio_world(monkeypatch, 10, current=None)
     player.station = object()
-    assert await world.pool.player_control.radio_play(ME, UUID) == Voted("radio_play", 1, 3)
+    asked = await world.pool.player_control.radio_play(ME, UUID)
+    assert (asked.votes, asked.needed, asked.pending) == (1, 3, False)
     nonce, premium = player.radio_vote.nonce, world.hub.premium.fresh
 
     async def song_arrives(*args):
@@ -250,7 +251,7 @@ async def test_leaving_the_radio_follows_its_gate_and_leaves_the_player_idle(mon
     assert kind(left) == answer
     assert (player.radio_mode is None) is (answer == "done") and world.idle == ([player] if answer == "done" else [])
     if answer == "vote":
-        assert left == Voted("radio_leave", 1, 2)
+        assert (left.votes, left.needed, left.pending) == (1, 2, False)
 
 
 @pytest.mark.regression

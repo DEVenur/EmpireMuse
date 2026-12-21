@@ -294,8 +294,7 @@ async def test_a_request_whose_bot_cannot_join_does_not_stay(monkeypatch):
     world.without_player()
     monkeypatch.setattr(bring, "join", AsyncMock(side_effect=GenericError("sem permissão")))
     monkeypatch.setattr("empiremuse.player.enqueue.join", bring.join)
-    with pytest.raises(GenericError):
-        await world.do.enqueue(ME, new())
+    assert kind(await world.do.enqueue(ME, new())) == "refused:bot_unavailable:join_failed"
     await settle()
     assert world.created[0].requests.items == () and world.bot.music.players == {}
 
