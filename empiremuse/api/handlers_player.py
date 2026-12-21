@@ -171,7 +171,7 @@ class PlayerQueueHandler(PlayerWriteHandler):
         except Exception as error:
             if not entered:
                 raise
-            # a música já está na fila, com o bot na call: um erro aqui convidaria a pedir de novo
+            # a música já está na fila (ou o pedido, com o DJ), com o bot na call: um erro aqui convidaria a pedir de novo
             logger.error("A música entrou na fila, mas o bot falhou ao começar (%s)", type(error).__name__)
             return replace(entered[0], track_id=None, queue_version=None, pending=True)
 
@@ -235,7 +235,7 @@ class PlayerResolveHandler(PlayerFindHandler):
 
 
 class PlayerCoverHandler(PlayerWriteHandler):
-    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa (``t``) ou de um ``ref`` dela (``r``). Todo o resto é o
+    """``GET /player/covers/{kind}/{id}``: a capa de uma música da call da pessoa ou de um pedido que ela vê (``t``), ou de um ``ref`` dela (``r``). Todo o resto é o
     mesmo ``404``, para ninguém descobrir por aqui o que toca em outra call."""
 
     own_limit = "player_covers"
@@ -245,6 +245,8 @@ class PlayerCoverHandler(PlayerWriteHandler):
         if len(sizes) != 1 or sizes[0] not in COVER_SIZES:
             raise validation_failed("s")
         track = self._track(kind, ident)
+        if track is None and kind == "t":
+            track = await self.ctx.pool.player_control.requested_track(self.actor(), ident)
         link = cover_link(track) if track is not None else None
         if link is None:
             raise not_found()

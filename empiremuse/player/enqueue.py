@@ -19,8 +19,9 @@ from empiremuse.player.bring import join, join_voice
 from empiremuse.player.call import Call, bot_channel, look, resolve_call, voice_guild
 from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
-from empiremuse.player.queue_ops import NOT_DJ, confirm_leaving, forget_history, refill, remember_undo
-from empiremuse.player.queue_rules import arrange, queue_limit
+from empiremuse.player.queue_ops import NOT_DJ, confirm_leaving, forget_history, refill, remember_undo, songs_limit
+from empiremuse.player.queue_rules import arrange
+from empiremuse.player.requests import Asking
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.rules.servers import approval_on
 
@@ -47,6 +48,7 @@ class Order:
     leave_radio: bool = False
     radio_epoch: Optional[int] = None
     on_write: Optional[Callable[[], Any]] = None
+    asking: Optional[Asking] = None
 
 
 class EnqueueOps:
@@ -62,7 +64,7 @@ class EnqueueOps:
     _changed: Callable[[], None]
     _leave_radio_by: Callable[..., Awaitable[Any]]
     _ask_dj: Callable[..., Awaitable[Result]]
-    _without: Callable[[Any, str], None]
+    _asking: set[Asking]
 
     def creating(self, guild_id: int) -> asyncio.Lock:
         """A vaga de criar o player do servidor: um pedido por vez."""
@@ -95,13 +97,16 @@ class EnqueueOps:
         if now and replace:
             raise ValueError("now e replace não vão juntos")
         request, refused = object() if request is None else request, True
-        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch, on_write)
+        asking = Asking(frozenset({actor.user_id, *(track.requester for track in tracks)}))
+        self._asking.add(asking)
+        order = Order(tuple(tracks), now, position, replace, leave_radio, radio_epoch, on_write, asking)
         run = (actor, order, expected_queue, connect, announce, on_wait)
         guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self.pool, actor.user_id)
         try:
             result = await self._bring_and_add(guild_id, request, run)
             refused = isinstance(result, Refused)
         finally:
+            self._asking.discard(asking)
             await self.preparing.finish(request, refused=refused)
         return result
 
@@ -245,14 +250,12 @@ class EnqueueOps:
         if refused := self._may_ask(ctx, order):
             return refused
         if approval_on(ctx.guild_data) and not dj:
-            return await self._ask_dj(ctx, order.tracks, order.on_write)
+            return await self._ask_dj(ctx, order)
         power = control_power(ctx.standing, call_has_dj=ctx.has_dj)
         if player.radio_mode is not None and not order.leave_radio and order.radio_epoch is None:
             return confirm_leaving(player)
         now = order.now and dj
-        option = ctx.call.bot.config["QUEUE_MAX_ENTRIES"]
-        owner = option > 0 and await ctx.call.bot.is_owner(ctx.place.member)
-        limit = queue_limit(option, owner=owner)
+        limit = await songs_limit(ctx)
         index = 0 if now else order.position - 1 if dj and order.position > 0 else None
 
         def fresh() -> list[Any]:

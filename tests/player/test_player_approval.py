@@ -2,19 +2,20 @@
 
 import asyncio
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import disnake
 import pytest
 
 from empiremuse.cogs.music import Music
-from empiremuse.music_cog import radio_guard
+from empiremuse.music_cog import jukebox_steps, radio_guard
 from empiremuse.player import bring
 from empiremuse.player.requests import MAX_PER_PERSON, MAX_PER_PLAYER, REQUEST_TTL_S
 from empiremuse.player.results import Actor, Done
 from empiremuse.player.snapshot import me_section, read_scene
 from empiremuse.player.call import resolve_call
 from empiremuse.utils.music import request_ui
+from empiremuse.utils.music.models import LavalinkPlayer, player_state
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.radio.jukebox_errors import DJ_ONLY
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
@@ -248,12 +249,64 @@ async def test_the_limits_per_person_and_per_player():
     assert kind(full) == "refused:queue_full:requests" and len(world.player.requests.items) == MAX_PER_PLAYER
 
 
-async def test_what_already_waits_or_is_in_the_queue_is_not_asked_again():
+def found(uid, identifier, requester=1):
+    """A mesma música, achada de novo: outro id, a mesma fonte e o mesmo ``identifier``."""
+    track = song(uid, requester)
+    track.identifier = identifier
+    return track
+
+
+@pytest.mark.regression
+async def test_the_same_song_is_not_asked_twice_by_the_same_person():
     world = call()
-    await ask(world)
-    assert kind(await world.do.enqueue(THIRD, new("x"))) == "refused:unchanged:already_requested"
-    queued = await world.do.enqueue(THIRD, new("a"))
-    assert (queued.fields["placed"], queued.fields["added"]) == ("queue", 0) and pending(world) == [(1, "x")]
+    await world.do.enqueue(ME, [found("x1", "mesma")])
+    again = await world.do.enqueue(ME, [found("x2", "mesma")])
+    assert kind(again) == "refused:unchanged:already_requested" and pending(world) == [(1, "x1")]
+    more = await world.do.enqueue(ME, [found("x3", "mesma"), found("y", "outra")])
+    assert more.fields["skipped"] == 1 and pending(world) == [(1, "x1"), (1, "y")]
+    # o pedido de outra pessoa não muda a resposta desta
+    theirs = await world.do.enqueue(THIRD, [found("x4", "mesma", 3)])
+    assert theirs.fields["placed"] == "request" and pending(world)[-1] == (3, "x4")
+
+
+@pytest.mark.parametrize("uid", ["a", "atual"], ids=["queued", "playing"])
+async def test_what_plays_or_is_in_the_queue_is_not_asked_again(uid):
+    world = call()
+    queued = await world.do.enqueue(THIRD, new(uid))
+    assert (queued.fields["placed"], queued.fields["added"]) == ("queue", 0) and pending(world) == []
+
+
+@pytest.mark.regression
+async def test_the_requests_of_a_player_keep_no_more_songs_than_the_queue_takes():
+    world = call(people=4)
+    world.bot.config["QUEUE_MAX_ENTRIES"] = 5
+    await ask(world, "p", "q", "r")
+    cut = await world.do.enqueue(THIRD, new("s", "t", "u"))
+    assert (cut.fields["placed"], cut.fields["skipped"]) == ("request", 1)
+    full = await world.do.enqueue(Actor(4, guild_id=1), new("v"))
+    assert kind(full) == "refused:queue_full" and full.fields["limit"] == 5
+    assert pending(world) == [(1, "pqr"), (3, "st")]
+
+
+@pytest.mark.regression
+async def test_who_left_the_call_does_not_hold_the_full_list():
+    world = call(people=9)
+    for n in range(MAX_PER_PLAYER):
+        await ask(world, f"p{n}", actor=Actor(3 + n // MAX_PER_PERSON, guild_id=1))
+    assert kind(await world.do.enqueue(ME, new("x"))) == "refused:queue_full:requests"
+    world.leave(4)
+    await ask(world, "x")
+    assert len(pending(world)) == MAX_PER_PLAYER and pending(world)[-1] == (1, "x")
+    assert [uid for user, uid in pending(world) if user == 4] == ["p4", "p5"]  # saiu só o mais antigo
+
+
+@pytest.mark.regression
+async def test_a_song_that_plays_again_while_it_waits_does_not_enter_twice():
+    world = call()
+    request = await ask(world, "x", "y")
+    world.player.current = world.player.requests.items[0].tracks[0]
+    result = await world.do.request_decide(DJ, request, True)
+    assert (result.fields["added"], result.fields["skipped"]) == (1, 0) and queue_of(world) == "aby"
 
 
 async def test_a_request_ends_after_its_time():
@@ -266,6 +319,35 @@ async def test_a_request_ends_after_its_time():
     world.expire.set()
     await settle()
     assert pending(world) == [] and changes and world.player.requests.task.done()
+
+
+@pytest.mark.parametrize("ends", ["expires", "is_erased"])
+async def test_a_request_that_ends_during_the_approval_is_not_accepted(monkeypatch, ends):
+    world = call()
+    request = await ask(world)
+    admit = world.service._admit
+
+    async def ends_now(ctx):
+        world.now += REQUEST_TTL_S if ends == "expires" else 0
+        if ends == "is_erased":
+            world.service.forget_user(1)
+        return await admit(ctx)
+
+    monkeypatch.setattr(world.service, "_admit", ends_now)
+    assert kind(await world.do.request_decide(DJ, request, True)) == GONE and queue_of(world) == "ab"
+
+
+@pytest.mark.regression
+async def test_a_request_being_made_during_the_erase_does_not_stay(monkeypatch):
+    world, admit = call(), None
+    admit = world.service._admit
+
+    async def erased_now(ctx):
+        world.service.forget_user(1)
+        return await admit(ctx)
+
+    monkeypatch.setattr(world.service, "_admit", erased_now)
+    assert kind(await world.do.enqueue(ME, new())) == GONE and pending(world) == []
 
 
 async def test_erasing_the_data_of_a_person_drops_their_requests():
@@ -299,6 +381,54 @@ async def test_a_request_whose_bot_cannot_join_does_not_stay(monkeypatch):
     assert world.created[0].requests.items == () and world.bot.music.players == {}
 
 
+@pytest.fixture
+def idle(monkeypatch):
+    began = AsyncMock()
+    monkeypatch.setattr("empiremuse.player.effects.playback_steps.go_idle", began)
+    return began
+
+
+@pytest.mark.regression
+async def test_a_bot_brought_by_a_request_whose_answer_failed_gets_its_idle_time(idle):
+    world = call()
+    world.without_player()
+    with pytest.raises(RuntimeError):
+        await world.do.enqueue(ME, new(), announce=AsyncMock(side_effect=RuntimeError("mensagem apagada")))
+    assert pending(world) == [(1, "x")] and world.player.done == [("connect", 50)]
+    idle.assert_awaited_once_with(world.player)
+
+
+async def test_a_new_request_does_not_restart_the_idle_time(idle):
+    world = call(current=None, queue=[], idle_task=object())
+    await ask(world)
+    idle.assert_not_awaited()
+
+
+async def test_a_refused_request_does_not_take_the_player_where_another_waits(idle):
+    world = call(current=None, queue=[])
+    preparing = world.service.preparing
+    preparing.mark(world.player, "recusado", made=True)
+    await ask(world)
+    await preparing.finish("recusado", refused=True)
+    assert world.bot.music.players == {1: world.player} and pending(world) == [(1, "x")]
+
+
+@pytest.mark.regression
+async def test_an_accepted_song_does_not_wait_for_a_bot_that_cannot_come_back(monkeypatch, idle):
+    world = call(current=None, queue=[])
+    request = await ask(world)
+    admit = world.service._admit
+
+    async def the_bot_drops(ctx):
+        world.guild.me.voice = world.player.channel_id = None
+        return await admit(ctx)
+
+    monkeypatch.setattr(world.service, "_admit", the_bot_drops)
+    monkeypatch.setattr("empiremuse.player.enqueue.join", AsyncMock(side_effect=ConnectionError))
+    result = await world.do.request_decide(DJ, request, True)
+    assert kind(result) == "refused:bot_unavailable:join_failed" and not world.player.queue
+
+
 # ---------------------------------------------------------------------- a tela ao vivo
 
 
@@ -309,12 +439,14 @@ def me_of(world, uid):
 
 async def test_the_dj_sees_every_request_and_the_others_only_their_own():
     world = approving(LiveWorld((1, 2, 3), dj_role={2}))
+    world.service.wall = lambda: world.wall_ms / 1000
     await world.service.enqueue(ME, [tune("x", 1), tune("y", 1)])
     seen = {uid: me_of(world, uid) for uid in (1, 2, 3)}
     assert {uid: me["can"]["add"] for uid, me in seen.items()} == {1: "ask", 2: "queue", 3: "ask"}
     assert seen[1]["requests"] == seen[2]["requests"] and seen[3]["requests"] == []
     (request,) = seen[2]["requests"]
-    assert request["total"] == 2 and request["track"]["requester"]["id"] == "1" and not request["track"]["has_cover"]
+    assert request["total"] == 2 and request["track"]["requester"]["id"] == "1" and request["track"]["has_cover"]
+    assert request["expires_ms"] == world.wall_ms + REQUEST_TTL_S * 1000
 
 
 async def test_with_the_option_off_the_screen_gets_what_it_got_before():
@@ -360,24 +492,49 @@ async def test_three_requests_make_one_notice_without_names_or_songs():
     send.assert_awaited_once()
     text = str(send.await_args.kwargs["content"])
     assert not any(word in text for word in ("Música", "<@")) and len(send.await_args.kwargs["components"]) == 1
-    message.edit.assert_not_awaited()
+    message.delete.assert_not_awaited()
     for request in (first, *(request.id for request in world.player.requests.items[1:])):
         await world.do.request_decide(DJ, request, False)
     await settle()
-    assert message.edit.await_args.kwargs["components"] == []
-    world.now += 60
-    await ask(world, "w")
+    message.delete.assert_awaited_once()
+
+
+@pytest.mark.regression
+async def test_a_new_notice_warns_the_dj_again_but_not_before_the_gap_ends():
+    world = call()
+    _, send = with_chat(world)
+    request = await ask(world)
     await settle()
-    send.assert_awaited_once()  # o mesmo aviso, editado
-    assert len(message.edit.await_args.kwargs["components"]) == 1
+    await world.do.request_decide(DJ, request, False)
+    await settle()
+    waited = []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+        await world.expire.wait()
+
+    world.service.sleep = sleep
+    world.now += request_ui.NOTICE_GAP_S - 10
+    await ask(world, "y")
+    await settle()
+    send.assert_awaited_once()
+    assert waited == [10] and pending(world) == [(1, "y")]
+    world.now += 10
+    world.expire.set()
+    await settle()
+    assert send.await_count == 2
 
 
-async def test_the_notice_goes_away_with_the_player():
+async def test_the_notice_goes_away_with_the_player(monkeypatch):
     world = call()
     message, _ = with_chat(world)
     await ask(world)
     await settle()
-    world.service.close_requests(world.player)
+    monkeypatch.setattr(
+        player_state, "_cu_cancel_tasks", Mock(side_effect=InterruptedError)
+    )  # o resto do fim não é daqui
+    with pytest.raises(InterruptedError):
+        await LavalinkPlayer.cleanup(world.player)
     await settle()
     message.delete.assert_awaited_once()
     assert pending(world) == [] and world.player.requests.task.done()
@@ -424,6 +581,54 @@ async def test_taking_back_changes_the_answer_only_for_who_may():
     assert stranger.followup.send.await_args.kwargs["ephemeral"] is True and pending(world) == [(1, "x")]
     mine = await press(world, 1, "drop", request)
     assert mine.edit_original_message.await_args.kwargs["components"] == [] and pending(world) == []
+
+
+@pytest.mark.regression
+async def test_taking_back_an_answer_already_deleted_is_not_an_error():
+    world = call()
+    request = await ask(world)
+    inter = click_of(world, 1, "drop", request)
+    inter.edit_original_message.side_effect = disnake.NotFound(NS(status=404, reason="x"), "x")
+    cog = world.cog(Music)
+    cog.bot.dispatch = Mock()
+    await cog._pending_request_click(inter)
+    cog.bot.dispatch.assert_not_called()
+    assert pending(world) == []
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("cleanup", [True, False])
+async def test_the_answer_in_the_jukebox_channel_goes_with_the_request_only_with_the_cleanup(monkeypatch, cleanup):
+    world, sent = call(), NS(delete=AsyncMock())
+    monkeypatch.setattr(radio_guard, "_send", AsyncMock(return_value=sent))
+    message = NS(id=5, author=world.people[1], guild=world.guild, channel=world.channel)
+    req = NS(
+        message=message, player=world.player, tracks=new(), radio_pass=radio_guard.RadioPass(None), cleanup=cleanup
+    )
+    req.data, req.embed = {"check_other_bots_in_vc": False}, None
+    monkeypatch.setattr(jukebox_steps, "_pr_name_file", lambda req: None)
+    await jukebox_steps._pr_enqueue(world.cog(Music), req)
+    await settle()
+    sent.delete.assert_not_awaited()
+    await world.do.request_decide(DJ, world.player.requests.items[0].id, True)
+    await settle()
+    assert sent.delete.await_count == cleanup
+
+
+@pytest.mark.regression
+async def test_the_step_of_the_radio_does_not_say_that_a_sent_request_was_cancelled(monkeypatch, answers):
+    """A aprovação foi ligada com o passo aberto: a pessoa confirmou parar a rádio, mas o pedido espera o DJ e ela segue."""
+    world = call(current=None, queue=[], radio_mode=object())
+    closed = AsyncMock()
+    monkeypatch.setattr(radio_guard, "_close", closed)
+    passed = radio_guard.RadioPass(world.player.radio_epoch, NS())
+    inter = world.inter(1)
+    accepted = await radio_guard.enqueue_songs(
+        world.service, ME, inter, world.player, passed, new(), announce=AsyncMock()
+    )
+    text = closed.await_args.args[1]
+    assert not accepted and pending(world) == [(1, "x")] and world.player.radio_mode is not None
+    assert text == world.player.tr("jukebox.radio.leave.waits_dj") and len(answers) == 1
 
 
 @pytest.mark.parametrize("raw", ["muse:req:v1:", "muse:req:v1:yes:x:1", "muse:req:v2:yes:1:x", "musicplayer_skip"])

@@ -13,7 +13,16 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from empiremuse.player.authority import real_dj
 from empiremuse.player.results import Refused, Result
-from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, UNDO_WINDOW_S, Undo, owns, placed, queue_room, restore
+from empiremuse.player.queue_rules import (
+    MAX_QUEUE_TECHNICAL,
+    UNDO_WINDOW_S,
+    Undo,
+    owns,
+    placed,
+    queue_limit,
+    queue_room,
+    restore,
+)
 
 if TYPE_CHECKING:
     from empiremuse.player.control_lock import OnWait
@@ -27,6 +36,12 @@ NOT_DJ = Refused("forbidden", {"reason": "not_dj"})
 
 def queue_changed(player: Any) -> Refused:
     return Refused("queue_changed", {"queue_version": player.queue.version})
+
+
+async def songs_limit(ctx: Ctx) -> int:
+    """Quantas músicas a fila aceita neste pedido."""
+    option = ctx.call.bot.config["QUEUE_MAX_ENTRIES"]
+    return queue_limit(option, owner=option > 0 and await ctx.call.bot.is_owner(ctx.place.member))
 
 
 def confirm_leaving(player: Any) -> Refused:

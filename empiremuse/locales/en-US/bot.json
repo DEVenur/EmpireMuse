@@ -1366,6 +1366,7 @@
   "jukebox.radio.leave.stopped": "📻 The radio stopped.",
   "jukebox.radio.leave.already_off": "The radio had already stopped. Your request goes ahead.",
   "jukebox.radio.leave.cancelled": "Request cancelled. The radio keeps playing.",
+  "jukebox.radio.leave.waits_dj": "The radio keeps playing. The DJ decides your request.",
   "jukebox.radio.leave.timeout": "Time to confirm ran out. The radio keeps playing.",
   "jukebox.radio.leave.not_author": "Only the person who made the request can answer.",
   "jukebox.radio.player_closed": "The Jukebox player was closed, so your request didn't go through. Request it again.",

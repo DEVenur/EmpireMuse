@@ -306,7 +306,7 @@ async def embed(world, control):
 def typed(world):
     message = NS(id=77, guild=world.guild, channel=NS(), author=world.people[1])
     req = NS(message=message, player=world.player, tracks=new(), attachment=None, radio_pass=RadioPass(), response=None)
-    req.components, req.embed, req.destroy_message = [], None, False
+    req.components, req.embed, req.destroy_message, req.cleanup = [], None, False, False
     return jukebox_steps._pr_enqueue(world.cog(Music), req)
 
 
@@ -374,6 +374,18 @@ async def test_playing_now_a_song_of_a_full_queue_is_not_refused_by_the_ceiling(
         await embed_button(world, PlayerControls.embed_enqueue_track, "b")
     await embed_button(world, PlayerControls.embed_forceplay, "b")
     assert world.player.current.unique_id == "b" and queue_of(world) == "acd"
+
+
+@pytest.mark.regression
+async def test_a_song_of_the_history_asked_by_the_embed_belongs_to_who_clicked():
+    world = queue_world()
+    old = song("velha", 2)
+    old.info["extra"]["requester"] = 2
+    world.player.played.append(old)
+    await embed_button(world, PlayerControls.embed_enqueue_track, "velha")
+    asked = world.player.queue[-1]
+    assert (asked.unique_id, asked.info["extra"]["requester"]) == ("velha", 1) and not world.player.played
+    assert old.info["extra"]["requester"] == 2
 
 
 @pytest.mark.regression

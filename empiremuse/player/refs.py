@@ -34,6 +34,13 @@ def requested(track: Any, user_id: int) -> Any:
     return mine
 
 
+def asked_again(track: Any, user_id: int) -> Any:
+    """A mesma música do histórico, com o mesmo id, agora de ``user_id``."""
+    mine = requested(track, user_id)
+    mine.unique_id = track.unique_id
+    return mine
+
+
 def _light(tracks: Iterable[Any]) -> list[Any]:
     """Cópias em que a playlist é só o nome e o link: a do nó traz todas as músicas dela, muito mais que as guardadas."""
     shells: dict[int, PartialPlaylist] = {}

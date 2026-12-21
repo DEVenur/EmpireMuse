@@ -698,6 +698,7 @@ async def test_a_radio_transition_after_the_jukebox_gate_drops_the_song_with_the
     call = PlayerWorld(people=2, radio_mode=object(), radio_epoch=2)
     track = faixa_youtube(1)
     req = NS(
+        cleanup=False,
         message=NS(guild=call.guild, channel=NS(), author=call.people[1]),
         player=call.player,
         tracks=[track] if step == "single" else NS(tracks=[track]),
@@ -1222,7 +1223,8 @@ async def test_an_embed_track_found_in_the_history_leaves_it_only_after_the_gate
     assert list(player.played) == [old]  # só procurou
     await controller_embed._pc_embed_track(cog, req)
     assert list(player.played) == ([] if passes else [old])
-    assert (old in player.queue or old is player.current) is passes
+    placed = [track.unique_id for track in (player.current, *player.queue) if track is not None]
+    assert (old.unique_id in placed) is passes
 
 
 @pytest.mark.critical

@@ -27,6 +27,7 @@ from empiremuse.music_cog.player_control import control_of, finish, placement_no
 from empiremuse.music_cog.radio_guard import RadioPass, confirm_leave_radio, enqueue_songs
 from empiremuse.player.bring import join_voice
 from empiremuse.player.preparing import request_of
+from empiremuse.player.refs import asked_again
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.user_limits import quota_for, track_fav_error_text
 from empiremuse.utils.music.interactions import (
@@ -225,7 +226,8 @@ async def _pc_embed_find_track(self, req):
             for found in (player.queue, player.played, player.failed_tracks):
                 t = next((t for t in found if t.uri.startswith(url) or url.startswith(t.uri)), None)
                 if t is not None:
-                    track = [t]
+                    # a da fila continua de quem a pediu; a do histórico é um pedido novo
+                    track = [t if found is player.queue else asked_again(t, interaction.author.id)]
                     break
 
     req.seek_status = seek_status

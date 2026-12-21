@@ -264,15 +264,12 @@ def _back(scene: Scene, standing: Standing, control: bool, words: dict[Door, str
 
 
 def _request(request: Request, scene: Scene) -> dict[str, Any]:
-    """Um pedido na tela: a primeira música e quantas são. A capa só existe para o que toca ou está na fila (PT-40)."""
+    """Um pedido na tela: a primeira música e quantas são. A capa sai só para quem pode ver o pedido (``requested_track``)."""
     return {
         "id": request.id,
-        "track": {
-            **track_fields(request.tracks[0]),
-            "requester": _person(request.user_id, scene),
-            "has_cover": False,
-        },
+        "track": {**track_fields(request.tracks[0]), "requester": _person(request.user_id, scene)},
         "total": len(request.tracks),
+        "expires_ms": request.expires_ms,
     }
 
 

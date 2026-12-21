@@ -52,7 +52,7 @@ from empiremuse.player.next_state import state_after
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import QueueOps, confirm_leaving
 from empiremuse.player.radio_ops import RadioOps
-from empiremuse.player.requests import RequestOps
+from empiremuse.player.requests import Asking, RequestOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
@@ -180,12 +180,15 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
         pool: BotPool,
         *,
         now: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ) -> None:
         self.pool = pool
         self.now = now
+        self.wall = wall
         self.sleep = sleep
         self._in_flight: set[tuple[int, int]] = set()
+        self._asking: set[Asking] = set()
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
         self.preparing = Preparing(now, self.creating)
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)

@@ -3079,7 +3079,7 @@ paths:
       description: |
         Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity.
 
-        `t/<id>`: uma música da call em que a pessoa está agora (a atual ou uma da fila). `r/<ref>`: uma que ela achou pela busca ou por link. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
+        `t/<id>`: uma música da call em que a pessoa está agora (a atual, uma da fila ou a de um pedido que espera o DJ e que ela pode ver). `r/<ref>`: uma que ela achou pela busca ou por link. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
 
         A imagem é quadrada, sai já convertida e tem até `s` pixels de lado: uma capa menor não é ampliada. Enquanto ela não fica pronta, ou com 8 capas da pessoa já em andamento, `409 busy` com `Retry-After`. Limite: 240 por minuto por pessoa.
       security:
@@ -6201,13 +6201,14 @@ components:
     PlayerRequest:
       type: object
       additionalProperties: false
-      required: [id, track, total]
+      required: [id, track, total, expires_ms]
       properties:
         id: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
         track:
           $ref: "#/components/schemas/PlayerQueueItem"
-          description: A primeira música do pedido e quem pediu. A capa só existe depois que ela entra na fila (`has_cover` é sempre `false`).
+          description: A primeira música do pedido e quem pediu. A capa (`has_cover`) sai em `/player/covers/t/{id}` enquanto a pessoa vê o pedido.
         total: {type: integer, minimum: 1, description: Quantas músicas o pedido tem.}
+        expires_ms: {type: integer, minimum: 0, description: "Quando o pedido sai sozinho, em ms desde 1970."}
     PlayerRequestWrite:
       type: object
       additionalProperties: false

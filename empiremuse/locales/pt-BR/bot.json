@@ -1381,6 +1381,7 @@
   "jukebox.radio.leave.stopped": "📻 A rádio parou.",
   "jukebox.radio.leave.already_off": "A rádio já tinha parado. Seu pedido segue.",
   "jukebox.radio.leave.cancelled": "Pedido cancelado. A rádio continua.",
+  "jukebox.radio.leave.waits_dj": "A rádio continua. O DJ decide o seu pedido.",
   "jukebox.radio.leave.timeout": "O prazo para confirmar acabou. A rádio continua.",
   "jukebox.radio.leave.not_author": "Só quem fez o pedido pode responder.",
   "jukebox.radio.player_closed": "O player da Jukebox foi encerrado, então o pedido não seguiu. Peça de novo.",

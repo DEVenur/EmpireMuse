@@ -24,7 +24,7 @@ from typing import Any, Optional
 import disnake
 
 from empiremuse.player.preparing import request_of
-from empiremuse.player.results import Actor, Refused
+from empiremuse.player.results import Actor, Done, Refused
 from empiremuse.utils.music.errors import GenericError
 
 logger = logging.getLogger(__name__)
@@ -259,11 +259,12 @@ async def enqueue_songs(
     *,
     announce: Callable[[Any, Any], Awaitable[None]],
     answer: Optional[Callable[[dict[str, Any]], Awaitable[Any]]] = None,
+    cleanup: bool = False,
     **order: Any,
 ) -> bool:
     """O pedido de um comando ou botão que passou pela porta (``order``: o resto do ``enqueue``). ``True`` = as músicas entraram;
     ``False`` = abriu a votação da rádio, e o passo já disse, ou o pedido espera o DJ: aí a resposta é "pedido enviado", por ``answer``, e
-    não o ``announce``. Uma recusa levanta o erro dela, com o passo fechado."""
+    não o ``announce``; com ``cleanup`` ela sai do chat quando o pedido acaba. Uma recusa levanta o erro dela, com o passo fechado."""
     from empiremuse.music_cog.player_control import finish
     from empiremuse.utils.music.checks import drop_dj
     from empiremuse.utils.music.request_ui import sent_payload
@@ -273,7 +274,9 @@ async def enqueue_songs(
             await announce(player, done)
             return
         payload = sent_payload(player.tr, done.fields["requested"], player.bot.user.id)
-        await (answer(payload) if answer is not None else _send(inter, payload))
+        sent = await (answer(payload) if answer is not None else _send(inter, payload))
+        if cleanup:
+            service.tie_answer(player, done.fields["requested"].id, sent)
 
     result = None
     try:
@@ -289,7 +292,8 @@ async def enqueue_songs(
     finally:
         voting = isinstance(result, Refused) and result.fields.get("reason") == "vote_opened"
         if passed.click is not None:
-            await _close(passed.click, _outcome(player, voting), clicked=True)
+            waiting = isinstance(result, Done) and result.fields["placed"] == "request"
+            await _close(passed.click, _outcome(player, voting, waiting), clicked=True)
     if voting:
         drop_dj(inter)
         return False
@@ -297,16 +301,16 @@ async def enqueue_songs(
     return result.fields["placed"] != "request"
 
 
-def _outcome(player: Any, voting: bool) -> str:
+def _outcome(player: Any, voting: bool, waiting: bool = False) -> str:
     from empiremuse.rules.radio_mode import VOTE_TTL_S
 
     if voting:
         return player.tr("jukebox.radio.vote.opened", channel=f"<#{player.text_channel.id}>", seconds=VOTE_TTL_S)
     if player.is_closing:
         return player.tr("jukebox.radio.player_closed")
-    return player.tr(
-        "jukebox.radio.leave.cancelled" if player.radio_mode is not None else "jukebox.radio.leave.stopped"
-    )
+    if player.radio_mode is None:
+        return player.tr("jukebox.radio.leave.stopped")
+    return player.tr("jukebox.radio.leave.waits_dj" if waiting else "jukebox.radio.leave.cancelled")
 
 
 async def answer_stray_click(interaction: Any, tr_of: Callable[[], Awaitable[Callable[..., str]]]) -> bool:

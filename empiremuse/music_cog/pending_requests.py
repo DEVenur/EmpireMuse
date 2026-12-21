@@ -62,7 +62,10 @@ class PendingRequestsMixin:
         if isinstance(result, Refused):
             await interaction.followup.send(text, ephemeral=True, allowed_mentions=QUIET)
             return
-        await interaction.edit_original_message(content=text, embeds=[], components=[], allowed_mentions=QUIET)
+        try:
+            await interaction.edit_original_message(content=text, embeds=[], components=[], allowed_mentions=QUIET)
+        except disnake.NotFound:
+            pass  # no canal da Jukebox com limpeza, a resposta sai junto com o pedido
 
     async def _pending_request_list(self, interaction: Any, click: Click, tr: Any) -> dict[str, Any]:
         service, actor = control_of(self), _actor(interaction, click)

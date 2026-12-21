@@ -6,6 +6,7 @@ class JukeboxParseState:
 
     __slots__ = (
         "attachment",
+        "cleanup",
         "components",
         "data",
         "destroy_message",
@@ -23,6 +24,7 @@ class JukeboxParseState:
 
     def __init__(self, *, message, text_channel, data, response, attachment, source):
         self.message = message
+        self.cleanup = False
         self.text_channel = text_channel
         self.data = data
         self.response = response

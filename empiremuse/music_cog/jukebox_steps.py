@@ -174,6 +174,7 @@ async def _pr_enqueue(self, req):
         req.tracks[:1] if single else req.tracks.tracks,
         connect=connect,
         announce=announce,
+        cleanup=req.cleanup,
     )
 
 

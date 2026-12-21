@@ -1,8 +1,7 @@
 """Os pedidos que esperam o DJ no Discord: o aviso no chat do player, a lista que só o DJ abre e a resposta de quem pediu. Só monta texto e
 componentes e escreve o aviso; quem decide é o ``PlayerControlService`` (``player/requests``).
 
-O aviso é público e diz só que há pedidos: nem nomes nem músicas. É um por player, sempre a mesma mensagem, editada quando o primeiro pedido
-chega e quando o último sai. O ``custom_id`` leva a ação, o bot que toca e o id do pedido; nada disso é confiado: o serviço procura o pedido
+O aviso é público e diz só que há pedidos: nem nomes nem músicas. É um por player, do primeiro pedido até o último sair. O ``custom_id`` leva a ação, o bot que toca e o id do pedido; nada disso é confiado: o serviço procura o pedido
 só no player da call de quem clicou.
 """
 
@@ -23,6 +22,7 @@ if TYPE_CHECKING:
 PREFIX = "muse:req:v1:"
 LIST, PICK, ACCEPT, REFUSE, WITHDRAW = "list", "pick", "yes", "no", "drop"
 TITLE_LIMIT = 80
+NOTICE_GAP_S = 60  # pedir e retirar em série não enche o chat de avisos
 
 logger = logging.getLogger(__name__)
 
@@ -99,46 +99,44 @@ def list_payload(tr: Tr, requests: Sequence[Request], bot_id: int, chosen: str =
     return {"content": note, "embeds": [embed], "components": components}
 
 
-def notice_payload(tr: Tr, bot_id: int, *, waiting: bool) -> dict[str, Any]:
-    if not waiting:
-        return {"content": tr("player.requests.empty"), "components": []}
+def notice_payload(tr: Tr, bot_id: int) -> dict[str, Any]:
     button = _button(tr("player.requests.open"), disnake.ButtonStyle.primary, LIST, bot_id)
     return {"content": tr("player.requests.notice"), "components": [button]}
 
 
-async def sync_notice(player: Any) -> None:
-    """Deixa o aviso do chat igual ao que há: um pedido esperando ou nenhum. O player acabou: o aviso sai. Falhar aqui nunca estraga um
-    pedido; a próxima mudança tenta de novo."""
+async def sync_notice(player: Any, now: float) -> Optional[float]:
+    """O aviso existe só enquanto há pedidos: sai com o último, e o próximo pedido manda um novo, que chama a atenção do DJ. Entre dois avisos
+    novos passam ``NOTICE_GAP_S``; devolve quanto falta para o que ainda espera por isso. Falhar aqui nunca estraga um pedido."""
     book = player.requests
-    waiting = bool(book.items)
-    try:
-        if book.closed:
-            notice, book.notice = book.notice, None
-            if notice is not None:
-                await notice.delete()
-        elif waiting != book.notice_on:
-            payload = notice_payload(player.tr, player.bot.user.id, waiting=waiting)
-            await _write(book, player.text_channel, payload)
-            book.notice_on = waiting and book.notice is not None
-    except disnake.NotFound:
-        pass  # apagado por alguém no mesmo instante
-    except Exception as error:  # noqa: BLE001 - o aviso é cortesia; só o tipo vai ao log
-        logger.warning("Aviso de pedidos não atualizado (%s)", type(error).__name__)
-
-
-async def _write(book: Any, channel: Any, payload: dict[str, Any]) -> None:
-    """Edita o aviso; sem um (nunca saiu, foi apagado ou ficou em outro canal), manda um novo só se há pedidos."""
-    quiet = disnake.AllowedMentions.none()
-    notice = book.notice
-    if notice is not None:
+    if book.closed or not book.items:
+        notice, book.notice = book.notice, None
+        await _delete(notice)
+    elif book.notice is None:
+        if (left := book.next_notice - now) > 0:
+            return left
+        book.next_notice = now + NOTICE_GAP_S
+        channel = player.text_channel
         try:
-            await notice.edit(**payload, allowed_mentions=quiet)
-        except disnake.NotFound:
-            book.notice = None
-        else:
-            if not payload["components"] or getattr(channel, "id", None) == notice.channel.id:
-                return
-            await notice.delete()
-            book.notice = None
-    if payload["components"] and channel is not None:
-        book.notice = await channel.send(**payload, allowed_mentions=quiet)
+            if channel is not None:
+                payload = notice_payload(player.tr, player.bot.user.id)
+                book.notice = await channel.send(**payload, allowed_mentions=disnake.AllowedMentions.none())
+        except Exception as error:  # noqa: BLE001 - o aviso é cortesia; só o tipo vai ao log
+            logger.warning("Aviso de pedidos não enviado (%s)", type(error).__name__)
+    return None
+
+
+async def drop_answers(book: Any) -> None:
+    """Apaga as respostas dos pedidos que acabaram (``tie_answer``)."""
+    waiting = {request.id for request in book.items}
+    for request_id in [request_id for request_id in book.answers if request_id not in waiting]:
+        await _delete(book.answers.pop(request_id))
+
+
+async def _delete(message: Any) -> None:
+    try:
+        if message is not None:
+            await message.delete()
+    except disnake.NotFound:
+        pass  # alguém já apagou
+    except Exception as error:  # noqa: BLE001 - só a limpeza falhou; só o tipo vai ao log
+        logger.warning("Mensagem de pedido não apagada (%s)", type(error).__name__)

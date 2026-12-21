@@ -461,6 +461,17 @@ class QueueTest(PlayerWriteCase):
         assert (undone.code, [track.unique_id for track in world.player.queue]) == (200, ["b", "c", "d"])
 
     @pytest.mark.regression
+    def test_o_pedido_ao_dj_cujo_bot_nao_entra_na_call_diz_isso_e_nao_espera(self):
+        world = self.enter()
+        world.bot.get_data.return_value = {**world.bot.get_data.return_value, "queue_approval": True}
+        world.guild.me.voice = world.player.channel_id = None
+        with patch("empiremuse.player.enqueue.join", side_effect=GenericError("sem conexão de voz")):
+            answer = self.ask(*self.refs("x"))
+
+        assert (answer.code, error_code(answer)) == (503, "bot_unavailable")
+        assert world.player.requests.items == ()
+
+    @pytest.mark.regression
     def test_o_bot_que_nao_entra_na_call_diz_isso_e_nada_fica_na_fila(self):
         world = self.enter(current=None, queue=[])
         world.without_player()
