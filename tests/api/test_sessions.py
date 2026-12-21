@@ -344,6 +344,7 @@ def test_destroy_user_drops_the_guild_authorizer_cache_through_the_runtime_wirin
     from empiremuse.panel.authz import GuildAccess, GuildAuthorizer
     from empiremuse.panel.member_authz import MemberAccess, MemberAuthorizer
     from empiremuse.panel.sessions import SessionStore
+    from empiremuse.player.refs import RefStore
     from tests.panel.helpers import https_config, load_settings
     from tests.panel.helpers_login import FakeClock
 
@@ -355,6 +356,7 @@ def test_destroy_user_drops_the_guild_authorizer_cache_through_the_runtime_wirin
         idempotency=IdempotencyStore(clock),
         authorizer=GuildAuthorizer(pool, clock=clock),
         member_authorizer=MemberAuthorizer(pool, clock=clock),
+        player_refs=RefStore(clock),
     )
     register_user_listeners(store, ctx)
     access = GuildAccess(guild_id="42", name="S", icon_url=None, bots=())

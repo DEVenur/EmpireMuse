@@ -144,6 +144,7 @@ class World:
             is_owner=AsyncMock(return_value=False),
             config={"YOUTUBE_TRACK_COOLDOWN": 0, "QUEUE_MAX_ENTRIES": 0},
             get_guild=lambda gid: self.guild if gid == 1 else None,
+            guilds=[self.guild],
             get_channel=lambda cid: self.guild.get_channel(cid),
             get_color=lambda *_: 0,
             dispatch=Mock(),

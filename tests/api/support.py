@@ -25,6 +25,7 @@ from empiremuse.panel.services.tokens import SignedTokens
 from empiremuse.panel.sessions import ActivityPlace, ActivitySessionStore, PanelUser
 from empiremuse.panel.settings import load_session_limits
 from empiremuse.panel.state import ensure_panel_state
+from empiremuse.player.refs import RefStore
 from tests.api.helpers import NOW, SERVICE_KEY, WEB_PORT, external_config
 
 CLIENT_ID = "123456789012345678"
@@ -147,6 +148,7 @@ class ApiTestCase(AsyncHTTPTestCase):
                 derive_key(self.settings.signing_secret, PURPOSE_RADIO_RESET), self.clock
             ),
             member_authorizer=MemberAuthorizer(self.pool, clock=self.clock),
+            player_refs=RefStore(self.clock),
         )
         register_user_listeners(self.store, self.ctx)  # a mesma ligação do runtime
         return build_api_app(self.ctx)

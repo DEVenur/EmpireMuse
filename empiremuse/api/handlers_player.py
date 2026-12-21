@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import logging
 import re
+from dataclasses import replace
 from typing import Any
 
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
-from empiremuse.api.errors import SESSION_EXPIRED, ApiError, validation_failed
+from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
+from empiremuse.api.errors import SESSION_EXPIRED, ApiError, not_found, validation_failed
+from empiremuse.api.idempotency import Reply
 from empiremuse.api.live import detached_reason
+from empiremuse.api.player_results import action_reply, enqueue_reply
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
+from empiremuse.api.writes_player import Enqueue, parse_action, parse_enqueue
 from empiremuse.player.call import look, others_in_queue, resolve_call
+from empiremuse.player.results import Actor, Done, Result
 from empiremuse.player.snapshot import clock_section, common_sections, me_section, queue_section, read_scene
 from empiremuse.utils.db import DBModel
+
+logger = logging.getLogger(__name__)
 
 _OFFSET = re.compile(r"[0-9]{1,5}", re.ASCII)
 
@@ -59,9 +68,86 @@ class PlayerHandler(ApiHandler):
         self.write({"state": "detached", "reason": reason})
 
 
+class PlayerWriteHandler(DataHandler):
+    """Uma escrita do player: só chama o serviço, que decide, e traduz o resultado."""
+
+    session_kinds = PANEL_AND_ACTIVITY
+
+    def actor(self) -> Actor:
+        """Quem age, só da sessão. Na Activity o servidor é o dela; no painel decide a voz que os gateways veem."""
+        place = self.session.place
+        if place is None:
+            return Actor(int(self.session.user.id), "panel")
+        return Actor(int(self.session.user.id), "activity", place.guild_id)
+
+
+class PlayerActionsHandler(PlayerWriteHandler):
+    """``POST /player/actions``: uma ação do player, um esquema por ``op``."""
+
+    own_limit = "player_actions"
+
+    async def post(self) -> None:
+        body = self.json_body()
+        op, args = parse_action(body)
+        if op == "radio_play":
+            self._spend(self.ctx.limits.player_radio, self.session.user.id)
+
+        async def work() -> Reply:
+            operation = getattr(self.ctx.pool.player_control, op)
+            return action_reply(op, await operation(self.actor(), **args))
+
+        await self.run_write(body, work)
+
+
+class PlayerQueueHandler(PlayerWriteHandler):
+    """``POST /player/queue``: põe na fila músicas que a pessoa achou pela busca ou por link."""
+
+    own_limit = "player_queue"
+
+    async def post(self) -> None:
+        body = self.json_body()
+        order = parse_enqueue(body)
+        if IDEMPOTENCY_HEADER not in self.request.headers:  # sem ela, um pedido repetido poria a música duas vezes
+            raise validation_failed("idempotency_key")
+
+        async def work() -> Reply:
+            return enqueue_reply(await self._enqueue(order))
+
+        await self.run_write(body, work)
+
+    async def _enqueue(self, order: Enqueue) -> Result:
+        actor = self.actor()
+        tracks = self.ctx.player_refs.take(actor.user_id, order.refs)
+        if tracks is None:
+            raise not_found()
+        entered: list[Done] = []
+
+        async def on_queue(result: Any) -> None:
+            entered.append(result)
+
+        try:
+            return await self.ctx.pool.player_control.enqueue(
+                actor,
+                tracks,
+                now=order.now,
+                replace=order.replace,
+                leave_radio=order.leave_radio,
+                expected_queue=order.expected_queue,
+                announce=on_queue,
+            )
+        except Exception:
+            if not entered:
+                raise
+            # a música já está na fila e o que falhou foi o bot entrar ou tocar: um erro aqui convidaria a pedir de novo
+            logger.exception("A música entrou na fila, mas o bot falhou ao começar")
+            return replace(entered[0], track_id=None, queue_version=None, pending=True)
+
+
 def player_routes() -> list[tuple[str, Any, str]]:
     """(caminho sob o prefixo, handler, caminho do OpenAPI)."""
     return [
         ("/player", PlayerHandler, "/player"),
         ("/player/stream", PlayerStreamHandler, "/player/stream"),
+        ("/player/actions", PlayerActionsHandler, "/player/actions"),
+        ("/player/queue", PlayerQueueHandler, "/player/queue"),
     ]

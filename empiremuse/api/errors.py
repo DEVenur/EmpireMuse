@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import tornado.web
 
@@ -19,7 +19,7 @@ BOT_UNAVAILABLE = "bot_unavailable"
 
 
 class ApiError(tornado.web.HTTPError):
-    """Falha esperada de uma rota: vira ``{"error": {"code", "fields"?, "request_id"}}`` com o status dado."""
+    """Falha esperada de uma rota: vira ``{"error": {"code", "fields"?, "details"?, "request_id"}}`` com o status dado."""
 
     def __init__(
         self,
@@ -29,12 +29,14 @@ class ApiError(tornado.web.HTTPError):
         fields: Optional[Sequence[str]] = None,
         retry_after: Optional[int] = None,
         current_version: Optional[str] = None,
+        details: Optional[Mapping[str, Any]] = None,
     ) -> None:
         super().__init__(status)
         self.code = code
         self.fields = list(fields) if fields else None
         self.retry_after = retry_after
         self.current_version = current_version  # só no ``409 conflict`` de versão: a versão que o formulário tem agora
+        self.details = dict(details) if details else None  # só nas recusas do player: o motivo e o estado de agora
 
 
 def validation_failed(*fields: str, status: int = 400) -> ApiError:

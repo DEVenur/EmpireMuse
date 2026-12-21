@@ -11,6 +11,9 @@ USER_READ_PER_MINUTE = 120
 USER_WRITE_PER_MINUTE = 20
 KEY_PER_MINUTE = 600
 PLAYER_READ_PER_MINUTE = 30
+PLAYER_ACTIONS_BURST, PLAYER_ACTIONS_WINDOW_S = 10, 10  # 60 por minuto, no máximo 10 seguidas
+PLAYER_QUEUE_PER_MINUTE = 20
+PLAYER_RADIO_PER_MINUTE = 10
 SESSIONS_PER_MINUTE = 120
 KEY_FAILURES_PER_MINUTE = 30
 WARN_WINDOW_SECONDS = 60
@@ -27,6 +30,10 @@ class ApiLimits:
         self.key = RateLimiter(KEY_PER_MINUTE, clock=clock)
         # as rotas do player têm baldes próprios por pessoa: uma call movimentada não gasta os do resto do painel nem o da chave
         self.player_read = RateLimiter(PLAYER_READ_PER_MINUTE, clock=clock)
+        self.player_actions = RateLimiter(PLAYER_ACTIONS_BURST, PLAYER_ACTIONS_WINDOW_S, clock=clock)
+        self.player_queue = RateLimiter(PLAYER_QUEUE_PER_MINUTE, clock=clock)
+        # tocar rádio não passa pelo ``control_lock`` nem pela vaga de uma ação por pessoa: além do balde das ações, tem o próprio
+        self.player_radio = RateLimiter(PLAYER_RADIO_PER_MINUTE, clock=clock)
         self.sessions = RateLimiter(SESSIONS_PER_MINUTE, clock=clock)
         self.key_failures = RateLimiter(KEY_FAILURES_PER_MINUTE, clock=clock)
         self._clock = clock
