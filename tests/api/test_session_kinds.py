@@ -147,10 +147,12 @@ def test_ociosidade_e_prazo_total(store, clock):
     clock.advance(1)
 
     assert store.get_api(idle, "k") is None
-    for _ in range(3):
-        clock.advance(ACTIVITY_IDLE_SECONDS)
-        last = store.get_api(used, "k")
-    assert last is None
+    alive = []
+    hour = ACTIVITY_IDLE_SECONDS
+    for seconds in (0, hour, hour, hour - 1):  # nunca ociosa: só o prazo total a tira
+        clock.advance(seconds)
+        alive.append(store.get_api(used, "k") is not None)
+    assert alive == [True, True, True, False]
     assert ACTIVITY_TTL_SECONDS == 4 * ACTIVITY_IDLE_SECONDS
 
 

@@ -12,7 +12,7 @@ from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
 from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, not_found, validation_failed
 from empiremuse.api.idempotency import Reply
-from empiremuse.api.live import detached_reason
+from empiremuse.api.live import detached_reason, read_guild_data
 from empiremuse.api.player_results import action_reply, enqueue_reply, refusal
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
@@ -21,7 +21,6 @@ from empiremuse.player.call import Call, look, others_in_queue, resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
 from empiremuse.rules.search_engines import LABELS
-from empiremuse.utils.db import DBModel
 from empiremuse.utils.music.player_covers import SIDES
 
 logger = logging.getLogger(__name__)
@@ -48,7 +47,10 @@ class PlayerHandler(ApiHandler):
         if isinstance(call, str):
             self._detached(detached_reason(call))
             return
-        guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
+        try:
+            guild_data = await read_guild_data(call)
+        except TimeoutError:
+            raise ApiError(503, BOT_UNAVAILABLE) from None  # banco lento: o painel tenta de novo
         # daqui até a resposta não há ``await``: a sessão e a call conferidas agora valem para o que sai
         if not self.session_alive():
             raise ApiError(401, SESSION_EXPIRED)
