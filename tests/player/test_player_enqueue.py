@@ -15,9 +15,11 @@ from empiremuse.player import bring
 from empiremuse.player.queue_rules import MAX_QUEUE_TECHNICAL, arrange
 from empiremuse.player.results import Actor, Done
 from empiremuse.utils.music.errors import GenericError
+from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.others import PlayerControls
 from empiremuse.utils.radio.jukebox_radio import Refused as RadioRefused
 from tests.player.test_player_queue_ops import ME, NOT_DJ, OTHER, queue_of, queue_world
+from tests.player.test_player_races import started
 from tests.player.test_player_service import kind
 from tests.support.player_world import World, song
 
@@ -126,6 +128,63 @@ async def test_an_answer_that_fails_does_not_leave_the_song_waiting():
     with pytest.raises(ConnectionError):
         await world.do.enqueue(ME, new(), announce=AsyncMock(side_effect=ConnectionError))
     assert world.player.current.unique_id == "x"
+
+
+async def test_playing_now_waits_for_the_stage_lock(monkeypatch):
+    world = queue_world()
+    started(world, monkeypatch, 60, stage_title_event=True)  # no palco a trava é de 120 s
+    assert kind(await world.do.enqueue(ME, new(), now=True)) == "refused:stage_locked"
+    assert queue_of(world) == "abcd" and world.player.done == []
+    assert isinstance(await world.do.enqueue(ME, new()), Done)  # no fim da fila não há o que esperar
+
+
+# ---------------------------------------------------------------------- o que mudou durante a resposta
+
+
+def song_ended(world):
+    world.player.current = world.player.last_track = world.player.queue.popleft()
+
+
+def song_ending(world):
+    world.player.locked = True  # a próxima já vai tocar, e a que termina ainda aparece
+
+
+def between_songs(world):
+    world.player.current = None
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("change", "playing", "queue", "done"),
+    [
+        (song_ended, "x", "abcd", []),
+        (song_ending, "atual", "xabcd", []),
+        (between_songs, "x", "abcd", ["next"]),
+        (lambda world: world.leave(1), "atual", "xabcd", []),
+    ],
+    ids=["song_ended", "song_ending", "between_songs", "person_left"],
+)
+async def test_playing_now_checks_the_song_and_the_person_again_after_the_answer(change, playing, queue, done):
+    """A música pedida nunca é pulada, e a atual só termina se ainda é a mesma e quem pediu ainda está na call."""
+    world = queue_world()
+    result = await world.do.enqueue(ME, new(), now=True, announce=AsyncMock(side_effect=lambda _: change(world)))
+    assert isinstance(result, Done) and result.track_id == playing
+    assert (world.player.current.unique_id, queue_of(world), world.player.done) == (playing, queue, done)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("operation", ["enqueue", "skip", "back"])
+async def test_a_radio_that_starts_while_the_song_ends_goes_on(operation):
+    world = queue_world()
+    player = world.player
+    player.played.append(song("antes", 2))
+
+    async def track_end(ignore_track_loop=False):
+        player.radio_mode, player.radio_epoch = object(), player.radio_epoch + 1
+
+    player.track_end = track_end
+    await (world.do.enqueue(ME, new(), now=True) if operation == "enqueue" else getattr(world.do, operation)(ME))
+    assert player.radio_mode is not None and player.done == []
 
 
 # ---------------------------------------------------------------------- o teto da fila
@@ -280,6 +339,21 @@ async def test_over_a_live_radio_the_request_waits_for_the_confirmation(answer):
         assert kind(result) == f"refused:{expected}" and world.player.done == [] and not world.player.queue
 
 
+@pytest.mark.regression
+async def test_who_leaves_the_call_while_the_radio_stops_puts_no_song(monkeypatch):
+    world, idle = World(people=3, current=None, radio_mode=object()), AsyncMock()
+    monkeypatch.setattr(playback_steps, "go_idle", idle)
+
+    async def leave(member, player):
+        player.radio_mode, player.radio_epoch = None, 1
+        world.leave(1)
+
+    world.pool.radio.jukebox = NS(leave_for_music=leave)
+    result = await world.do.enqueue(ME, new(), leave_radio=True)
+    assert kind(result) == "refused:other_call" and not world.player.queue and world.player.done == []
+    idle.assert_awaited_once_with(world.player)  # a rádio já parou: o tempo ocioso começa
+
+
 # ---------------------------------------------------------------------- sem player: traz o bot
 
 
@@ -314,6 +388,46 @@ async def test_a_player_out_of_the_call_takes_requests_only_while_it_is_joining(
     assert queue_of(world) == ("x" if answer == "done" else "") and world.player.done == []
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("actor", "answer"), [(Actor(1, "command", 1, 900), "other_call"), (ME, "no_free_bot")], ids=["command", "panel"]
+)
+async def test_who_changed_call_during_the_search_is_told_so(actor, answer):
+    world = World(people=2)
+    world.leave(1)
+    world.people[1].voice = NS(channel=NS(id=51))
+    result = await world.do.enqueue(actor, new())
+    assert kind(result) == f"refused:{answer}" and not world.player.queue
+
+
+@pytest.mark.regression
+async def test_a_player_stopped_during_the_answer_does_not_connect():
+    world = World(people=2)
+    world.without_player()
+
+    async def announce(_):
+        await world.player.destroy()
+
+    assert kind(await world.do.enqueue(ME, new(), announce=announce)) == "refused:no_player"
+    assert world.player.done == ["destroy"]
+
+
+@pytest.mark.regression
+async def test_after_a_connection_that_failed_the_next_request_connects_again():
+    world = World(people=2)
+    actor = await made_by_a_command(world)
+
+    async def fails(player):
+        player.channel_id = 50  # o player guarda a call antes de entrar
+        raise ConnectionError
+
+    with pytest.raises(ConnectionError):
+        await world.do.enqueue(actor, new("x"), connect=fails)
+    world.now += 60
+    assert isinstance(await world.do.enqueue(ME, new("y")), Done)
+    assert world.player.done == [("connect", 50), "next"] and world.player.current.unique_id == "x"
+
+
 async def test_a_player_that_lost_the_call_takes_no_request():
     world = World(people=2)
     world.guild.me.voice = None
@@ -336,7 +450,7 @@ def another_of_ours(world):
 
 
 def another_bot(world):
-    world.bot.get_data.return_value |= {"check_other_bots_in_vc": True}
+    world.guild_data["check_other_bots_in_vc"] = True
     world.channel.members.append(NS(id=77, bot=True))
 
 
@@ -385,7 +499,7 @@ async def test_the_jukebox_channel_is_where_the_player_writes():
     world.without_player()
     jukebox = NS(id=9, permissions_for=world.channel.permissions_for)
     world.bot.get_channel = {9: jukebox}.get
-    world.bot.get_data.return_value |= {"player_controller": {"channel": "9"}}
+    world.guild_data["player_controller"] = {"channel": "9"}
     assert isinstance(await world.do.enqueue(ME, new()), Done) and world.player.text_channel is jukebox
 
 

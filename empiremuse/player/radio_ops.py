@@ -11,7 +11,7 @@ import math
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional, Union
 
-from empiremuse.player.bring import bring_player, join_voice
+from empiremuse.player.bring import bring_player, join, join_voice
 from empiremuse.player.call import Call, look, resolve_call, voice_guild
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 
@@ -90,8 +90,8 @@ class RadioOps:
                         return call
                     if not call.player.is_connected:
                         await jukebox.check_live(guild_id, call.channel_id, call.bot, station)
-                        call.player.joined_at = self.now()
-                        await join_voice(call.player, call.bot.get_guild(guild_id).get_channel(call.channel_id))
+                        voice = call.bot.get_guild(guild_id).get_channel(call.channel_id)
+                        await join(call.player, join_voice(call.player, voice), self.now())
             place = look(call, actor.user_id)
             if isinstance(place, str):
                 return Refused(place)

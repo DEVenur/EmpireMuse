@@ -10,7 +10,13 @@ from typing import Any, Optional
 from empiremuse.player.authority import EndAction
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.music.live_mark import is_live
+from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.music.models.event_steps import store_network_resume_position
+
+
+def _radio_began(player: Any, epoch: int) -> bool:
+    """Uma rádio ao vivo começou enquanto a música terminava (ela não espera o ``control_lock``): a próxima da fila não toca por cima."""
+    return player.radio_mode is not None and player.radio_epoch != epoch
 
 
 async def end_song(player: Any, ui: Any = None) -> None:
@@ -20,7 +26,10 @@ async def end_song(player: Any, ui: Any = None) -> None:
     track = player.current or player.last_track
     if track is not None:
         track.info["extra"]["track_loops"] = 0
+    epoch = player.radio_epoch
     await player.track_end(ignore_track_loop=True)
+    if _radio_began(player, epoch):
+        return
     player.ignore_np_once = True
     await player.process_next(inter=ui)
 
@@ -48,7 +57,10 @@ async def go_back(player: Any, ui: Any = None) -> None:
         await player.process_next(inter=ui)
         return
     player.is_previows_music = True
+    epoch = player.radio_epoch
     await player.track_end()
+    if _radio_began(player, epoch):
+        return
     await player.process_next(inter=ui, force_np=True)
 
 
@@ -74,15 +86,20 @@ async def end_current(player: Any, action: EndAction, ui: Any = None) -> None:
 
 
 async def play_next(player: Any) -> None:
-    """Toca já a próxima da fila; a atual termina, sem se repetir."""
-    if player.current is None:
-        await player.process_next()
-        return
+    """Termina a música atual, sem ela se repetir, e toca a próxima da fila."""
     if player.loop == "current":
         player.loop = False
     player.current.info["extra"]["track_loops"] = 0
+    epoch = player.radio_epoch
     await player.track_end(ignore_track_loop=True)
-    await player.process_next()
+    if not _radio_began(player, epoch):
+        await player.process_next()
+
+
+async def rest(player: Any) -> None:
+    """A rádio parou para uma música que não entrou: sem nada para tocar, o tempo ocioso começa."""
+    if player.current is None and not player.queue:
+        await playback_steps.go_idle(player)
 
 
 def find_in_queue(player: Any, track_id: str) -> Optional[tuple[Any, int, bool]]:

@@ -81,6 +81,10 @@ async def bring_player(
     if player is not None and (player.is_closing or getattr(player, "radio_id", None) is not None):
         return Refused("no_free_bot")
     if player is not None and player.is_connected:
+        if (
+            getattr(bot_channel(bot, guild_id), "id", voice.id) != voice.id
+        ):  # a pessoa trocou de call; o bot continua na dele
+            return Refused("other_call" if bot.user.id == actor.bot_id else "no_free_bot")
         if player.joined_at is None or now - player.joined_at >= JOIN_GRACE_S:
             return Refused("no_player", {"reason": "reconnecting"})
         if int(player.channel_id) != voice.id:
@@ -106,6 +110,17 @@ async def bring_player(
     if player is None:
         return Refused("no_player")
     return Call(bot, guild_id, player, voice.id, joining=True)
+
+
+async def join(player: Any, connecting: Awaitable[Any], now: float) -> None:
+    """Entra na call. Uma entrada que falhou não deixa o player como conectado: o próximo pedido tenta de novo."""
+    player.joined_at = now
+    try:
+        await connecting
+    except BaseException:
+        if bot_channel(player.bot, player.guild_id) is None:
+            player.channel_id = player.joined_at = None
+        raise
 
 
 async def join_voice(player: Any, voice: Any) -> None:

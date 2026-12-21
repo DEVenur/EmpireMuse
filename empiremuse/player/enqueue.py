@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from empiremuse.player import effects
 from empiremuse.player.authority import control_power, real_dj
-from empiremuse.player.bring import join_voice
-from empiremuse.player.call import Call, resolve_call, voice_guild
+from empiremuse.player.bring import join, join_voice
+from empiremuse.player.call import Call, look, resolve_call, voice_guild
 from empiremuse.player.queue_ops import NOT_DJ, refill, remember_undo
 from empiremuse.player.queue_rules import arrange, queue_limit
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
@@ -120,24 +120,15 @@ class EnqueueOps:
         announce: Announce,
         on_wait: OnWait,
     ) -> Result:
-        async def start(ctx: Ctx, now: bool) -> None:
+        async def start(ctx: Ctx, now: bool) -> Optional[Refused]:
             """Responde e toca. Uma resposta que falhou não deixa a música parada na fila."""
-            player = ctx.player
+            refused, playing = None, getattr(ctx.player.current, "unique_id", None)
             try:
                 if announce is not None:
                     await announce(done(ctx))
             finally:
-                if not player.is_connected:
-                    player.joined_at = self.now()
-                    await (connect(player) if connect is not None else join_voice(player, ctx.place.channel))
-                if now:
-                    await effects.play_next(player)
-                    ctx.acted = True  # também se a resposta falhou
-                elif player.current is None:
-                    await player.process_next()
-                    self._changed()  # fora do lock: a música que entrou na fila agora toca
-                else:
-                    player.update = True
+                refused = await self._begin(ctx, playing, now, connect)
+            return refused
 
         def done(ctx: Ctx) -> Done:
             return Done(getattr(ctx.player.current, "unique_id", None), ctx.player.queue.version, False, ctx.fields)
@@ -152,13 +143,43 @@ class EnqueueOps:
         if not isinstance(result, Done):
             return result
         if result.fields["placed"] != "now" and result.fields["added"]:
-            await start(accepted[0], False)
+            if refused := await start(accepted[0], False):
+                return refused
         elif not result.fields["added"] and announce is not None:
             await announce(result)
         after = done(accepted[0])
         return replace(result, track_id=after.track_id, queue_version=after.queue_version)
 
-    async def _place(self, ctx: Ctx, order: Order, start: Callable[[Ctx, bool], Awaitable[None]]) -> Result:
+    async def _begin(
+        self, ctx: Ctx, playing: Optional[str], now: bool, connect: Optional[Connect]
+    ) -> Optional[Refused]:
+        """Depois da resposta, com a música já na fila: entra na call e toca. ``now``: termina a música ``playing``, só se ela
+        ainda toca, não está acabando sozinha e quem pediu continua na call; senão a pedida espera a vez dela, que é a próxima."""
+        player, call = ctx.player, ctx.call
+        if player.is_closing or call.bot.music.players.get(call.guild_id) is not player:
+            return Refused("no_player")  # alguém parou o player durante a resposta
+        if not player.is_connected:
+            entering = connect(player) if connect is not None else join_voice(player, ctx.place.channel)
+            await join(player, entering, self.now())
+        if player.current is None:
+            await player.process_next()
+            if not now:
+                self._changed()  # fora do lock: a música que entrou na fila agora toca
+        elif (
+            now
+            and player.current.unique_id == playing
+            and not player.locked
+            and not isinstance(look(call, ctx.actor.user_id), str)
+        ):
+            await effects.play_next(player)
+        else:
+            player.update = True
+        ctx.acted = True  # também se a resposta falhou
+        return None
+
+    async def _place(
+        self, ctx: Ctx, order: Order, start: Callable[[Ctx, bool], Awaitable[Optional[Refused]]]
+    ) -> Result:
         """Quem pode, onde a música entra e quanto cabe; tudo o que muda a fila é feito de uma vez, sem espera no meio."""
         player, dj = ctx.player, real_dj(ctx.standing)
         if order.replace and not dj:
@@ -187,13 +208,22 @@ class EnqueueOps:
         if full():
             return Refused("queue_full", {"limit": limit})
 
-        async def effect() -> Optional[Refused]:
-            if player.radio_mode is not None and order.leave_radio and (refused := await self._leave_live(ctx)):
-                return refused
+        def too_late() -> Optional[Refused]:
+            """O que mudou enquanto a rádio parava ou o pedido era conferido."""
+            if isinstance(place := look(ctx.call, ctx.actor.user_id), str):
+                return Refused(place)
             if player.radio_mode is not None or order.radio_epoch not in (None, player.radio_epoch):
                 return Refused("radio_active", {"reason": "discarded"})
-            if full():  # outra porta encheu a fila enquanto este pedido era conferido
-                return Refused("queue_full", {"limit": limit})
+            return Refused("queue_full", {"limit": limit}) if full() else None
+
+        async def effect() -> Optional[Refused]:
+            leaving = player.radio_mode is not None and order.leave_radio
+            if leaving and (refused := await self._leave_live(ctx)):
+                return refused
+            if refused := too_late():
+                if leaving:
+                    await effects.rest(player)
+                return refused
             before = [] if order.replace else list(player.queue)
             waiting = {track.unique_id for track in before}
             queue, tracks = arrange(before, order.tracks, index, limit, may_move=dj)
@@ -209,9 +239,7 @@ class EnqueueOps:
             if order.replace:
                 ids = [track.unique_id for track in tracks]
                 ctx.fields["undo"] = remember_undo(player, ctx.actor.user_id, self.now(), taken, added=ids)
-            if now and tracks:
-                await start(ctx, True)
-            return None
+            return await start(ctx, True) if now and tracks else None
 
         return await self._commit(ctx, None, effect, promote=power.would_promote and bool(fresh()))
 
