@@ -48,7 +48,8 @@ Answer = Optional[Callable[[Any, Done], Awaitable[Any]]]
 class Order:
     """O pedido: as músicas na ordem em que tocam e onde a pessoa quer que elas entrem. ``leave_radio``: ela confirmou que a rádio pare.
     ``radio_epoch``: o do player quando ela pediu ou confirmou; uma rádio que começou depois descarta o pedido e continua. ``on_write``: chamado
-    com ``True`` logo antes de a fila ou os pedidos mudarem e com ``False`` se o que entrou saiu."""
+    com ``True`` logo antes de a fila ou os pedidos mudarem e com ``False`` se tudo o que entrou saiu
+    sem tocar: nada do pedido ficou."""
 
     tracks: tuple[Any, ...]
     now: bool = False
@@ -101,7 +102,7 @@ class EnqueueOps:
         comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
         pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado com
         ``True`` logo antes de a fila mudar: até ali o pedido não deixou nada. Se o bot não consegue entrar na call, o que o pedido pôs sai,
-        e ele é chamado com ``False``. Com ``queue_approval`` no servidor, o pedido de quem não é DJ de verdade espera o DJ
+        e ele é chamado com ``False`` se era tudo. Com ``queue_approval`` no servidor, o pedido de quem não é DJ de verdade espera o DJ
         (``placed: "request"``): nada entra na fila nem para a rádio."""
         if now and replace:
             raise ValueError("now e replace não vão juntos")
@@ -179,7 +180,7 @@ class EnqueueOps:
         """Depois da resposta, com a música já na fila: entra na call e toca. ``now``: termina a música ``playing``, só se ela
         ainda toca, não está acabando sozinha e quem pediu continua na call; senão a pedida espera a vez dela, que é a próxima."""
         player, call = ctx.player, ctx.call
-        if refused := await self._enter(ctx, connect):
+        if refused := await self._enter(ctx, connect, locked=now):
             return refused
         if player.current is None:
             await player.process_next()
@@ -197,7 +198,19 @@ class EnqueueOps:
         ctx.acted = True  # também se a resposta falhou
         return None
 
-    async def _enter(self, ctx: Ctx, connect: Optional[Connect]) -> Optional[Refused]:
+    async def _enter(self, ctx: Ctx, connect: Optional[Connect], *, locked: bool = False) -> Optional[Refused]:
+        """O ``_join``. Se ele não deu certo, avisa que o player mudou: o que o pedido pôs saiu, ou a música toca. Com o lock (``locked``)
+        quem avisa é o ``_guarded``."""
+        entered = False
+        try:
+            refused = await self._join(ctx, connect)
+            entered = refused is None
+            return refused
+        finally:
+            if not entered and not locked:
+                self._changed()
+
+    async def _join(self, ctx: Ctx, connect: Optional[Connect]) -> Optional[Refused]:
         """Entra na call, se o bot ainda não está nela. Se ele não entrou, o que o pedido pôs sai (``take_back``): nada espera por ele. O
         comando recebe o erro, que diz o motivo à pessoa; os outros, a recusa."""
         player, call = ctx.player, ctx.call
@@ -310,14 +323,16 @@ class EnqueueOps:
                 undo = player.queue_undo
                 swapped = order.replace and undo is not None and undo.id == ctx.fields["undo"]["id"]
                 old = waiting | {track.unique_id for _, track in taken}
-                mine = {track.unique_id for track in tracks} - (set() if swapped else old)
-                left = {track.unique_id for track in player.queue} & mine
+                asked, queued = {track.unique_id for track in tracks}, {track.unique_id for track in player.queue}
+                mine = asked - (set() if swapped else old)
+                left = queued & mine
                 rest = [track for track in player.queue if track.unique_id not in mine]
                 refill(player.queue, [*(track for _, track in taken), *rest] if swapped else rest)
                 back_to_history(gone, left)
                 if swapped:
                     player.queue_undo = None
-                if order.on_write is not None:
+                # uma que já tocou, ou que outra ação tirou e pode devolver, ainda é efeito do pedido
+                if order.on_write is not None and asked <= queued and swapped is order.replace:
                     order.on_write(False)
 
             if tracks:

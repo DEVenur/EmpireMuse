@@ -753,6 +753,43 @@ async def test_a_change_of_the_queue_while_the_bot_enters_stays(monkeypatch, cha
 
 
 @pytest.mark.regression
+async def test_only_the_songs_still_in_the_queue_go_back_to_their_place_in_the_history(monkeypatch):
+    world = World(people=2, current=None, queue=[])
+    world.guild.me.voice = world.player.channel_id = None
+    world.player.played.extend(played := [song(uid, 1) for uid in "abc"])
+
+    async def appears_and_falls(*_, **__):
+        world.guild.me.voice = NS(channel=world.channel)
+        assert isinstance(await world.do.queue_remove(ME, ["a"]), Done)
+        world.guild.me.voice = None
+        raise ConnectionError
+
+    monkeypatch.setattr(Player, "connect", appears_and_falls)
+    assert kind(await world.do.enqueue(ME, played[:2])) == "refused:bot_unavailable:join_failed"
+    assert list(world.player.played) == played[1:]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("change", [None, "plays", "clear"])
+async def test_a_request_that_left_something_behind_still_counts_as_written(monkeypatch, change):
+    world, wrote = World(people=2, current=None, queue=[], dj_role={2}), []
+    world.guild.me.voice = world.player.channel_id = None
+
+    async def appears_and_falls(*_, **__):
+        world.guild.me.voice = NS(channel=world.channel)
+        if change == "plays":
+            await world.player.process_next()
+        elif change == "clear":  # a volta da limpeza guarda as músicas do pedido
+            assert isinstance(await world.do.queue_clear(OTHER, expected_queue=world.player.queue.version), Done)
+        world.guild.me.voice = None
+        raise ConnectionError
+
+    monkeypatch.setattr(Player, "connect", appears_and_falls)
+    await world.do.enqueue(ME, new("x", "y"), on_write=wrote.append)
+    assert not world.player.queue and wrote == ([True] if change else [True, False])
+
+
+@pytest.mark.regression
 async def test_a_bot_that_enters_and_fails_after_still_plays(monkeypatch):
     world = World(people=2)
     world.without_player()

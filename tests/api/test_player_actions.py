@@ -579,6 +579,23 @@ class QueueTest(PlayerWriteCase):
         assert body_of(again)["added"] == 1
 
     @pytest.mark.regression
+    def test_o_pedido_que_comecou_a_tocar_antes_de_o_bot_cair_nao_e_feito_de_novo(self):
+        world = self.enter(current=None, queue=[])
+        world.guild.me.voice = world.player.channel_id = None
+
+        async def plays_and_falls(*_):
+            await world.player.process_next()
+            raise GenericError("sem conexão de voz")
+
+        refs = self.refs("x")
+        with patch("empiremuse.player.enqueue.join_voice", plays_and_falls):
+            first = self.ask(*refs)
+        again = self.ask(*refs)
+
+        assert (first.code, body_of(first)["pending"]) == (200, True) and body_of(again) == body_of(first)
+        assert world.player.current.single_title == "Música x" and not world.player.queue
+
+    @pytest.mark.regression
     def test_o_pedido_que_parou_depois_de_mudar_a_fila_nao_e_feito_de_novo(self):
         world = self.enter(dj_role={ME})
         refs, body = self.refs("x"), {"replace": True, **fila(world)}

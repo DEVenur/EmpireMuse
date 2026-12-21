@@ -552,6 +552,47 @@ async def test_a_request_interrupted_while_the_bot_joins_was_never_made(monkeypa
     assert wrote == [True, False] and pending(world) == []
 
 
+@pytest.mark.regression
+async def test_a_request_accepted_while_the_bot_joins_still_counts_as_written(monkeypatch):
+    world, wrote = call(current=None, queue=[]), []
+    world.guild.me.voice = world.player.channel_id = None
+
+    async def appears_and_falls(*_):
+        world.guild.me.voice = NS(channel=world.channel)
+        world.player.channel_id = 50
+        assert kind(await world.do.request_decide(DJ, world.player.requests.items[0].id, True)) == "done"
+        world.guild.me.voice = world.player.channel_id = None
+        raise ConnectionError
+
+    monkeypatch.setattr("empiremuse.player.enqueue.join_voice", appears_and_falls)
+    await world.service.enqueue(ME, [song("x", 1)], on_write=wrote.append)
+    assert wrote == [True] and world.player.current.unique_id == "x"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_the_screen_is_told_when_a_failed_join_takes_the_request_back(monkeypatch, idle, accepted):
+    world, seen = call(current=None, queue=[]), []
+    monkeypatch.setattr("empiremuse.player.enqueue.join_voice", AsyncMock(side_effect=ConnectionError))
+    request = await ask(world) if accepted else None
+    world.service.add_change_listener(lambda: seen.append((len(pending(world)), queue_of(world))))
+    if accepted:
+        world.player.channel_id = None
+        begin = world.service._begin
+
+        async def the_bot_drops(*args):
+            world.guild.me.voice = None
+            return await begin(*args)
+
+        monkeypatch.setattr(world.service, "_begin", the_bot_drops)
+        result = await world.do.request_decide(DJ, request, True)
+    else:
+        world.guild.me.voice = world.player.channel_id = None
+        result = await world.do.enqueue(ME, [song("x", 1)])
+    assert kind(result) == "refused:bot_unavailable:join_failed"
+    assert seen == [(0, "x") if accepted else (1, ""), (0, "")]
+
+
 async def test_the_notice_goes_away_with_the_player(monkeypatch):
     world = call()
     message, _ = with_chat(world)

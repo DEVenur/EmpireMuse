@@ -73,11 +73,12 @@ def forget_history(player: Any, ids: set[str]) -> Gone:
 
 
 def back_to_history(gone: Gone, ids: set[str]) -> None:
-    """As músicas ``ids`` voltam ao lugar em que estavam."""
+    """As músicas ``ids`` voltam ao lugar em que estavam, contado sem as que não voltam."""
     for items, position, track in gone:
         if track.unique_id in ids:
+            lost = sum(old is items and at < position and other.unique_id not in ids for old, at, other in gone)
             tracks = list(items)
-            tracks.insert(position, track)
+            tracks.insert(position - lost, track)
             refill(items, tracks)
 
 

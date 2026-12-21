@@ -172,8 +172,11 @@ class RequestOps:
             )
 
             def take_back() -> None:
+                waits = (
+                    player.requests.find(request.id) is not None
+                )  # senão alguém já decidiu, e as músicas podem estar na fila
                 self._without(player, request.id)
-                if order.on_write is not None:
+                if waits and order.on_write is not None:
                     order.on_write(False)
 
             if order.on_write is not None:
