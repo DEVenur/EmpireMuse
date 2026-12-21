@@ -20,20 +20,27 @@ class Actor:
 
 @dataclass(frozen=True)
 class Done:
-    """A ação foi feita. Lido depois do efeito: ``track_id`` e ``queue_version`` servem de expectativa para a próxima ação."""
+    """A ação foi feita. Lido depois do efeito: ``track_id`` e ``queue_version`` servem de expectativa para a próxima ação. ``pending``: o
+    player ainda escolhe a música seguinte, então os dois vêm ``None``."""
 
     track_id: Optional[str]
     queue_version: Optional[str]
     dj_granted: bool = False
     fields: dict[str, Any] = field(default_factory=dict)
+    pending: bool = False
 
 
 @dataclass(frozen=True)
 class Voted:
+    """O voto contou. O estado é como o do ``Done``: a votação que passou pode ter trocado a música."""
+
     action: str
     votes: int
     needed: int
     passed: bool = False
+    track_id: Optional[str] = None
+    queue_version: Optional[str] = None
+    pending: bool = False
 
 
 @dataclass(frozen=True)

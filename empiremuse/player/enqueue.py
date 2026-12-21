@@ -15,6 +15,7 @@ from empiremuse.player import effects
 from empiremuse.player.authority import control_power, real_dj
 from empiremuse.player.bring import join_voice
 from empiremuse.player.call import Call, resolve_call, voice_guild
+from empiremuse.player.next_state import state_after
 from empiremuse.player.queue_ops import NOT_DJ, refill, remember_undo
 from empiremuse.player.queue_rules import arrange, queue_limit
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
@@ -140,7 +141,7 @@ class EnqueueOps:
                     player.update = True
 
         def done(ctx: Ctx) -> Done:
-            return Done(getattr(ctx.player.current, "unique_id", None), ctx.player.queue.version, False, ctx.fields)
+            return Done(fields=ctx.fields, **state_after(ctx))
 
         accepted: list[Ctx] = []
 
@@ -156,7 +157,7 @@ class EnqueueOps:
         elif not result.fields["added"] and announce is not None:
             await announce(result)
         after = done(accepted[0])
-        return replace(result, track_id=after.track_id, queue_version=after.queue_version)
+        return replace(result, track_id=after.track_id, queue_version=after.queue_version, pending=after.pending)
 
     async def _place(self, ctx: Ctx, order: Order, start: Callable[[Ctx, bool], Awaitable[None]]) -> Result:
         """Quem pode, onde a música entra e quanto cabe; tudo o que muda a fila é feito de uma vez, sem espera no meio."""

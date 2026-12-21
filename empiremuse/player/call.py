@@ -73,12 +73,15 @@ def voice_channel(bot: Any, guild_id: int, user_id: int) -> Any:
 
 
 def voice_guild(pool: BotPool, user_id: int) -> Optional[int]:
-    """O servidor em que a pessoa está numa call, visto pelos gateways (o painel não diz o servidor)."""
-    for bot in pool.get_all_bots():
-        for guild in bot.guilds if bot.user else ():
-            if voice_channel(bot, guild.id, user_id) is not None:
-                return guild.id
-    return None
+    """O servidor em que a pessoa está numa call, visto pelos gateways (o painel não diz o servidor). O cache de um gateway fora pode
+    estar velho: ele só vale se nenhum outro a vê (e quem traz o bot responde ``bot_unavailable``)."""
+    seen = [
+        (bot.gateway_up(guild.id), guild.id)
+        for bot in pool.get_all_bots()
+        for guild in (bot.guilds if bot.user else ())
+        if voice_channel(bot, guild.id, user_id) is not None
+    ]
+    return next((guild_id for up, guild_id in seen if up), seen[0][1] if seen else None)
 
 
 def _away(bots: list[Any], user_id: int, guild_id: Optional[int]) -> Optional[Call]:
