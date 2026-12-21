@@ -39,6 +39,7 @@ from empiremuse.utils.music.models.player_voice import PlayerVoiceMixin
 from empiremuse.utils.music.models.player_events import PlayerEventsMixin
 from empiremuse.utils.music.models.player_autoqueue import PlayerAutoqueueMixin
 from empiremuse.utils.music.models.player_playback import PlayerPlaybackMixin
+from empiremuse.utils.music.models.player_taste import PlayerTasteMixin
 from empiremuse.utils.music.private_call import skin_view
 
 
@@ -49,6 +50,7 @@ class LavalinkPlayer(
     PlayerVoiceMixin,
     PlayerEventsMixin,
     PlayerAutoqueueMixin,
+    PlayerTasteMixin,
     PlayerPlaybackMixin,
     wavelink.Player,
 ):
@@ -72,7 +74,7 @@ class LavalinkPlayer(
         self.custom_skin_static_data = kwargs.pop("custom_skin_static_data", {})
         self.queue: TrackQueue = TrackQueue()  # criada uma vez e nunca trocada: a versão dela diz se mudou
         self.played: deque = deque(maxlen=20)
-        self.queue_autoplay: deque = deque(maxlen=30)
+        self.queue_autoplay: deque = deque(maxlen=1)  # só a próxima do autoplay (``player_taste``)
         self.failed_tracks: deque = deque(maxlen=30)
         self.command_log_list = deque(maxlen=10)
         self.autoplay: bool = kwargs.pop("autoplay", False)
@@ -159,8 +161,6 @@ class LavalinkPlayer(
 
         self.start_time = disnake.utils.utcnow()
         self.start_timestamp = self.start_time.timestamp()
-
-        self.lastfm_artists = []
 
         self.event_queue = asyncio.Queue()
 

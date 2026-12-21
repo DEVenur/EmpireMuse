@@ -29,6 +29,7 @@ class PlayerStateMixin:
     async def cleanup(self, inter: disnake.MessageInteraction = None):
         self.played.clear()
         self.queue_undo = None
+        self.forget_taste()
 
         _cu_cancel_tasks(self)
 

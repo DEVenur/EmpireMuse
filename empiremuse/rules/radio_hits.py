@@ -28,6 +28,7 @@ class Hit(NamedTuple):
     artist: str
     title: str
     score: float
+    duration_ms: int = 0  # 0 = a fonte não diz
 
 
 _WORDS = r"(?<![^\W_])(?:{})(?![^\W_])"
@@ -74,13 +75,23 @@ def song_title(title: str) -> str:
     return _NOISE.sub("", title).strip() or title.strip()
 
 
+def plain_title(title: str) -> str:
+    """O nome da música sem o que diz a gravação: sem parênteses, sufixo ("- Ao Vivo em ...") nem participação."""
+    return _RECORDING.sub("", without_guests(_SUFFIX.sub("", _GROUPED.sub(" ", title).strip()))).strip()
+
+
+def without_guests(text: str) -> str:
+    """O nome (de música ou de artista) sem o "feat. X" do fim."""
+    return _FEATURED.sub("", text)
+
+
 def song_base(title: str) -> str:
-    """A música por trás de um título, para juntar as gravações dela: sem parênteses, sufixo, participação, acento nem pontuação."""
-    plain = _RECORDING.sub("", _FEATURED.sub("", _SUFFIX.sub("", _GROUPED.sub(" ", title).strip())))
-    return _fold(plain) or _fold(title) or title.casefold()
+    """A música por trás de um título, para juntar as gravações dela: ``plain_title`` sem acento nem pontuação."""
+    return fold(plain_title(title)) or fold(title) or title.casefold()
 
 
-def _fold(text: str) -> str:
+def fold(text: str) -> str:
+    """O texto para comparar: sem caixa, acento, espaço nem pontuação."""
     return "".join(c for c in unicodedata.normalize("NFKD", text).casefold() if c.isalnum())
 
 
@@ -97,7 +108,7 @@ def build_hits(hits: Iterable[Hit], per_artist: int, limit: int, skip: Iterable[
     for hit in hits:
         if not hit.artist.strip() or not hit.title.strip() or not wanted_song(hit.title):
             continue
-        key = (_fold(hit.artist) or hit.artist, song_base(hit.title))
+        key = (fold(hit.artist) or hit.artist, song_base(hit.title))
         if key[1] in skipped:
             continue
         songs[key] = _best_recording(songs[key], hit) if key in songs else hit
@@ -107,7 +118,7 @@ def build_hits(hits: Iterable[Hit], per_artist: int, limit: int, skip: Iterable[
     for (artist, _), hit in sorted(songs.items(), key=lambda item: -item[1].score):
         if per.get(artist, 0) < per_artist:
             per[artist] = per.get(artist, 0) + 1
-            kept.append(Track(hit.artist, song_title(hit.title)))
+            kept.append(Track(hit.artist, song_title(hit.title), hit.duration_ms))
     return kept[:limit]
 
 

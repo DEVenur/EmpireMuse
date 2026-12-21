@@ -56,6 +56,8 @@ async def _stop_radios(pool: BotPool) -> None:
 
 def _forget_memory(pool: BotPool) -> None:
     pool.radio.forget_all()
+    pool.similar_songs.forget_all()
+    pool.deezer_songs.forget_all()
     pool.servers.forget_all()
     pool.user_prefix_cache.clear()
     pool.guild_prefix_cache.clear()

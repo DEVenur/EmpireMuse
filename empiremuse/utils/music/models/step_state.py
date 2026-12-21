@@ -34,29 +34,6 @@ class NpState:
         self.disc_key = None  # a chave inteira do disco no cache (o nome é curto e não serve de chave)
 
 
-class AutoqueueState:
-    """Variáveis que passam de uma etapa para outra (antes, locais de `get_autoqueue_tracks`)."""
-
-    __slots__ = (
-        "exception",
-        "t",
-        "track",
-        "track_data",
-        "tracks",
-        "tracks_search",
-        "tracks_ytsearch",
-    )
-
-    def __init__(self):
-        self.exception = None
-        self.t = None
-        self.track = None
-        self.track_data = None
-        self.tracks = None
-        self.tracks_search = None
-        self.tracks_ytsearch = None
-
-
 class ProcessNextState:
     """Variáveis que passam de uma etapa para outra (antes, locais de `_process_next`)."""
 

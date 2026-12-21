@@ -17,6 +17,7 @@ from empiremuse.player.service import PlayerControlService, track_id_of
 from empiremuse.player.track_queue import TrackQueue
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.music.models import LavalinkPlayer
+from empiremuse.utils.music.models.player_taste import PlayerTasteMixin
 
 BOT_ID = 900
 
@@ -41,7 +42,7 @@ def song(uid: str, requester: int = 1, *, duration: int = 200_000, autoplay: boo
     )
 
 
-class Player:
+class Player(PlayerTasteMixin):
     def __init__(self, world: "World", current, queue, **state):
         self.world, self.bot, self.guild_id, self.last_channel = world, world.bot, 1, world.channel
         self._last_guild, self.current, self.last_track = world.guild, current, current

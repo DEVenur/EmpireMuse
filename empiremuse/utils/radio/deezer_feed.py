@@ -37,7 +37,7 @@ def _number(value: object) -> int | None:
 
 
 def _parse(items: object) -> list[Row]:
-    """``[id do artista, artista, título, popularidade]`` de cada música válida; o que não tem essa forma é ignorado."""
+    """``[id do artista, artista, título, popularidade, duração em ms]`` de cada música válida; o que não tem essa forma é ignorado."""
     found: list[Row] = []
     for item in items if isinstance(items, list) else []:
         artist = item.get("artist") if isinstance(item, Mapping) else None
@@ -46,13 +46,13 @@ def _parse(items: object) -> list[Row]:
         artist_id, rank = _number(artist.get("id")), _number(item.get("rank"))
         name, title = clean_title(artist.get("name"), 1, TEXT_LIMIT), clean_title(item.get("title"), 1, TEXT_LIMIT)
         if artist_id is not None and rank is not None and name and title:
-            found.append([artist_id, name, title, rank])
+            found.append([artist_id, name, title, rank, (_number(item.get("duration")) or 0) * 1000])
     return found
 
 
 class DeezerFeed(TrackFeed):
     source = "Deezer"
-    unavailable = DeezerUnavailable
+    unavailable = busy = DeezerUnavailable
 
     def __init__(self, pool: BotPool, *, fetch: Fetch | None = None, **clocks: Any) -> None:
         super().__init__(pool, **clocks)
@@ -71,7 +71,7 @@ class DeezerFeed(TrackFeed):
             return rows, False
 
         rows, _ = await self._rows(f"deezer:{key}", load)
-        return [Hit(*row) for row in rows if len(row) == 4]
+        return [Hit(*row) for row in rows if len(row) in (4, 5)]  # as listas guardadas antes da duração têm 4
 
     async def genre_tracks(self, genre: Genre) -> FeedResult:
         """Os hits do gênero, do maior para o menor. Uma lista que o Deezer não entregou agora não derruba a estação: vale o resto. Só se NADA veio é

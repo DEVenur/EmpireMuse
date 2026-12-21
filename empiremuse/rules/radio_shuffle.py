@@ -21,6 +21,7 @@ HISTORY_MAX = TRACK_WINDOW
 class Track(NamedTuple):
     artist: str
     title: str
+    duration_ms: int = 0  # 0 = desconhecida; só ajuda a achar o áudio, não identifica a faixa (``track_key``)
 
 
 def _norm(text: str) -> str:
@@ -71,14 +72,15 @@ def next_pick(
         recent_artists = {_norm(t.artist) for t in history[-artist_window:]} if artist_window else set()
         candidates = [t for t in pool if track_key(t) not in recent_tracks and _norm(t.artist) not in recent_artists]
         if candidates:
-            return _weighted(candidates, rng, weights)
+            return weighted(candidates, rng, weights)
         if track_window == 0 and artist_window == 0:
-            return _weighted(pool, rng, weights)
+            return weighted(pool, rng, weights)
         track_window //= 2
         artist_window //= 2
 
 
-def _weighted(tracks: Sequence[Track], rng: random.Random, weights: Mapping[tuple[str, str], float] | None) -> Track:
+def weighted(tracks: Sequence[Track], rng: random.Random, weights: Mapping[tuple[str, str], float] | None) -> Track:
+    """Uma das faixas, sorteada por ``weights`` (por ``track_key``; a que ele não traz pesa 1). ``tracks`` nunca é vazia."""
     if not weights:
         return rng.choice(tracks)
     return rng.choices(tracks, [weights.get(track_key(track), 1.0) for track in tracks])[0]

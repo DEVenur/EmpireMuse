@@ -22,6 +22,7 @@ import aiohttp
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.utils.radio.directory import TokenBucket
 from empiremuse.utils.radio.premium import GLOBAL_DB
+from empiremuse.utils.turns import Turn, Turns
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -37,7 +38,6 @@ FRESH_S = 24 * 3600
 STALE_S = 7 * 24 * 3600
 TEXT_LIMIT = 100
 BUCKET_WAIT_S = 30.0
-BUCKET_POLL_S = 0.25
 
 Row = list[Any]  # uma música como o cache a guarda (listas e números, sem objetos)
 
@@ -56,6 +56,7 @@ class FeedResult:
 class TrackFeed:
     source = ""  # o nome no log
     unavailable: type[FeedUnavailable] = FeedUnavailable
+    busy: type[FeedUnavailable] = FeedUnavailable  # a vez no balde não chegou a tempo
 
     def __init__(
         self,
@@ -67,16 +68,13 @@ class TrackFeed:
     ) -> None:
         self.pool = pool
         self._clock, self._sleep, self._monotonic = clock, sleep, monotonic
-        self._bucket = TokenBucket(RATE_PER_S, BURST, clock=monotonic)
+        self._turns = Turns(TokenBucket(RATE_PER_S, BURST, clock=monotonic), sleep=sleep, monotonic=monotonic)
         self._loading: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
-    async def _take(self) -> None:
-        """Espera uma ficha do balde (1/s, rajada 3); passar de ``BUCKET_WAIT_S`` é a fonte "fora" para quem chamou."""
-        deadline = self._monotonic() + BUCKET_WAIT_S
-        while not self._bucket.try_acquire():
-            if self._monotonic() >= deadline:
-                raise self.unavailable
-            await self._sleep(BUCKET_POLL_S)
+    async def _take(self, turn: Turn = Turn.REFRESH, wait_s: float = BUCKET_WAIT_S) -> None:
+        """Espera a vez no balde (1/s, rajada 3); passar de ``wait_s`` é a fonte "fora" para quem chamou."""
+        if not await self._turns.take(turn, wait_s):
+            raise self.busy
 
     async def _get_json(self, url: str, query: Mapping[str, str]) -> Mapping[str, Any]:
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S)

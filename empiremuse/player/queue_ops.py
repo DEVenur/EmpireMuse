@@ -115,6 +115,10 @@ class QueueOps:
             refill(source, [track for track in source if track.unique_id not in track_ids])
             ctx.fields["tracks"] = [track for _, track in taken]
             ctx.fields["undo"] = remember_undo(player, ctx.actor.user_id, self.now(), taken, autoplay=autoplay)
+            if autoplay:
+                player.refuse_suggestions(ctx.fields["tracks"])
+            else:
+                player.prepare_suggestion()  # a fila pode ter ficado vazia
 
         return await self._commit(ctx, None, effect)
 
@@ -243,9 +247,11 @@ class QueueOps:
         return queue_room(len(ctx.player.queue), option, owner=owner)
 
     def forget_user(self, user_id: int) -> None:
-        """O apagamento de dados da pessoa: some a volta que ela tinha e a que guarda músicas pedidas por ela (PT-33)."""
+        """O apagamento de dados da pessoa: some a volta que ela tinha, a que guarda músicas pedidas por ela (PT-33) e o gosto dela na memória
+        do player."""
         for bot in self.pool.get_all_bots():
             for player in list(bot.music.players.values()):
                 undo = getattr(player, "queue_undo", None)
                 if undo is not None and (undo.user_id == user_id or any(t.requester == user_id for _, t in undo.taken)):
                     player.queue_undo = None
+                player.forget_person(user_id)

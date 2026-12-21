@@ -395,6 +395,7 @@ class JukeboxStationMixin:
             partial = PartialTrack(
                 title=track.title,
                 author=track.artist,
+                duration=track.duration_ms,
                 source_name=SOURCE_NAME,
                 requester=player.bot.user.id,
                 autoplay=True,

@@ -1,26 +1,39 @@
-"""As músicas mais ouvidas de um artista no Last.fm (``artist.getTopTracks``), para as estações de artistas da rádio personalizada (item 8, R5, contrato §4).
+"""As músicas mais ouvidas de um artista no Last.fm (``artist.getTopTracks``), para as estações de artistas da rádio personalizada (item 8, R5, contrato §4),
+e as parecidas com uma música (``track.getSimilar``), para o autoplay.
 
 O Last.fm aceita qualquer nome digitado e diz quando não conhece o artista; por isso as estações de artistas continuam nele, e os gêneros vêm do
 Deezer (``deezer_feed.py``). O balde é separado do scrobble (os termos do Last.fm proíbem chamadas contínuas várias vezes por segundo). Cache, corpo e
-log: ``track_feed.py``.
+log: ``track_feed.py``. Tudo daqui divide o mesmo balde, na ordem de ``Turn``.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from empiremuse.rules.group_taste import Similar
 from empiremuse.rules.radio_hits import Hit, artist_share, build_hits
+from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.radio_station import POOL_MAX, normalize_name
 from empiremuse.rules.text import clean_title
-from empiremuse.utils.radio.track_feed import TEXT_LIMIT, FeedResult, FeedUnavailable, Row, TrackFeed
+from empiremuse.utils.radio.track_feed import (
+    BUCKET_WAIT_S,
+    TEXT_LIMIT,
+    FeedResult,
+    FeedUnavailable,
+    Row,
+    TrackFeed,
+)
+from empiremuse.utils.turns import Turn
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
 
 LASTFM_URL = "https://ws.audioscrobbler.com/2.0/"
 ARTIST_LIMIT = 40  # pedidas por artista: sobra para tirar as versões repetidas
-ERROR_NOT_FOUND = 6  # "The artist you supplied could not be found"
+SIMILAR_LIMIT = 30
+ERROR_NOT_FOUND = 6  # "The artist you supplied could not be found" e "Track not found"
 
 Fetch = Callable[[dict[str, str]], Awaitable[Mapping[str, Any]]]
 
@@ -33,8 +46,40 @@ class LastFmMissing(LastFmUnavailable):
     """Sem ``LASTFM_KEY``: as estações de artistas não tocam (as de gênero e de playlist continuam)."""
 
 
+class LastFmBusy(LastFmUnavailable):
+    """A vez no balde não chegou a tempo: nada foi perguntado ao Last.fm."""
+
+
 class ArtistNotFound(Exception):
     pass
+
+
+def _names(item: Mapping[str, Any]) -> tuple[str, str] | None:
+    """O artista e o título de uma faixa do Last.fm, limpos."""
+    artist = item.get("artist")
+    name = clean_title(artist.get("name") if isinstance(artist, Mapping) else artist, 1, TEXT_LIMIT)
+    title = clean_title(item.get("name"), 1, TEXT_LIMIT)
+    return (name, title) if name and title else None
+
+
+def _amount(value: object) -> float:
+    """Um número do Last.fm, que às vezes vem como texto; o que não for um número de verdade vale 0."""
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return 0.0
+    try:
+        number = float(value)
+    except ValueError, OverflowError:
+        return 0.0
+    return number if math.isfinite(number) and number > 0 else 0.0
+
+
+def _parse_similar(items: object) -> list[Similar]:
+    rows = [item for item in items if isinstance(item, Mapping)] if isinstance(items, list) else []
+    return [
+        Similar(Track(*names), _amount(item.get("match")), int(_amount(item.get("playcount"))))
+        for item in rows
+        if (names := _names(item))
+    ]
 
 
 def _parse(items: object) -> list[Row]:
@@ -43,17 +88,15 @@ def _parse(items: object) -> list[Row]:
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, Mapping):
             continue
-        artist = item.get("artist")
-        name = clean_title(artist.get("name") if isinstance(artist, Mapping) else artist, 1, TEXT_LIMIT)
-        title = clean_title(item.get("name"), 1, TEXT_LIMIT)
-        if name and title:
-            found.append([name, title])
+        if names := _names(item):
+            found.append(list(names))
     return found
 
 
 class LastFmFeed(TrackFeed):
     source = "Last.fm"
     unavailable = LastFmUnavailable
+    busy = LastFmBusy
 
     def __init__(self, pool: BotPool, *, fetch: Fetch | None = None, **clocks: Any) -> None:
         super().__init__(pool, **clocks)
@@ -74,8 +117,10 @@ class LastFmFeed(TrackFeed):
     async def _http_json(self, params: dict[str, str]) -> Mapping[str, Any]:
         return await self._get_json(LASTFM_URL, {**params, "api_key": self._api_key(), "format": "json"})
 
-    async def _call(self, params: dict[str, str]) -> Mapping[str, Any]:
-        await self._take()
+    async def _call(
+        self, params: dict[str, str], turn: Turn = Turn.REFRESH, wait_s: float = BUCKET_WAIT_S
+    ) -> Mapping[str, Any]:
+        await self._take(turn, wait_s)
         data = await self._fetch(params)
         error = data.get("error")
         if error == ERROR_NOT_FOUND:
@@ -83,6 +128,18 @@ class LastFmFeed(TrackFeed):
         if error is not None:
             raise LastFmUnavailable
         return data
+
+    async def similar_tracks(self, song: Track, turn: Turn, wait_s: float) -> list[Similar]:
+        """As músicas parecidas com ``song``; vazia se o Last.fm não a conhece. Sem cache: quem guarda é ``SimilarSongs``."""
+        if not self.configured:
+            raise LastFmMissing
+        params = {"method": "track.getsimilar", "artist": song.artist, "track": song.title}
+        try:
+            data = await self._call({**params, "limit": str(SIMILAR_LIMIT), "autocorrect": "1"}, turn, wait_s)
+        except ArtistNotFound:
+            return []
+        found = data.get("similartracks")
+        return _parse_similar(found.get("track") if isinstance(found, Mapping) else None)
 
     async def artist_hits(self, artist: str) -> tuple[list[Hit], bool]:
         """``(músicas, desconhecido)``, da mais ouvida para a menos: artista que o Last.fm não conhece é lista vazia e ``desconhecido`` (nunca erro).
