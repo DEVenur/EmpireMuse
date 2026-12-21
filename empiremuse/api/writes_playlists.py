@@ -121,7 +121,7 @@ def _song(args: Mapping[str, Any]) -> Song:
 
 CREATE = Schema({"name": _is_name}, {})
 STAR = Schema({"on": lambda value: isinstance(value, bool)}, SONG)
-HAS_ITEM = Schema({}, {name: SONG[name] for name in ("ref", "track_id")})
+HAS_ITEM = Schema({}, SONG)
 CHECK = Schema({}, {"track_ids": _ids(is_ref, 0, MAX_TRACK_IDS), "refs": _ids(is_ref, 0, MAX_REFS)})
 PLAY = Schema({}, {**PLACE, "items": _ids(is_id, 1, MAX_REFS)})
 REVISION = Schema({"rev": is_rev}, {})
@@ -173,8 +173,15 @@ def parse_check(body: Mapping[str, Any]) -> Checked:
 
 
 def parse_has_item(query: Mapping[str, str]) -> Optional[Song]:
-    """A música de que a tela quer saber em quais playlists já está; ``None``: ela só quer a lista."""
-    return _song(checked(query, HAS_ITEM)) if query else None
+    """A música de que a tela quer saber em quais playlists já está; ``None``: ela só quer a lista. Na query o ``from`` é
+    ``<playlist_id>.<item_id>``."""
+    if not query:
+        return None
+    asked: dict[str, Any] = dict(query)
+    if "from" in query:
+        playlist_id, _, item_id = query["from"].partition(".")
+        asked["from"] = {"playlist_id": playlist_id, "item_id": item_id}
+    return _song(checked(asked, HAS_ITEM))
 
 
 def parse_play(body: Mapping[str, Any]) -> Play:

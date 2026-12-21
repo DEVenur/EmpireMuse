@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import pytest
 
+from empiremuse.api.errors import ApiError
+from empiremuse.api.writes_playlists import parse_play
 from empiremuse.rules.user_playlists import Limits, favorites_key
 from tests.api.support import body_of, error_code
 from tests.api.test_playlists import LIST, ME, OTHER, THUMB, PlaylistCase, tunes, video
@@ -89,6 +91,8 @@ class PlaylistSongsTest(SongCase):
             ["before_id"],
         )
         assert fields(self.ask("GET", f"?ref={ref}&track_id=m1")) == (400, ["ref", "track_id"])
+        two = f"?from={playlist}.{saved['item_id']}&ref={ref}"
+        assert fields(self.ask("GET", two)) == (400, ["from", "ref"])
         assert fields(self.star(on=1, ref=ref)) == (400, ["on"])
         assert (self.items(playlist)[0]["url"], self.starred()) == (video(1), [])
 
@@ -100,6 +104,8 @@ class PlaylistSongsTest(SongCase):
         for playlist_id in (RANDOM, hers, HERS, MINE, mine, "favorites"):
             song = {"from": {"playlist_id": playlist_id, "item_id": item}}
             answers += [self.change(mine, 2, {"op": "add", **song}), self.star(**song)]
+            answers.append(self.ask("GET", f"?from={playlist_id}.{item}"))
+        answers += [self.ask("GET", f"?from={bad}") for bad in (mine, f"{mine}.", f"{mine}.{item}.a", "a.b", "")]
 
         errors = [{**body_of(answer)["error"], "request_id": ""} for answer in answers]
         assert {answer.code for answer in answers} == {400}
@@ -155,7 +161,8 @@ class PlaylistSongsTest(SongCase):
             second: None,
         }
 
-        for query in ("track_id=m1", f"ref={again}"):
+        saved = [f"from={playlist_id}.{here[playlist_id]}" for playlist_id in (first, "favorites")]
+        for query in ("track_id=m1", f"ref={again}", *saved):
             listed = body_of(self.ask("GET", f"?{query}"))["playlists"]
             assert {playlist["id"]: playlist["has_item"] for playlist in listed} == here, query
         assert not any("has_item" in playlist for playlist in body_of(self.ask("GET"))["playlists"])
@@ -174,6 +181,11 @@ class PlaylistSongsTest(SongCase):
         playlist = self.new(songs=(1, 2, 3))
         ids = [item["item_id"] for item in self.items(playlist)]
 
+        many = [f"{n:016x}" for n in range(301)]
+        assert parse_play({"items": many[:300]}).items == tuple(many[:300])
+        with pytest.raises(ApiError) as over:
+            parse_play({"items": many})
+        assert list(over.value.fields) == ["items"]
         for bad in (
             [],
             [ids[0]] * 2,
@@ -181,7 +193,6 @@ class PlaylistSongsTest(SongCase):
             [ids[0], RANDOM],
             [{"$ne": 1}],
             ids[0],
-            [f"{n:016x}" for n in range(301)],
         ):
             assert fields(self.play(playlist, key="chave-das-ruins", items=bad)) == (400, ["items"]), bad
         done = body_of(self.play(playlist, items=[ids[2], ids[0]]))
@@ -273,6 +284,44 @@ class UndoTest(SongCase):
             assert error_code(self.change(playlist, 2, {"op": "remove", "item_id": item})) == "session_expired"
         assert self.ctx.player_refs._undo == {}
 
+    def undo_ref(self):
+        """O ``ref`` do desfazer de uma música que saiu, e a playlist de onde ela saiu."""
+        playlist = self.new(songs=(1,))
+        item = self.items(playlist)[0]["item_id"]
+        return playlist, body_of(self.change(playlist, 2, {"op": "remove", "item_id": item}))["removed"][0]["ref"]
+
+    def test_o_apagamento_e_o_reset_levam_o_desfazer_da_memoria(self):
+        for forget in (lambda: self.store.destroy_user(str(ME)), self.store.forget_all):
+            _, ref = self.undo_ref()
+            assert ref in self.ctx.player_refs._undo[ME]
+
+            forget()
+
+            assert self.ctx.player_refs._undo == {}
+            self.mine = self.new_session()
+            assert fields(self.star(ref=ref)) == (400, ["ref"])
+
+    def test_o_desfazer_vale_por_15_minutos(self):
+        playlist, ref = self.undo_ref()
+        self.clock.advance(15 * 60 - 1)
+        assert self.change(playlist, 3, {"op": "add", "ref": ref}).code == 200
+
+        self.clock.advance(1)
+
+        assert fields(self.change(playlist, 4, {"op": "add", "ref": ref})) == (400, ["ref"])
+
+    def test_a_sessao_que_acaba_na_leitura_do_from_nao_diz_se_a_musica_existe(self):
+        get = self.ctx.playlists.get
+
+        async def session_ends(*args, **kw):
+            self.store.destroy_api(self.mine)
+            return await get(*args, **kw)
+
+        with patch.object(self.ctx.playlists, "get", session_ends):
+            response = self.star(**{"from": {"playlist_id": RANDOM, "item_id": RANDOM}})
+
+        assert (response.code, error_code(response)) == (401, "session_expired")
+
 
 class FavoritesTest(SongCase):
     def test_a_estrela_vai_e_volta_por_qualquer_das_formas(self):
@@ -283,8 +332,10 @@ class FavoritesTest(SongCase):
         answers = [body_of(self.star(**song)) for song in ({"ref": self.ref(1)}, {"track_id": "m2"}, {"from": saved})]
         again = body_of(self.star(track_id="m2"))
 
-        assert answers[0] == {"on": True, "id": "favorites", "rev": 1, "count": 1}
-        assert (answers[2]["rev"], again) == (3, {"on": True, "id": "favorites", "rev": 3, "count": 3})
+        ids = [item["item_id"] for item in self.items("favorites")]
+        assert answers[0] == {"on": True, "id": "favorites", "rev": 1, "count": 1, "item_id": ids[0]}
+        assert [answer["item_id"] for answer in answers] == ids
+        assert (answers[2]["rev"], again) == (3, {**answers[0], "rev": 3, "count": 3, "item_id": ids[1]})
         assert self.starred() == [video(1), video(2), video(3)]
         assert body_of(self.check(track_ids=["m2", "nada"], refs=[self.ref(4)])) == {
             "rev": 3,
@@ -293,12 +344,22 @@ class FavoritesTest(SongCase):
         }
         second = self.items("favorites")[1]["item_id"]
         off = body_of(self.star(False, track_id="m2"))
-        assert (off["rev"], off["count"], off["removed"][0]["item_id"]) == (4, 2, second)
+        assert (off["rev"], off["count"], off["item_id"], off["removed"][0]["item_id"]) == (4, 2, None, second)
         assert "removed" not in body_of(self.star(False, track_id="m2"))
         undo = {"op": "add", "ref": off["removed"][0]["ref"], "before_id": off["removed"][0]["before_id"]}
         assert self.change("favorites", 4, undo).code == 200
         assert self.starred() == [video(1), video(2), video(3)]
         assert self.items("favorites", session=self.theirs) == []
+
+    @pytest.mark.regression
+    def test_a_estrela_sai_pela_musica_guardada_depois_que_ela_saiu_da_call(self):
+        self.put_in_call(1)
+        item = body_of(self.star(track_id="m1"))["item_id"]
+        self.put_in_call(2)
+
+        assert fields(self.star(False, track_id="m1")) == (400, ["track_id"])
+        assert self.star(False, **{"from": {"playlist_id": "favorites", "item_id": item}}).code == 200
+        assert self.starred() == []
 
     def test_antes_da_primeira_estrela_elas_aparecem_vazias_e_nada_e_gravado(self):
         listed, opened = body_of(self.ask("GET"))["playlists"], body_of(self.ask("GET", "/favorites"))
@@ -375,6 +436,17 @@ class FavoritesTest(SongCase):
 
         assert [(answer.code, error_code(answer)) for answer in answers] == [(503, "bot_unavailable")] * 3
         assert body_of(self.ask("GET"))["playlists"] == []
+        assert dict(self.table().find_one({"_id": MINE})) == before
+
+    @pytest.mark.regression
+    def test_um_campo_que_nao_e_texto_nao_e_regravado_vazio(self):
+        self.star(ref=self.ref(1))
+        self.tamper(MINE, 0, url=[video(1)])
+        before = dict(self.table().find_one({"_id": MINE}))
+
+        response = self.star(ref=self.ref(2))
+
+        assert (response.code, error_code(response)) == (503, "bot_unavailable")
         assert dict(self.table().find_one({"_id": MINE})) == before
 
     def test_o_apagamento_enquanto_a_estrela_espera_nao_deixa_nada(self):

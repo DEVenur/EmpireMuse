@@ -1,6 +1,6 @@
 """Regras puras das playlists de cada pessoa: nome, documento lido como texto de fora, limites e as mudanças de um pedido."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -137,6 +137,10 @@ def test_the_star_goes_on_once_and_off_with_every_song_of_that_link():
         {"items": None},
         {"items": ["lixo"]},
         {"items": [{"item_id": "a" * 16}, {"item_id": "a" * 16}]},
+        {"items": [{**asdict(video("a", 1)), "url": [video("a", 1).url]}]},
+        {"items": [{**asdict(video("a", 1)), "title": 5}]},
+        {"items": [{**asdict(video("a", 1)), "author": None}]},
+        {"items": [{**asdict(video("a", 1)), "cover_url": {"$ne": 1}}]},
     ],
 )
 def test_favourites_that_a_rewrite_would_shrink_are_not_read(broken):
@@ -146,7 +150,21 @@ def test_favourites_that_a_rewrite_would_shrink_are_not_read(broken):
     assert favorites_from_doc({**doc, **broken}) is None
 
 
-BAD_ISRC = ['BRABC26"0001', "BRABC26000012", "BRABC2600001\n", "BRABC260000\u0661", "brabc2600001", {"$ne": 1}, 5, None]
+BAD_ISRC = [
+    'BRABC26"0001',
+    "BRABC26000012",
+    "BRABC2600001\n",
+    "BRABC260000\u0661",
+    "\u0131RABC2600001",
+    {"$ne": 1},
+    5,
+    None,
+]
+
+
+@pytest.mark.parametrize("raw", ["BR-ABC-26-00001", "brabc2600001"])
+def test_a_recording_code_in_another_usual_form_is_kept_in_the_exact_one(raw):
+    assert valid_isrc(raw) == "BRABC2600001"
 
 
 @pytest.mark.parametrize("raw", BAD_ISRC)

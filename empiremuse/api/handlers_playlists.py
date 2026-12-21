@@ -4,6 +4,7 @@ de uma que não existe. Só existem com ``USER_PLAYLISTS`` ligada. As rotas só 
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import asdict, replace
@@ -26,6 +27,7 @@ from empiremuse.api.player_results import refusal
 from empiremuse.api.session_kinds import PANEL_ONLY
 from empiremuse.api.writes_player import parse_resolve
 from empiremuse.api.writes_playlists import (
+    SONG,
     AddSong,
     Asked,
     ByRef,
@@ -53,6 +55,7 @@ from empiremuse.rules.user_playlists import (
     Rename,
     apply_ops,
     fit_name,
+    holding,
     new_id,
     song_link,
 )
@@ -219,23 +222,21 @@ class PlaylistsHandler(PlayerWriteHandler):
         }
 
 
-def _holding(playlist: Playlist, link: str) -> Optional[str]:
-    """O id, nesta playlist, da música com este link."""
-    return next((item.item_id for item in playlist.items if song_link(item) == link), None)
-
-
 class PlaylistListHandler(PlaylistsHandler):
     """``GET /playlists``: as da pessoa, sem as músicas; com uma música, diz em quais ela já está. ``POST /playlists``: uma nova, vazia."""
 
     async def get(self) -> None:
-        song = parse_has_item(self.query_arguments("ref", "track_id"))
+        song = parse_has_item(self.query_arguments(*SONG))
         link = song_link((await self.find([song]))[0]) if song is not None else None
         found = await self.ask(self.playlists.summaries(self.user_id, links=link is not None))
         listed = [self.summary(playlist) for playlist in found]
         if link is not None:
-            listed = [
-                {**head, "has_item": _holding(playlist, link)} for head, playlist in zip(listed, found, strict=True)
-            ]
+            for head, playlist in zip(listed, found, strict=True):
+                head["has_item"] = holding(playlist, link)
+                await asyncio.sleep(
+                    0
+                )  # conferir cada link guardado custa: a música das calls não espera por todas as playlists
+            self.still_here()
         self.write({"playlists": listed, "limits": self._limits()})
 
     def _limits(self) -> dict[str, int]:

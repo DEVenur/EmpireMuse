@@ -216,7 +216,7 @@ async def test_each_song_comes_from_its_own_search():
 
 @pytest.mark.parametrize(
     "isrc",
-    ['BRABC26"0001', "BRABC26000012", "BRABC2600001\n", "BRABC260000\u0661", "brabc2600001", {"$ne": 1}, 5, None],
+    ['BRABC26"0001', "BRABC26000012", "BRABC2600001\n", "BRABC260000\u0661", "\u0131RABC2600001", {"$ne": 1}, 5, None],
 )
 async def test_a_broken_recording_code_never_reaches_the_node(isrc):
     player, track = resolver(None), named("spotify", isrc=isrc)

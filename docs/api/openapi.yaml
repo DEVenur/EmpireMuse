@@ -3075,7 +3075,7 @@ paths:
       operationId: listPlaylists
       summary: As playlists da pessoa
       description: |
-        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Só as da própria pessoa, sem as músicas: as favoritas primeiro, mesmo vazias, e depois as outras, da mais antiga à mais nova. Com `track_id` ou `ref` (um dos dois), cada playlist traz `has_item`: o `item_id` dessa música nela, ou `null`. A música não achada, ou os dois juntos, é `400` com o nome do campo; a rádio ao vivo e um site não aceito, `422 url_refused`. As favoritas ficam de fora se o que está guardado delas não puder ser lido. Limite das leituras de playlists: 60 por minuto por pessoa.
+        Só existe com `player-playlists` em `/meta.features` (`USER_PLAYLISTS`). Aceita a sessão do painel e a da Activity. Só as da própria pessoa, sem as músicas: as favoritas primeiro, mesmo vazias, e depois as outras, da mais antiga à mais nova. Com `track_id`, `ref` ou `from` (um só), cada playlist traz `has_item`: o `item_id` dessa música nela, ou `null`. A música não achada, ou mais de um campo, é `400` com o nome do campo; no `from`, a mesma resposta se a playlist não existe, é de outra pessoa ou não tem a música; a rádio ao vivo e um site não aceito, `422 url_refused`. As favoritas ficam de fora se o que está guardado delas não puder ser lido. Limite das leituras de playlists: 60 por minuto por pessoa.
       security:
         - ServiceKey: []
           SessionToken: []
@@ -3092,6 +3092,11 @@ paths:
           required: false
           description: O `ref` de uma música achada, ou o do desfazer.
           schema: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+        - name: from
+          in: query
+          required: false
+          description: "Uma música guardada pela pessoa: `<playlist_id>.<item_id>`."
+          schema: {type: string, pattern: "^([0-9a-f]{16}|favorites)\\.[0-9a-f]{16}$"}
       responses:
         "200":
           description: As playlists e os limites.
@@ -7053,12 +7058,13 @@ components:
     FavoriteStarred:
       type: object
       additionalProperties: false
-      required: ["on", id, rev, count]
+      required: ["on", id, rev, count, item_id]
       properties:
         on: {type: boolean}
         id: {const: favorites}
         rev: {$ref: "#/components/schemas/PlaylistRevShown"}
         count: {type: integer, minimum: 0}
+        item_id: {type: [string, "null"], pattern: "^[0-9a-f]{16}$", description: "A música com a estrela, para a tirar por `from` também depois que ela saiu da call; `null` com `on: false`."}
         removed: {$ref: "#/components/schemas/PlaylistRemoved"}
     FavoritesCheck:
       type: object

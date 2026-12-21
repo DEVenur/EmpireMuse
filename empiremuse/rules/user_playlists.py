@@ -30,6 +30,7 @@ FAVORITES, FAVORITES_NAME = "favorites", "Minhas favoritas"
 
 _ID = re.compile(r"[0-9a-f]{16}", re.ASCII)
 _OPTIONAL = ("cover_url", "isrc")  # sem valor, não vão para o documento
+_TEXTS = ("source", "title", "author", "url")
 
 
 @dataclass(frozen=True)
@@ -217,10 +218,17 @@ def from_doc(doc: Any) -> Optional[Playlist]:
     )
 
 
+def _has_its_texts(raw: Mapping[str, Any]) -> bool:
+    """Todo texto da música é mesmo um texto: o que não é seria lido como vazio."""
+    return all(isinstance(raw.get(name), str) for name in _TEXTS) and isinstance(raw.get("cover_url") or "", str)
+
+
 def favorites_from_doc(doc: Any) -> Optional[Playlist]:
     """As favoritas do documento; ``None`` se ele está estragado: regravá-lo perderia o que não foi lido."""
     playlist = from_doc(doc)
     if playlist is None or not isinstance(doc.get("items"), list) or len(playlist.items) != len(doc["items"]):
+        return None
+    if not all(map(_has_its_texts, doc["items"])):
         return None
     return replace(playlist, id=FAVORITES, name=FAVORITES_NAME)
 
@@ -248,6 +256,12 @@ def song_link(item: Item) -> Optional[str]:
     """O link que diz se duas músicas guardadas são a mesma; ``None`` no que não vale mais."""
     link = read_track_link(item.url)
     return link.url if link is not None else None
+
+
+def holding(playlist: Playlist, link: str) -> Optional[str]:
+    """O id, nesta playlist, da música com este link. O guardado já está na forma final, então quase sempre basta comparar."""
+    same = next((item.item_id for item in playlist.items if item.url == link), None)
+    return same or next((item.item_id for item in playlist.items if song_link(item) == link), None)
 
 
 def _place(items: list[Item], item_id: Optional[str], field: str = "item_id") -> int:

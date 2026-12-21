@@ -10,7 +10,7 @@ from empiremuse.api.context import ApiContext
 from empiremuse.api.handlers_playlists import PlaylistHandler, PlaylistsHandler
 from empiremuse.api.writes_playlists import parse_check, parse_star
 from empiremuse.player.saved import track_link
-from empiremuse.rules.user_playlists import FAVORITES, song_link
+from empiremuse.rules.user_playlists import FAVORITES, holding, song_link
 
 
 class FavoritesHandler(PlaylistHandler):
@@ -22,7 +22,15 @@ class FavoritesHandler(PlaylistHandler):
         item = (await self.find([asked.song]))[0]
         changed = await self.ask(self.playlists.star(writer, item, asked.on))
         playlist = changed.playlist
-        answer = {"on": asked.on, "id": playlist.id, "rev": playlist.rev, "count": len(playlist.items)}
+        link = song_link(item)
+        starred = holding(playlist, link) if asked.on and link is not None else None
+        answer = {
+            "on": asked.on,
+            "id": playlist.id,
+            "rev": playlist.rev,
+            "count": len(playlist.items),
+            "item_id": starred,
+        }
         self.write({**answer, "removed": self.removed(changed.removed)} if changed.removed else answer)
 
 
