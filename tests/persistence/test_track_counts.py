@@ -75,6 +75,14 @@ async def everyone_deafened(stage, world):
         world.join(uid, deaf=True)
 
 
+async def bot_muted(stage, world):
+    world.guild.me.voice.mute = True
+
+
+async def bot_suppressed(stage, world):
+    world.guild.me.voice.suppress = True
+
+
 async def node_out(stage, world):
     world.player.node.is_available = False
 
@@ -92,6 +100,8 @@ async def saving_resources(stage, world):
         guild_unavailable,
         everyone_left,
         everyone_deafened,
+        bot_muted,
+        bot_suppressed,
         node_out,
         saving_resources,
     ],
@@ -146,6 +156,13 @@ async def nobody_heard_for_a_moment(stage, world):
             world.join(uid)
 
 
+async def bot_muted_for_a_moment(stage, world):
+    voice = world.guild.me.voice
+    voice.mute = True
+    await stage.fire("on_voice_state_update", NS(id=world.bot.user.id, guild=world.guild), voice, voice)
+    voice.mute = False
+
+
 async def node_dropped(stage, world):
     """O fim da faixa não chega: o nó volta e a faixa recomeça de onde parou."""
     await stage.fire("on_wavelink_node_connection_closed", world.player.node)
@@ -164,6 +181,7 @@ async def guild_dropped(stage, world):
         shard_dropped,
         guild_dropped,
         nobody_heard_for_a_moment,
+        bot_muted_for_a_moment,
         node_dropped,
     ],
 )
@@ -291,9 +309,7 @@ async def test_the_list_changes_once_a_day_and_the_plays_of_today_wait_for_tomor
     restarted = TrackCounts(world.pool, enabled=True, wall_clock=lambda: world.wall)
 
     assert len(before) == 10
-    assert await world.counts.top() == before
-    again = await restarted.top()
-    assert set(again) == set(before) and again != before  # as mesmas músicas, com outro sorteio dentro do degrau
+    assert await world.counts.top() == await restarted.top() == before
     world.wall += DAY
     assert len(await world.counts.top()) == 11
 

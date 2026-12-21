@@ -48,10 +48,10 @@ class TrackCountsCog(commands.Cog, name="TrackCounts"):
 
     @commands.Cog.listener("on_voice_state_update")
     async def changed_call(self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState) -> None:
-        if member.id != self.bot.user.id:
-            self.counts.listeners_changed(self.bot, member.guild.id)
-        elif before.channel != after.channel:
+        if member.id == self.bot.user.id and before.channel != after.channel:
             self.counts.call_changed(self.bot, member.guild.id)
+        else:
+            self.counts.listeners_changed(self.bot, member.guild.id)
 
     @commands.Cog.listener("on_guild_unavailable")
     async def guild_lost(self, guild: disnake.Guild) -> None:

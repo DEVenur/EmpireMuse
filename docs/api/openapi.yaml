@@ -3222,7 +3222,7 @@ paths:
       operationId: getDiscoverForYou
       summary: Músicas para a pessoa, pelo Last.fm dela
       description: |
-        Só tem músicas com `player-for-you` em `/meta.features` (`PLAYER_DISCOVER` e as chaves do Last.fm do bot). Aceita a sessão do painel e a da Activity. Parecidas com as que a pessoa mais ouve no Last.fm que ela já vinculou; sem o vínculo, `linked` é `false`. Fica 1 hora só na memória do bot e sai antes disso no apagamento de dados e quando o vínculo muda ou acaba; aí os `ref` das três listas também deixam de valer. `503` se o Last.fm não respondeu.
+        Só tem músicas com `player-for-you` em `/meta.features` (`PLAYER_DISCOVER` e as chaves do Last.fm do bot). Aceita a sessão do painel e a da Activity. Parecidas com as que a pessoa mais ouve no Last.fm que ela já vinculou; sem o vínculo, `linked` é `false`. Fica 1 hora só na memória do bot e sai antes disso no apagamento de dados e quando o vínculo muda ou acaba. `503` se o Last.fm não respondeu.
 
         Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para `/player/queue`. A música do Last.fm não tem capa nem pode ser guardada numa playlist: ao tocar, o player a procura pelo nome. As três listas dividem o limite de 30 pedidos por minuto por pessoa.
       security:

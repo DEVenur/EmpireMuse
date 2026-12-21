@@ -124,12 +124,12 @@ def _read_song(doc: Mapping[str, Any], key: str) -> Optional[Item]:
     )
 
 
-def ranking(totals: Mapping[str, int], today: str, salt: bytes) -> list[str]:
+def ranking(totals: Mapping[str, int], today: str) -> list[str]:
     """As chaves com ``SHOWN_FROM`` ou mais, na ordem da lista: por degraus de ``STEP``, os de cima primeiro. Dentro do degrau a ordem é a de um
-    hash do dia, da chave e do ``salt``, que não diz qual delas tocou mais; o ``salt`` é secreto, para ninguém o refazer e ver os degraus."""
+    hash do dia e da chave, que não diz qual delas tocou mais."""
 
     def place(key: str) -> tuple[int, str]:
-        return -(totals[key] // STEP), hashlib.sha256(salt + f"{days_before(today, 1)}\0{key}".encode()).hexdigest()
+        return -(totals[key] // STEP), hashlib.sha256(f"{days_before(today, 1)}\0{key}".encode()).hexdigest()
 
     return sorted((key for key, total in totals.items() if is_key(key) and total >= SHOWN_FROM), key=place)[:RANKED_MAX]
 

@@ -37,10 +37,10 @@ def key(n):
     return song(n).item_id
 
 
-def order(*counts, today=TODAY, salt=b"sal"):
+def order(*counts, today=TODAY):
     """A ordem das músicas com ``counts[n]`` vezes, pelo número de cada uma."""
     numbers = {key(n): n for n in range(len(counts))}
-    return [numbers[each] for each in ranking({key(n): count for n, count in enumerate(counts)}, today, salt)]
+    return [numbers[each] for each in ranking({key(n): count for n, count in enumerate(counts)}, today)]
 
 
 def doc(n, day="2026-12-20"):
@@ -107,7 +107,6 @@ def test_the_order_goes_by_steps_and_inside_one_it_does_not_follow_the_count():
 
     assert order(*counts) == order(*reversed(counts)) != sorted(range(15))
     assert order(*counts, today="2026-12-22") != order(*counts)
-    assert order(*counts, salt=b"outro") != order(*counts)  # só com a chave e o dia ninguém refaz a ordem
     assert order(*counts, 30)[0] == 15
 
 
@@ -133,7 +132,7 @@ def test_the_list_needs_ten_songs_stops_at_fifty_and_drops_the_hidden():
 def test_a_document_that_was_tampered_with_never_shows(tampered):
     assert read_songs([key(0)], [doc(0)]) != ()
     assert read_songs([key(0)], [{**doc(0), **tampered}]) == ()
-    assert ranking({"x": 99}, TODAY, b"") == []
+    assert ranking({"x": 99}, TODAY) == []
 
 
 def test_the_document_has_only_the_song_and_the_day():

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
@@ -79,13 +78,16 @@ class _Heard:
 
 
 def heard_now(bot: Any, player: Any) -> bool:
-    """A regra única: o nó está tocando para pelo menos uma pessoa que ouve (nem bot, nem ensurdecida), numa call que ``@everyone`` vê e em
-    que entra. Sem como saber, não."""
+    """A regra única: o nó está tocando, o bot pode ser ouvido (nem mudo pelo servidor, nem suprimido no palco) e pelo menos uma pessoa
+    ouve (nem bot, nem ensurdecida), numa call que ``@everyone`` vê e em que entra. Sem como saber, não."""
     try:
         guild = bot.get_guild(player.guild_id)
         if guild is None or getattr(guild, "unavailable", False) or not bot.gateway_up(player.guild_id):
             return False
         if player.auto_pause or not player.node.is_available:
+            return False
+        voice = guild.me.voice
+        if voice is None or voice.mute or voice.suppress:
             return False
         return not player_call_is_private(player) and any(not each.deafened for each in call_listeners(player) or ())
     except Exception as error:  # noqa: BLE001 - desconhecida conta como não ouvida; só o tipo vai ao log
@@ -126,7 +128,6 @@ class TrackCounts:
         self._wipes = 0  # quantos ``hardreset``: o que começou antes de um não deixa nada depois dele
         self._ranked: tuple[Item, ...] = ()
         self._ranked_day = ""
-        self._salt = secrets.token_bytes(16)  # da ordem dentro do degrau; outro a cada início do bot, nunca guardado
         self._hidden: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------------ a faixa que toca (síncrono, nunca levanta)
@@ -168,7 +169,7 @@ class TrackCounts:
         logger.warning("Mais tocadas: %s da faixa não lido (%s)", moment, type(error).__name__)
 
     def listeners_changed(self, bot: Any, guild_id: int) -> None:
-        """Alguém entrou, saiu ou se ensurdeceu na call: sem ninguém ouvindo, a faixa que toca deixa de contar."""
+        """Alguém entrou, saiu ou se ensurdeceu na call, ou o bot ficou mudo nela: sem ninguém ouvindo, a faixa que toca deixa de contar."""
         if (bot.user.id, guild_id) not in self._playing:
             return
         player = bot.music.players.get(guild_id)
@@ -265,7 +266,7 @@ class TrackCounts:
     async def _read(self, today: str) -> None:
         wipes = self._wipes
         rows = await self._ask("sum_days", first=days_before(today, WINDOW_DAYS), before=today, at_least=SHOWN_FROM)
-        order = ranking({row["_id"]: row["n"] for row in rows}, today, self._salt)
+        order = ranking({row["_id"]: row["n"] for row in rows}, today)
         newest = {row["_id"]: row["newest"] for row in rows}
         wanted = {"_id": {"$in": [newest[key] for key in order]}}
         docs = await self._ask("query_data", filter=wanted, projection=SONG_FIELDS)

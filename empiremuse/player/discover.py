@@ -285,10 +285,8 @@ class Discover:
         ]
 
     def forget_user(self, user_id: int) -> None:
-        """O apagamento de dados e a troca ou o fim do vínculo com o Last.fm. As músicas das listas já mostradas a ela também
-        deixam de valer; as da busca só saem no apagamento."""
+        """O apagamento de dados e a troca ou o fim do vínculo com o Last.fm. No apagamento os ``refs`` saem com os da busca."""
         self._forgets += 1
-        self._refs.forget_lists(user_id)
         self._drop(user_id)
         for key in [key for key in self._jobs if key[0] == user_id]:
             self._jobs.pop(key).cancel()
