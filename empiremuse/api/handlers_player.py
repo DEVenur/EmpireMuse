@@ -6,13 +6,12 @@ import re
 from typing import Any
 
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
-from empiremuse.api.errors import SESSION_EXPIRED, ApiError, validation_failed
-from empiremuse.api.live import detached_reason
+from empiremuse.api.errors import BOT_UNAVAILABLE, SESSION_EXPIRED, ApiError, validation_failed
+from empiremuse.api.live import detached_reason, read_guild_data
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
 from empiremuse.api.stream import PlayerStreamHandler
 from empiremuse.player.call import look, others_in_queue, resolve_call
 from empiremuse.player.snapshot import clock_section, common_sections, me_section, queue_section, read_scene
-from empiremuse.utils.db import DBModel
 
 _OFFSET = re.compile(r"[0-9]{1,5}", re.ASCII)
 
@@ -34,7 +33,10 @@ class PlayerHandler(ApiHandler):
         if isinstance(call, str):
             self._detached(detached_reason(call))
             return
-        guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
+        try:
+            guild_data = await read_guild_data(call)
+        except TimeoutError:
+            raise ApiError(503, BOT_UNAVAILABLE) from None  # banco lento: o painel tenta de novo
         # daqui até a resposta não há ``await``: a sessão e a call conferidas agora valem para o que sai
         if not self.session_alive():
             raise ApiError(401, SESSION_EXPIRED)

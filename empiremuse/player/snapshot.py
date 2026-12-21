@@ -141,6 +141,15 @@ def queue_section(scene: Scene, offset: int = 0) -> dict[str, Any]:
     return {"version": queue.version, "total": len(queue), "offset": offset, "items": items}
 
 
+def queue_people(scene: Scene) -> dict[int, Any]:
+    """Nome e avatar, agora, de quem pediu as músicas da primeira página: o que muda em ``queue_section`` sem mudar a versão da fila."""
+    asked = {track.requester for track in islice(scene.player.queue, QUEUE_PAGE)}
+    members = {user_id: scene.guild.get_member(user_id) for user_id in asked}
+    return {
+        uid: (member.display_name, _avatar(member)) if member is not None else None for uid, member in members.items()
+    }
+
+
 def clock_section(player: Any, now_ms: int) -> Optional[dict[str, Any]]:
     """A posição em ``at_ms``: a tela soma o tempo que passou vezes ``rate``. ``last_update`` 0 é a música que o nó ainda não relatou:
     ela está onde começa."""

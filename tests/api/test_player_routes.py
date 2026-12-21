@@ -1,5 +1,6 @@
 """``GET /player`` e a abertura do ``WS /player/stream`` pela API de verdade, e o contrato (``docs/api/openapi.yaml``) dos dois."""
 
+import asyncio
 import json
 from unittest.mock import patch
 
@@ -78,6 +79,20 @@ class PlayerRouteTest(PlayerApiCase):
 
         assert gone == {"state": "detached", "reason": "left_call"}
         assert (response.code, error_code(response)) == (401, "session_expired")
+
+    def test_a_configuracao_que_nao_chega_vira_erro_e_solta_a_trava(self):
+        token, lock = self.new_session(), asyncio.Lock()
+
+        async def hangs(*_, **__):
+            async with lock:
+                await asyncio.Event().wait()
+
+        self.world.bot.get_data = hangs
+        with patch("empiremuse.api.live.GUILD_DATA_DEADLINE_S", 0):
+            response = self.api("GET", "/player", session=token)
+
+        assert (response.code, error_code(response)) == (503, "bot_unavailable")
+        assert not lock.locked()
 
     def test_o_balde_do_player_e_separado_dos_outros(self):
         token, other = self.new_session(), self.new_session("2")

@@ -29,6 +29,7 @@ from empiremuse.player.snapshot import (
     clock_section,
     common_sections,
     me_section,
+    queue_people,
     queue_section,
     read_scene,
     same_clock,
@@ -49,7 +50,7 @@ MAX_LINKS = 4  # o painel usa uma; sobra para a troca de processo
 MAX_SUBSCRIPTIONS = 500
 MAX_PER_USER = 5
 MAX_PER_SESSION = 3
-MAX_USED_IDS = 5_000  # ids de assinatura já vistos na conexão: nenhum abre de novo
+MAX_USED_IDS = 5_000  # ids já vistos na conexão, e nenhum abre de novo; no teto ela fecha e o painel abre outra
 CLOSE_SESSION, CLOSE_BAD_MESSAGE, CLOSE_TRY_AGAIN = 4401, 1008, 1013
 
 _SUB = re.compile(r"[A-Za-z0-9_-]{22,64}", re.ASCII)  # 128 bits ou mais, sorteado pelo servidor do painel
@@ -81,6 +82,12 @@ def frame(head: dict[str, Any], sections: dict[str, str]) -> str:
     """Um quadro com as seções já serializadas."""
     body = "".join(f',"{name}":{text}' for name, text in sections.items())
     return dumps(head)[:-1] + body + "}"
+
+
+async def read_guild_data(call: Call) -> Any:
+    """A configuração do servidor, com prazo (``TimeoutError``): passado ele a leitura é cancelada e solta a trava do servidor."""
+    async with asyncio.timeout(GUILD_DATA_DEADLINE_S):
+        return await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
 
 
 def detached_reason(code: str, before: Optional[Call] = None, user_id: int = 0) -> str:
@@ -119,6 +126,7 @@ class Feed:
     sections: dict[str, str] = field(default_factory=dict)
     clock: Any = None
     queue_version: Optional[str] = None
+    people: Any = None  # ``queue_people`` da fila mandada
     others: dict[int, bool] = field(default_factory=dict)  # ``others_in_queue`` por pessoa, nesta versão da fila
     guild_data: Any = None
     guild_data_at: float = float("-inf")
@@ -127,16 +135,19 @@ class Feed:
     failed: bool = False  # a falha deste player já foi ao log
 
     def update(self, pool: Any, scene: Scene, now_ms: int) -> dict[str, str]:
-        """As seções que mudaram desde a última vez. A fila só é lida quando a versão dela muda. Nada é guardado antes de todas estarem
-        prontas: uma que falha não faz as outras contarem como mandadas."""
+        """As seções que mudaram desde a última vez. A fila só é montada quando muda a versão dela ou quem pediu (saiu, trocou
+        de nome ou de avatar). Nada é guardado antes de todas estarem prontas: uma que falha não faz as outras contarem como mandadas."""
         player, version = scene.player, scene.player.queue.version
         fresh = {name: dumps(value) for name, value in common_sections(pool, scene).items()}
         clock = clock_section(player, now_ms)
         same = same_clock(self.clock, clock, reported=bool(player.last_update))
         if fresh["track"] != self.sections.get("track") or not same:
             fresh["clock"] = dumps(clock)
-        if version != self.queue_version:
+        people = queue_people(scene)
+        if version != self.queue_version or people != self.people:
             fresh["queue"] = dumps(queue_section(scene))
+            self.people = people
+        if version != self.queue_version:
             self.queue_version, self.others = version, {}
         if "clock" in fresh:
             self.clock = clock
@@ -181,7 +192,7 @@ class LiveLink:
         self.subs: dict[str, Subscription] = {}
         self.feeds: dict[Any, Feed] = {}  # por player
         self.reads: dict[Feed, asyncio.Task[None]] = {}  # leituras da configuração em andamento
-        self._used: dict[str, None] = {}  # ids já vistos, do mais antigo ao mais novo
+        self._used: set[str] = set()  # ids já vistos
         self._sending: Optional[asyncio.Task[Any]] = None
         self._notices: list[dict[str, Any]] = []
         self._pong_due = False
@@ -228,9 +239,10 @@ class LiveLink:
         if self.subs.pop(sub, None) is not None or sub in self._used:
             self._notice(sub, type="detached", reason="session_ended")
             return
-        self._used[sub] = None
-        if len(self._used) > MAX_USED_IDS:
-            del self._used[next(iter(self._used))]
+        if len(self._used) >= MAX_USED_IDS:
+            self.stop()
+            return
+        self._used.add(sub)
         session_id = session_hash(token) if is_session_token(token) else ""
         session = self._session(session_id)
         if session is None:
@@ -400,8 +412,7 @@ class LiveLink:
 
     async def _read_guild_data(self, feed: Feed, call: Call) -> None:
         try:
-            async with asyncio.timeout(GUILD_DATA_DEADLINE_S):
-                feed.guild_data = await call.bot.get_data(call.guild_id, db_name=DBModel.guilds)
+            feed.guild_data = await read_guild_data(call)
             feed.guild_data_failed = False
         except Exception as exc:  # noqa: BLE001 - vale a última lida; o serviço confere os cargos de novo em cada ação
             if not feed.guild_data_failed:
