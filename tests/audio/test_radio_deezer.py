@@ -138,16 +138,24 @@ async def test_without_the_chart_of_the_neighbour_only_the_known_enter(world):
 
 @pytest.mark.regression
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["artist/2/top", "chart/90/tracks"])
-async def test_an_old_list_that_stands_in_for_a_failure_is_not_a_complete_answer(world, path):
+@pytest.mark.parametrize(
+    ("genre", "pages", "path"),
+    [
+        (OPEN, {}, "artist/2/top"),
+        (OPEN, {}, "chart/90/tracks"),
+        (CHARTED, CHARTED_PAGES, "chart/91/tracks"),  # a do vizinho
+    ],
+)
+async def test_an_old_list_that_stands_in_for_a_failure_is_not_a_complete_answer(world, genre, pages, path):
     """T-1108: com a lista velha a rádio dizia "completo" e só voltava a perguntar em 24 h."""
-    await world.titles(OPEN)
+    world.pages.update(pages)
+    fresh = await world.titles(genre)
     world.pages[path] = DeezerUnavailable()
     world.now += FRESH_S + 1
 
-    result = await world.feed.genre_tracks(OPEN)
+    result = await world.feed.genre_tracks(genre)
 
-    assert len(result.tracks) == 5 and result.complete is False
+    assert [t.title for t in result.tracks] == fresh and result.complete is False
 
 
 @pytest.mark.asyncio
