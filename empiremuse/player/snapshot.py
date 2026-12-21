@@ -123,6 +123,11 @@ def track_fields(track: Any) -> dict[str, Any]:
     }
 
 
+def found_item(track: Any, ref: str) -> dict[str, Any]:
+    """A música de uma busca ou de uma lista: ninguém a pediu ainda, e o ``ref`` é de quem a viu."""
+    return {**track_fields(track), "requester": None, "url": safe_link(track.uri), "ref": ref}
+
+
 def _item(track: Any, scene: Scene) -> dict[str, Any]:
     return {**track_fields(track), "requester": _requester(track, scene)}
 

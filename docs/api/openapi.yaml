@@ -68,6 +68,8 @@ tags:
     description: O player da call em que a pessoa está (estado e estado ao vivo).
   - name: Playlists
     description: As playlists de cada pessoa. O dono é sempre o da sessão.
+  - name: Descobrir
+    description: As mais tocadas no bot, a parada do Deezer e as sugestões pelo Last.fm.
 paths:
   /api/v1/meta:
     get:
@@ -3064,6 +3066,122 @@ paths:
           $ref: "#/components/responses/PlayerRefused"
         "429":
           $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/discover/top:
+    get:
+      tags:
+        - Descobrir
+      operationId: getDiscoverTop
+      summary: As mais tocadas no bot inteiro
+      description: |
+        Só existe com `player-discover` em `/meta.features` (`PLAYER_DISCOVER`). Aceita a sessão do painel e a da Activity. As músicas pedidas por pessoas em calls públicas nos últimos 7 dias, de todos os servidores juntos. O número de vezes nunca sai.
+
+        `items` vazio quer dizer que ainda não há músicas suficientes: a tela esconde a seção. A soma é refeita a cada 10 minutos.
+
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As três listas dividem o limite de 30 pedidos por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: As mais tocadas, da primeira à última.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverTop"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/discover/chart:
+    get:
+      tags:
+        - Descobrir
+      operationId: getDiscoverChart
+      summary: A parada do Deezer
+      description: |
+        Só existe com `player-discover` em `/meta.features` (`PLAYER_DISCOVER`). Aceita a sessão do painel e a da Activity. A parada pública do Deezer, lida pelo bot e guardada por 6 horas; a tela diz que é do Deezer. O país é o do servidor em que o bot roda. `503` se o Deezer falhou e não há uma parada guardada.
+
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As três listas dividem o limite de 30 pedidos por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: A parada, da primeira à última.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverChart"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/discover/for-you:
+    get:
+      tags:
+        - Descobrir
+      operationId: getDiscoverForYou
+      summary: Músicas para a pessoa, pelo Last.fm dela
+      description: |
+        Só tem músicas com `player-for-you` em `/meta.features` (`PLAYER_DISCOVER` e as chaves do Last.fm do bot). Aceita a sessão do painel e a da Activity. Parecidas com as que a pessoa mais ouve no Last.fm que ela já vinculou; sem o vínculo, `linked` é `false`. Fica 1 hora só na memória do bot e sai no apagamento de dados. `503` se o Last.fm não respondeu.
+
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. A música do Last.fm não tem capa nem pode ser guardada numa playlist: ao tocar, o player a procura pelo nome. As três listas dividem o limite de 30 pedidos por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: As sugestões.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverForYou"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/Unexpected"
         "503":
@@ -6811,7 +6929,7 @@ components:
           uniqueItems: true
           items: {type: string, description: "O `id` de um motor de `/player/engines`."}
     PlayerFoundSong:
-      description: Uma música achada. O `ref` é de quem buscou e vale 15 minutos; é ele que `/player/queue` recebe.
+      description: Uma música achada ou de uma lista de descobrir. O `ref` é de quem pediu e vale 15 minutos; é ele que `/player/queue` recebe.
       type: object
       additionalProperties: false
       required: [id, title, author, duration_ms, stream, source, has_cover, requester, autoplay, url, ref]
@@ -6819,7 +6937,7 @@ components:
         id: {type: string}
         title: {type: string}
         author: {type: string}
-        duration_ms: {type: [integer, "null"], minimum: 0}
+        duration_ms: {type: [integer, "null"], minimum: 0, description: "`null` no ao vivo e quando não é conhecida."}
         stream: {type: boolean}
         source: {type: string}
         has_cover: {type: boolean}
@@ -6827,6 +6945,27 @@ components:
         autoplay: {type: boolean}
         url: {type: [string, "null"]}
         ref: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+    DiscoverTop:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, maxItems: 50, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
+    DiscoverChart:
+      type: object
+      additionalProperties: false
+      required: [provider, items]
+      properties:
+        provider: {const: deezer}
+        items: {type: array, maxItems: 50, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
+    DiscoverForYou:
+      type: object
+      additionalProperties: false
+      required: [provider, linked, items]
+      properties:
+        provider: {const: last.fm}
+        linked: {type: boolean, description: "A pessoa tem o Last.fm vinculado?"}
+        items: {type: array, maxItems: 20, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
     PlayerSearchResult:
       type: object
       additionalProperties: false

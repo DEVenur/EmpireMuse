@@ -1,6 +1,7 @@
 """As músicas achadas pela busca e por link, guardadas no servidor: a tela recebe só um ``ref`` opaco e o devolve para pedir a música.
 
 O ``ref`` é sorteado e vive na gaveta de quem buscou: o de outra pessoa é igual a um que não existe. Só na memória, por ``REF_TTL_S``.
+As listas de descobrir ficam numa gaveta à parte, com os mesmos tetos: abrir uma lista nunca tira o que a pessoa buscou.
 """
 
 from __future__ import annotations
@@ -48,17 +49,28 @@ def _light(tracks: Iterable[Any]) -> list[Any]:
     return copies
 
 
+_Drawer = OrderedDict[int, OrderedDict[str, _Kept]]
+
+
 class RefStore:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._users: OrderedDict[int, OrderedDict[str, _Kept]] = OrderedDict()  # quem guardou há mais tempo primeiro
+        self._users: _Drawer = OrderedDict()  # da busca e dos links; quem guardou há mais tempo primeiro
+        self._lists: _Drawer = OrderedDict()  # das listas de descobrir
 
     def keep(self, user_id: int, tracks: Iterable[Any]) -> list[str]:
         """Um ``ref`` por música. Acima do teto da pessoa saem os mais antigos dela; acima do total, os de quem buscou há mais tempo."""
+        return self._keep(self._users, user_id, tracks)
+
+    def keep_list(self, user_id: int, tracks: Iterable[Any]) -> list[str]:
+        """O mesmo para as músicas de uma lista de descobrir."""
+        return self._keep(self._lists, user_id, tracks)
+
+    def _keep(self, drawer: _Drawer, user_id: int, tracks: Iterable[Any]) -> list[str]:
         now = self._clock()
         self._sweep(now)
-        mine = self._users.setdefault(user_id, OrderedDict())
-        self._users.move_to_end(user_id)
+        mine = drawer.setdefault(user_id, OrderedDict())
+        drawer.move_to_end(user_id)
         refs = []
         for track in _light(tracks):
             ref = secrets.token_urlsafe(16)
@@ -66,12 +78,12 @@ class RefStore:
             refs.append(ref)
         while len(mine) > REFS_PER_USER:
             mine.popitem(last=False)
-        while sum(map(len, self._users.values())) > REFS_TOTAL and len(self._users) > 1:
-            self._users.popitem(last=False)
+        while sum(map(len, drawer.values())) > REFS_TOTAL and len(drawer) > 1:
+            drawer.popitem(last=False)
         return refs
 
     def get(self, user_id: int, ref: str) -> Optional[Any]:
-        kept = self._users.get(user_id, {}).get(ref)
+        kept = self._users.get(user_id, {}).get(ref) or self._lists.get(user_id, {}).get(ref)
         return kept.track if kept is not None and kept.until > self._clock() else None
 
     def take(self, user_id: int, refs: Sequence[str]) -> Optional[list[Any]]:
@@ -81,13 +93,16 @@ class RefStore:
 
     def forget_user(self, user_id: int) -> None:
         self._users.pop(user_id, None)
+        self._lists.pop(user_id, None)
 
     def forget_all(self) -> None:
         self._users.clear()
+        self._lists.clear()
 
     def _sweep(self, now: float) -> None:
-        for user_id, mine in list(self._users.items()):
-            while mine and next(iter(mine.values())).until <= now:
-                mine.popitem(last=False)
-            if not mine:
-                del self._users[user_id]
+        for drawer in (self._users, self._lists):
+            for user_id, mine in list(drawer.items()):
+                while mine and next(iter(mine.values())).until <= now:
+                    mine.popitem(last=False)
+                if not mine:
+                    del drawer[user_id]

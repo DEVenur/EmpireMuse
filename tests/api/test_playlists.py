@@ -498,4 +498,5 @@ class PlaylistsOffTest(PlaylistCase):
 
         assert [self.api("GET", path, session=self.mine).code for path in paths] == [404] * 4
         self.pool.bots = [SimpleNamespace(application_id="123456789012345678", is_ready=lambda: True)]
+        self.pool.last_fm = None
         assert "player-playlists" not in body_of(self.api("GET", "/meta"))["features"]

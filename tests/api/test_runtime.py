@@ -15,6 +15,7 @@ from empiremuse.api.idempotency import Reply
 from empiremuse.api.runtime import start_external_api
 from empiremuse.panel.state import ensure_panel_state
 from empiremuse.player.service import PlayerControlService
+from empiremuse.utils.track_counts import TrackCounts
 from tests.api.helpers import NOW, SERVICE_KEY, external_config
 from tests.panel.helpers import load_settings, local_config
 
@@ -77,6 +78,17 @@ def test_as_playlists_de_cada_pessoa_so_ligam_pela_configuracao(pool, config, li
     try:
         playlists = status.server.request_callback.settings["default_handler_args"]["ctx"].playlists
         assert (playlists and tuple(playlists.limits)) == limits
+    finally:
+        status.server.stop()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_as_listas_de_descobrir_so_ligam_com_a_contagem(pool, enabled):
+    pool.track_counts = TrackCounts(pool, enabled=enabled)
+    status, _ = start(pool)
+    try:
+        ctx = status.server.request_callback.settings["default_handler_args"]["ctx"]
+        assert (ctx.discover is not None) is enabled
     finally:
         status.server.stop()
 
