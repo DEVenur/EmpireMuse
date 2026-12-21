@@ -8,7 +8,7 @@ import pytest
 
 from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Actor, Refused
-from empiremuse.player.search import REQUEST_MAX_S, RESOLVE_WAIT_S, SEARCH_WAIT_S, PlayerSearch
+from empiremuse.player.search import LINK_CHECKS, REQUEST_MAX_S, RESOLVE_WAIT_S, SEARCH_WAIT_S, PlayerSearch
 from empiremuse.player.seats import Seats
 from empiremuse.utils.url_guard import UnsafeUrl
 from tests.support.audio_node import AudioNode, Listing
@@ -305,6 +305,52 @@ def test_o_link_recusado_nao_chega_ao_no_nem_ao_dns():
 
     assert codes(answers) == ["url_refused"] * 2
     assert (room.guarded, room.opened, room.node.asked) == ([VIDEO], [], [])
+
+
+def artists(*names):
+    return [f"https://{name}.bandcamp.com/track/a" for name in names]
+
+
+def test_os_links_guardados_sao_conferidos_dois_sites_por_vez_no_bot_inteiro():
+    async def scene():
+        room, gate, now, most = Room(), asyncio.Event(), [0], [0]
+
+        async def guard(url):
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+            await gate.wait()
+            now[0] -= 1
+            if "ruim" in url:
+                raise UnsafeUrl("address")
+
+        room.do._guard = guard
+        first = asyncio.create_task(room.do.unsafe_links(artists("a", "b", "ruim") + artists("a")))
+        second = asyncio.create_task(room.do.unsafe_links(artists("c", "d")))
+        await settle()
+        gate.set()
+        return most[0], await first, await second
+
+    assert asyncio.run(scene()) == (LINK_CHECKS, frozenset(artists("ruim")), frozenset())
+
+
+def test_o_site_nao_conferido_no_prazo_fica_de_fora_e_o_que_esperava_a_vaga_desiste():
+    async def scene():
+        room, gate, asked = Room(links_wait_s=0.01), asyncio.Event(), []
+
+        async def guard(url):
+            asked.append(url)
+            if "lento" in url:
+                await gate.wait()
+
+        room.do._guard = guard
+        links = artists("bom", "lento1", "lento2", "nem-pedido")
+        unsafe = await room.do.unsafe_links(links)
+        held = room.do._link_seats.locked()
+        gate.set()
+        await settle()
+        return unsafe == frozenset(links[1:]), asked == links[:3], held, room.do._link_checks
+
+    assert asyncio.run(scene()) == (True, True, True, set())
 
 
 def test_video_dentro_de_playlist_pede_a_escolha_sem_gastar_vaga():
