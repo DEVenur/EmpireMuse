@@ -164,6 +164,11 @@ class SpotifyProfileReader:
     def _known(self, user_id: str) -> Optional[Profile]:
         return self._read.get(user_id) or self._failed.get(user_id)
 
+    def forget(self, user_id: str) -> None:
+        """Descarta o perfil guardado (a pessoa desligou a conta ou apagou os dados). Um pedido em curso é de quem o cancela."""
+        self._read.pop(user_id, None)
+        self._failed.pop(user_id, None)
+
     def _over_the_limit(self, person: int) -> bool:
         now = self._clock()
         return sum(who == person and now - at < WINDOW_S for at, who in self._started) >= PER_PERSON
