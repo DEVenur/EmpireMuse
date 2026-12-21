@@ -1,11 +1,14 @@
-"""Os hits de um gênero pronto da rádio personalizada, pela API pública do Deezer (sem chave).
+"""Os hits de um gênero pronto e as maiores músicas de um artista digitado, para a rádio personalizada, pela API pública do Deezer (sem chave).
 
 Um gênero junta duas listas, cada uma com a popularidade de agora (``rank``) que o Deezer dá a cada música:
 
 - as músicas mais tocadas de cada artista grande do gênero (``artist/<id>/top``): os clássicos e o que eles lançaram agora;
 - a parada do gênero no Brasil (``chart/<id>/tracks``), se o catálogo indica uma: o que está nas paradas. Quem não é do gênero sai (``rules.radio_hits.of_genre``).
 
-Balde, cache, corpo e log: ``track_feed.py``. O texto de fora passa por ``clean_title``.
+De um artista digitado: o de mesmo nome com mais fãs (``search/artist``) e as mais tocadas dele. As participações ficam: há quem quase só tenha sucesso
+assim (MC Ryan SP tem 6 músicas próprias entre as 40 maiores). Quem junta os artistas de uma estação é ``artist_hits.py``.
+
+Taxa, descanso e log: ``utils/deezer_gate.py``. Cache: ``track_feed.py``. O texto de fora passa por ``clean_title``.
 """
 
 from __future__ import annotations
@@ -15,15 +18,19 @@ from typing import TYPE_CHECKING, Any
 
 from empiremuse.rules.radio_genres import Genre, chart_strangers, neighbour_charts
 from empiremuse.rules.radio_hits import GENRE_PER_ARTIST, GENRE_POOL_MAX, Hit, build_hits, of_genre
+from empiremuse.rules.radio_station import normalize_name
 from empiremuse.rules.text import clean_title
+from empiremuse.utils.deezer_gate import REFRESH_WAIT_S, DeezerDown, most_known_artist
 from empiremuse.utils.radio.track_feed import TEXT_LIMIT, FeedResult, FeedUnavailable, Listed, Row, TrackFeed
+from empiremuse.utils.turns import Turn
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
 
-DEEZER_URL = "https://api.deezer.com/"
 ARTIST_LIMIT = 25  # pedidas por artista: sobra para tirar as versões repetidas e as participações
 CHART_LIMIT = 100
+TYPED_ARTIST_LIMIT = 40  # estação de artistas: até 20 de cada
+NAMES_LIMIT = 5
 
 Fetch = Callable[[str, dict[str, str]], Awaitable[Mapping[str, Any]]]
 
@@ -51,30 +58,56 @@ def _parse(items: object) -> list[Row]:
 
 
 class DeezerFeed(TrackFeed):
-    source = "Deezer"
-    unavailable = busy = DeezerUnavailable
-
     def __init__(self, pool: BotPool, *, fetch: Fetch | None = None, **clocks: Any) -> None:
         super().__init__(pool, **clocks)
-        self._fetch = fetch or self._http_json
+        self._fetch = fetch or self._from_gate
 
-    async def _http_json(self, path: str, params: dict[str, str]) -> Mapping[str, Any]:
-        return await self._get_json(DEEZER_URL + path, params)
+    async def _from_gate(self, path: str, params: dict[str, str]) -> Mapping[str, Any]:
+        try:
+            return await self.pool.deezer_gate.ask(path, params, Turn.REFRESH, REFRESH_WAIT_S)
+        except DeezerDown:
+            raise DeezerUnavailable from None
 
-    async def _hits(self, key: str, path: str, limit: int) -> tuple[list[Hit], bool]:
+    async def _hits(self, key: str, path: str, limit: int, *, may_be_empty: bool = False) -> tuple[list[Hit], bool]:
         """``(músicas, de agora)``: falso no segundo = o Deezer falhou e esta é a última lista boa."""
 
         async def load() -> Listed:
-            await self._take()
             data = await self._fetch(path, {"limit": str(limit)})
             rows = _parse(data.get("data"))
-            if not rows:  # o Deezer responde 200 também no erro (limite, id que sumiu): a última lista boa não pode ser trocada por nada
+            # o Deezer responde 200 também no erro (limite, id que sumiu): a última lista boa não pode ser trocada por nada
+            if not rows and not (may_be_empty and data.get("data") == []):
                 raise DeezerUnavailable
             return Listed(rows)
 
-        # ``deezer2``: a versão anterior, que guardava 4 campos em ``deezer:``, não lê as de 5 e ficaria sem músicas por 24 h
         listed = await self._rows(f"deezer2:{key}", load)
-        return [Hit(*row) for row in listed.rows if len(row) == 5], not listed.stale
+        return [Hit(*row[:5]) for row in listed.rows if len(row) >= 4], not listed.stale
+
+    async def _artist_id(self, name: str) -> int | None:
+        """O artista de mesmo nome com mais fãs; ``None`` = o Deezer respondeu e não tem ninguém com esse nome."""
+
+        async def load() -> Listed:
+            data = await self._fetch("search/artist", {"q": name, "limit": str(NAMES_LIMIT)})
+            found = data.get("data")
+            if not isinstance(found, list):  # 200 com ``error``
+                raise DeezerUnavailable
+            artist_id = most_known_artist(found, name)
+            return Listed([[artist_id]]) if artist_id is not None else Listed([], unknown=True)
+
+        listed = await self._rows(f"deezer2:name:{normalize_name(name)}", load)
+        if listed.rows:
+            return int(listed.rows[0][0])
+        if listed.stale:  # "não conhece" de ontem, com o Deezer fora agora, não é resposta
+            raise DeezerUnavailable
+        return None
+
+    async def artist_hits(self, name: str) -> tuple[list[Hit], Listed]:
+        """``(músicas, lista)`` do artista ``name``, com a nota pelo lugar na lista DELE (como no Last.fm); ``unknown`` = o Deezer não o conhece."""
+        artist_id = await self._artist_id(name)
+        if artist_id is None:
+            return [], Listed([], unknown=True)
+        path = f"artist/{artist_id}/top"
+        hits, fresh = await self._hits(f"artist40:{artist_id}", path, TYPED_ARTIST_LIMIT, may_be_empty=True)
+        return [hit._replace(score=-place) for place, hit in enumerate(hits)], Listed([], stale=not fresh)
 
     async def _chart(self, chart_id: int) -> tuple[list[Hit], bool]:
         return await self._hits(f"chart:{chart_id}", f"chart/{chart_id}/tracks", CHART_LIMIT)

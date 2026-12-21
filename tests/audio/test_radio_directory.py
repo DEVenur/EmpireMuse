@@ -64,7 +64,7 @@ def directory(answers, *, mirrors=(MIRROR,), clock=None, bucket=None):
 
     fetcher = Scripted(answers)
     return (
-        Directory(fetcher=fetcher, mirrors=found, clock=clock, bucket=bucket or TokenBucket(clock=clock)),
+        Directory(fetcher=fetcher, mirrors=found, clock=clock, bucket=bucket or TokenBucket(2.0, 2.0, clock=clock)),
         fetcher,
         clock,
     )
@@ -155,7 +155,7 @@ class TestSearch:
 class TestRateAndMirrors:
     def test_the_bucket_gives_two_per_second_and_refills_with_time(self):
         clock = Clock()
-        bucket = TokenBucket(clock=clock)
+        bucket = TokenBucket(2.0, 2.0, clock=clock)
 
         assert [bucket.try_acquire() for _ in range(3)] == [True, True, False]
         clock.now += 0.5

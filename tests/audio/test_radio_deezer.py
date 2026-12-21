@@ -59,8 +59,6 @@ class World:
             SimpleNamespace(database=self.db),
             fetch=self.fetch,
             clock=self.clock,
-            sleep=self.sleep,
-            monotonic=self.clock,
         )
         monkeypatch.setattr(
             radio_genres, "shipped_catalog", lambda: (CLOSED, OPEN, NEIGHBOUR, CHARTED, CHARTED_NEIGHBOUR)

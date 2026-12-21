@@ -46,6 +46,7 @@ from empiremuse.rules.radio_stations import Station, check_search_term, check_st
 from empiremuse.utils.radio.locations import LocNode
 from empiremuse.utils.radio.logo import LogoResult, LogoService
 from empiremuse.utils.server_playlists_fetch import PinnedResolver
+from empiremuse.utils.turns import TokenBucket
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -132,27 +133,6 @@ class DirectoryError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
-
-
-class TokenBucket:
-    """Token bucket: ``rate`` por segundo, rajada de até ``capacity``. O relógio vem de fora."""
-
-    def __init__(
-        self, rate: float = RATE_PER_S, capacity: float = RATE_PER_S, *, clock: Callable[[], float] = time.monotonic
-    ) -> None:
-        self.rate, self.capacity, self._clock = rate, capacity, clock
-        self._tokens = capacity
-        self._at = clock()
-
-    def try_acquire(self, reserve: float = 0.0) -> bool:
-        """Pega uma ficha se sobrar ao menos ``reserve`` depois dela (a reserva é de quem tem prioridade)."""
-        now = self._clock()
-        self._tokens = min(self.capacity, self._tokens + (now - self._at) * self.rate)
-        self._at = now
-        if self._tokens >= 1 + reserve:
-            self._tokens -= 1
-            return True
-        return False
 
 
 async def discover_mirrors() -> list[str]:
@@ -253,7 +233,7 @@ class Directory:
         self.state_index = state_index  # o resolvedor de estado do local (``LocationTree.state_index``); sem ele o filtro por estado não roda
         self._fetch = fetcher or AiohttpJsonFetcher()
         self._mirror_source = mirrors
-        self._bucket = bucket or TokenBucket(clock=clock)
+        self._bucket = bucket or TokenBucket(RATE_PER_S, RATE_PER_S, clock=clock)
         self._clock = clock
         self._rng = rng or random.Random()
         self._cache: TTLCache = TTLCache(maxsize=CACHE_SIZE, ttl=CACHE_TTL_S, timer=clock)

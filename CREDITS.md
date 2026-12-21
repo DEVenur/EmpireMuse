@@ -18,8 +18,8 @@ MuseHeart-MusicBot upstream. Sem esse trabalho, o EmpireMuse não existiria.
 
 ## Dados e serviços das Radios
 
-- **Last.fm**: as músicas das estações de artistas e as parecidas do autoplay vêm da API do [Last.fm](https://www.last.fm/). As telas das estações mostram "Powered by Last.fm", com link.
-- **Deezer**: os sucessos dos gêneros prontos vêm da API pública do [Deezer](https://www.deezer.com/) (paradas por gênero e as mais tocadas de cada artista).
+- **Last.fm**: as músicas das estações de artistas e as parecidas do autoplay vêm da API do [Last.fm](https://www.last.fm/), quando ela responde. As telas das estações mostram o crédito, com link.
+- **Deezer**: os sucessos dos gêneros prontos vêm da API pública do [Deezer](https://www.deezer.com/) (paradas por gênero e as mais tocadas de cada artista), e, quando o Last.fm não responde, as músicas das estações de artistas e as parecidas do autoplay.
 - **Dados geográficos**: as cidades e os estados do seletor de local das rádios ao vivo vêm do [GeoNames](https://www.geonames.org/), licença [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Dados de localização: GeoNames, CC BY 4.0.
 - **Radio Browser**: o diretório das estações ao vivo é o [Radio Browser](https://www.radio-browser.info/), de domínio público.
 

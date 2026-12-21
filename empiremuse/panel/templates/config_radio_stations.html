@@ -8,7 +8,7 @@
     <p class="contagem-links"><strong>{{ estacoes.total }} {{ _("panel.radio.station.of") }} {{ estacoes.maximo }}</strong> {{ _("panel.radio.station.count") }}</p>
   </div>
   <p class="nota">{{ _("panel.radio.station.help") }}</p>
-  <p class="nota credito-lastfm">{{ _("panel.radio.station.lastfm") }} <a href="{{ estacoes.lastfm_url }}" rel="noopener noreferrer" target="_blank">Powered by Last.fm<span class="visually-hidden"> (abre em outra aba)</span></a></p>
+  <p class="nota credito-lastfm">{{ _("panel.radio.station.lastfm") }} <a href="{{ estacoes.lastfm_url }}" rel="noopener noreferrer" target="_blank">Powered by Last.fm / Deezer<span class="visually-hidden"> (abre em outra aba)</span></a></p>
   {% for grupo, generos in estacoes.builtin_groups %}
   <details>
     <summary>{{ grupo }}</summary>

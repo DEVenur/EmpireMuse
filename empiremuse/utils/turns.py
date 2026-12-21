@@ -2,12 +2,32 @@
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from enum import IntEnum
 from typing import Protocol
 
 POLL_S = 0.25
+
+
+class TokenBucket:
+    """Token bucket: ``rate`` por segundo, rajada de até ``capacity``. O relógio vem de fora."""
+
+    def __init__(self, rate: float, capacity: float, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self.rate, self.capacity, self._clock = rate, capacity, clock
+        self._tokens = capacity
+        self._at = clock()
+
+    def try_acquire(self, reserve: float = 0.0) -> bool:
+        """Pega uma ficha se sobrar ao menos ``reserve`` depois dela (a reserva é de quem tem prioridade)."""
+        now = self._clock()
+        self._tokens = min(self.capacity, self._tokens + (now - self._at) * self.rate)
+        self._at = now
+        if self._tokens >= 1 + reserve:
+            self._tokens -= 1
+            return True
+        return False
 
 
 class Turn(IntEnum):

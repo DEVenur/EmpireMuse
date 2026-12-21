@@ -91,7 +91,7 @@ def make(fetcher, *, bucket=None, clock=None):
         mirrors=mirrors,
         clock=clock,
         sleep=sleep,
-        bucket=bucket or TokenBucket(clock=clock),
+        bucket=bucket or TokenBucket(2.0, 2.0, clock=clock),
         state_index=INDEX,
     )
     return directory, clock

@@ -42,7 +42,7 @@ Com o servidor liberado:
 
 - `/radio setup` (`/radio configurar`): escolhe o canal de voz ou palco, o bot reserva (a lista traz só os reservas livres) e o tipo, `live` ou `custom`.
   - `live` segue para o seletor de local (veja [Rádio ao vivo](#rádio-ao-vivo)).
-  - `custom` segue para o seletor de estações, com a dica para criá-las em `/radio station create`. Sem a chave do Last.fm no bot (`LASTFM_KEY`), o seletor avisa que as estações de artistas estão indisponíveis; as de gênero tocam sem chave.
+  - `custom` segue para o seletor de estações, com a dica para criá-las em `/radio station create`. Nenhuma estação precisa da chave do Last.fm (`LASTFM_KEY`).
   - Trocar o bot grava a configuração nova primeiro e só então desliga a rádio antiga.
 - `/radio on` (`/radio ligar`): liga a rádio configurada. Sem estação escolhida, o comando recusa e indica o `/radio setup`.
 - `/radio off` (`/radio desligar`): desliga.
@@ -104,7 +104,7 @@ Uma estação do servidor tem um **nome** (1 a 32 caracteres, único no servidor
 - **O que toca (gêneros e artistas):** só os sucessos. Um gênero junta as músicas mais tocadas dos artistas grandes dele (até 6 de cada) com a parada do gênero no Brasil, até 150 músicas; uma estação de artistas toca as mais ouvidas de cada um (10 a 20, conforme quantos artistas ela tem). Ficam de fora karaokê, cover, remix e música de Natal; medley e pot-pourri só tocam em pagode, funk, piseiro, forró e modão, e versão lenta (slowed) só nos dois gêneros de phonk. As listas são refeitas a cada 24 h, com a rádio no ar.
 - **Como toca:** a ordem é sorteada, e as músicas mais populares tocam mais: as do topo da lista saem cerca do dobro das do fim (nas playlists, todas têm a mesma chance). Uma faixa não volta tão cedo, e o mesmo artista não se repete em sequência. As próximas faixas são resolvidas enquanto a atual toca. Se 5 faixas seguidas falham, a rádio pausa, o painel mostra "estação sem faixas tocáveis" e ela tenta de novo em 10 min.
 - **Playlists que sumiram:** se a playlist de uma estação for apagada, a estação mostra "sem faixas".
-- **Artista digitado:** se o Last.fm não reconhece o nome, ele aparece com ⚠️ nas duas interfaces. O salvamento não é bloqueado.
+- **Artista digitado:** se o nome não é encontrado no Deezer (nem no Last.fm, quando ele responde), ele aparece com ⚠️ nas duas interfaces. O salvamento não é bloqueado.
 - **Troca de estação na call:** os botões ⏮ e ⏭ do painel trocam para a estação anterior ou seguinte do servidor (por ordem de nome), e há um botão para pular a faixa. Valem só para quem está na call do bot.
 - **Migração dos gêneros antigos:** na subida, as referências das rádios e das favoritas passam ao gênero pronto de mesmo id (`g:<id>`). A estação antiga é apagada depois, sem backup. Conflitos de gravação preservam a estação para a próxima subida; repetir a migração é seguro. Gênero fora do catálogo é removido e a rádio conserva a referência antiga, mostrando estação sem faixas. Documentos sem identidade válida ficam inertes.
 - **Favoritas do servidor (J3):** a lista do servidor (até 24 estações) só é alterada por quem tem Gerenciar Servidor, administrador ou é dono: no Discord por `/radio favoritas` (efêmero, Remover e Limpar com confirmação) e no painel, em Rádios › Favoritas do servidor (Remover com confirmação e Adicionar pelo seletor de local). Cada membro tem também a sua lista pessoal e os locais salvos: aparecem só para ele, em `/fav_manager` › Rádios favoritas (Remover e Limpar) e em Minha conta › Rádios favoritas (Remover). Nenhuma delas é migrada da outra.
@@ -161,8 +161,8 @@ nó <nome>: players N · CPU x% · memória y MiB · quadros enviados A anulados
 
 ## Créditos das fontes
 
-- **Deezer:** os sucessos dos gêneros prontos vêm da API pública do Deezer (sem chave): as paradas por gênero e as mais tocadas de cada artista do catálogo (`empiremuse/utils/radio/data/genres.json`). No máximo 1 chamada por segundo (rajada de 3).
-- **Last.fm:** as músicas das estações de artistas vêm do Last.fm. O painel da rádio dessas estações e a página Rádios mostram **"Powered by Last.fm"**, com link. O bot guarda só o que mostra e toca, e limita as chamadas a 1 por segundo (rajada de 3), separado do scrobble.
+- **Deezer:** os sucessos dos gêneros prontos vêm da API pública do Deezer (sem chave): as paradas por gênero e as mais tocadas de cada artista do catálogo (`empiremuse/utils/radio/data/genres.json`). As músicas das estações de artistas vêm dele quando o Last.fm não responde: o artista de mesmo nome com mais fãs, as 40 mais tocadas dele, com as participações. No máximo 1 chamada por segundo.
+- **Last.fm:** com a `LASTFM_KEY` configurada e a conta aceita, as músicas das estações de artistas vêm do Last.fm; sem isso, do Deezer. Quando o Last.fm recusa a conta (erros 10, 26 e 33), o bot para de perguntar por 6 h e depois tenta uma vez. O painel da rádio dessas estações mostra **"Powered by Last.fm e Deezer"** e a página Rádios, **"Powered by Last.fm / Deezer"**, com link. O bot guarda só o que mostra e toca, e limita as chamadas a 1 por segundo (rajada de 3), separado do scrobble.
 - **GeoNames:** os dados de localização (cidades e estados) vêm do GeoNames, licença **CC BY 4.0**. O rodapé da página Rádios mostra "Dados de localização: GeoNames, CC BY 4.0", e a atribuição completa fica no `CREDITS.md`.
 - **Radio Browser:** o diretório das estações ao vivo é de domínio público. O bot se identifica com um User-Agent próprio.
 

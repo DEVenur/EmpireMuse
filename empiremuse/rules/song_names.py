@@ -9,7 +9,7 @@ import re
 import unicodedata
 
 from empiremuse.rules.node_links import SOUNDCLOUD, YOUTUBE
-from empiremuse.rules.radio_hits import fold, plain_title, song_base, song_title, without_guests
+from empiremuse.rules.radio_hits import artist_key, fold, plain_title, song_base, song_title, without_guests
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.text import clean_title
 
@@ -67,11 +67,6 @@ def recording_marks(song: Track) -> set[str]:
     whole = _plain(song.title)
     rest = whole.replace(_plain(plain_title(song.title)), " ", 1)
     return {mark for mark in _marks(whole) if mark not in _IN_THE_NAME} | (_marks(rest) & set(_IN_THE_NAME))
-
-
-def artist_key(artist: str) -> str:
-    """O artista para comparar: sem caixa, acento, pontuação nem o convidado ("X feat. Y")."""
-    return fold(without_guests(artist)) or artist.casefold()
 
 
 def song_key(song: Track) -> SongKey:

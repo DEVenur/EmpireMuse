@@ -86,6 +86,7 @@ from empiremuse.rules.usage import KIND_PREFIX, KIND_SLASH
 from empiremuse.utils.track_counts import TrackCounts
 from empiremuse.utils.usage import UsageRecorder, usage_of
 from empiremuse.utils.music.audio_sources.deezer import DeezerClient
+from empiremuse.utils.deezer_gate import DeezerGate
 from empiremuse.utils.music.deezer_song import DeezerSongs
 from empiremuse.utils.music.similar_songs import SimilarSongs
 from empiremuse.utils.music.audio_sources.spotify import SpotifyClient
@@ -329,9 +330,12 @@ class BotPool:
         self.i18n.pool = self
         self.servers = ServerStore(self)
         self.jukebox_panel = JukeboxPanel(self)
+        self.deezer_gate = DeezerGate()  # tudo o que o bot pergunta ao Deezer por conta própria
         self.radio = RadioHub(self)
-        self.similar_songs = SimilarSongs(self.radio.lastfm)  # parecidas com uma música, para o autoplay
-        self.deezer_songs = DeezerSongs(self.deezer.request)  # de um nome para a música do Deezer
+        self.deezer_songs = DeezerSongs(self.deezer_gate)  # de um nome para a música do Deezer
+        self.similar_songs = SimilarSongs(
+            self.radio.lastfm, self.deezer_songs
+        )  # parecidas com uma música, para o autoplay
         self.player_control = PlayerControlService(self)  # a única porta que decide as ações do player
         # servidor -> aviso de "sem o principal" já enviado; a validade de 24 h é o limitador único (um aviso por servidor no pool)
         self.join_notices = TTLCache(maxsize=5000, ttl=NOTICE_WINDOW_SECONDS)

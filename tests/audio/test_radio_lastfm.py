@@ -1,20 +1,22 @@
 """As listas do Last.fm da rádio personalizada (item 8, R5): balde de 1 req/s com rajada 3, cache de 24 h com a velha servindo até 7 d, artista desconhecido
 sem erro e nada de chave nem URL no log. Sem rede: o ``fetch`` é um dublê."""
 
+import asyncio
 import logging
 from types import SimpleNamespace
 
 import pytest
 
-from empiremuse.rules.radio_shuffle import Track
-from empiremuse.utils.radio import track_feed
+from empiremuse.utils import bounded_json
 from empiremuse.utils.radio.lastfm_feed import (
     ARTIST_LIMIT,
+    BURST,
+    OFF_S,
     LastFmFeed,
     LastFmMissing,
     LastFmUnavailable,
 )
-from empiremuse.utils.radio.track_feed import BURST, FRESH_S, STALE_S
+from empiremuse.utils.radio.track_feed import FRESH_S, STALE_S
 from tests.persistence.test_radio_store import FakeDb
 
 pytestmark = pytest.mark.critical
@@ -29,6 +31,7 @@ class Clock:
 
     async def sleep(self, seconds):
         self.now += seconds
+        await asyncio.sleep(0)
 
 
 def artist_page(*pairs):
@@ -137,69 +140,6 @@ class TestCache:
         assert await titles(w, "A") == ["1"]
 
 
-class TestStation:
-    @pytest.mark.asyncio
-    async def test_the_biggest_songs_of_each_artist_come_first_and_the_small_ones_stay_out(self):
-        class ByArtist:
-            async def __call__(self, params):
-                return artist_page(*((params["artist"], f"{params['artist']}{n}") for n in range(40)))
-
-        artists = [f"A{n}" for n in range(10)]
-        tracks = (await make(ByArtist()).feed.artists_tracks(artists)).tracks
-
-        assert {t.title for t in tracks[:10]} == {
-            f"{a}0" for a in artists
-        }  # a maior de cada um antes da segunda de qualquer um
-        assert len(tracks) == 100 and max(int(t.title[2:]) for t in tracks) == 9  # 10 de cada, não as 40
-
-    @pytest.mark.asyncio
-    async def test_one_failing_artist_does_not_drop_the_station_but_all_failing_does(self):
-        class Flaky:
-            def __init__(self):
-                self.n = 0
-
-            async def __call__(self, params):
-                self.n += 1
-                if params["artist"] == "Ruim":
-                    raise LastFmUnavailable
-                return artist_page(("Bom", "x"))
-
-        w = make(Flaky())
-        result = await w.feed.artists_tracks(["Bom", "Ruim"])
-        assert result.tracks == [Track("Bom", "x")] and result.complete is False
-
-        with pytest.raises(LastFmUnavailable):
-            await make(Flaky()).feed.artists_tracks(["Ruim"])
-
-    @pytest.mark.asyncio
-    async def test_the_answer_is_complete_until_an_old_list_stands_in(self):
-        w = make(Calls(artist_page(("A", "1")), LastFmUnavailable()))
-        assert (await w.feed.artists_tracks(["A"])).complete is True
-        w.clock.now += FRESH_S + 1
-
-        result = await w.feed.artists_tracks(["A"])
-
-        assert result.tracks == [Track("A", "1")] and result.complete is False
-
-    @pytest.mark.asyncio
-    async def test_unknown_artists_are_listed_in_the_result(self):
-        w = make(Calls({"error": 6}))
-
-        result = await w.feed.artists_tracks(["Xyzzy"])
-
-        assert result.unknown == ("Xyzzy",) and result.tracks == []
-
-    @pytest.mark.asyncio
-    async def test_without_a_key_nothing_is_fetched(self):
-        calls = Calls(artist_page())
-        w = make(calls, key="")
-
-        with pytest.raises(LastFmMissing):
-            await w.feed.artists_tracks(["A"])
-
-        assert calls.calls == [] and w.feed.configured is False
-
-
 class TestRate:
     @pytest.mark.asyncio
     async def test_fifty_cold_artists_never_exceed_one_request_per_second_after_the_burst(self):
@@ -259,7 +199,7 @@ def _serve(monkeypatch, response):
         async def __aexit__(self, *exc):
             return False
 
-    monkeypatch.setattr(track_feed.aiohttp, "ClientSession", Session)
+    monkeypatch.setattr(bounded_json.aiohttp, "ClientSession", Session)
 
 
 @pytest.mark.regression
@@ -275,10 +215,77 @@ async def test_a_too_deeply_nested_body_is_unavailable_not_a_crash(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_body_over_the_limit_is_refused_without_reading_the_rest(monkeypatch):
-    response = _Response(b'{"a": "', b"x" * track_feed.MAX_BODY, b'"}', b" ")
+    response = _Response(b'{"a": "', b"x" * bounded_json.MAX_BODY, b'"}', b" ")
     _serve(monkeypatch, response)
 
     with pytest.raises(LastFmUnavailable):
         await make(Calls({})).feed._http_json({"method": "artist.gettoptracks"})
 
     assert response.read == 2
+
+
+class TestOff:
+    @pytest.mark.regression
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", [33, 10, 26])
+    async def test_a_refused_account_is_asked_once_and_again_only_after_six_hours(self, code):
+        """T-1144: desde 2026-12-01 toda leitura volta com o erro 33."""
+        calls = Calls({"error": code}, artist_page(("B", "Hit")))
+        w = make(calls)
+        start = w.clock.now
+        for artist in "ABCDEFGH":
+            with pytest.raises(LastFmUnavailable):
+                await w.feed.artist_hits(artist)
+        w.clock.now += OFF_S - 1
+        with pytest.raises(LastFmUnavailable):
+            await w.feed.artist_hits("B")
+        assert len(calls.calls) == 1 and w.clock.now == start + OFF_S - 1  # nem a vez no balde foi gasta
+
+        w.clock.now += 1
+
+        assert await titles(w, "B") == ["Hit"]
+        await w.feed.artist_hits("C")
+        assert len(calls.calls) == 3  # ligado de novo
+
+    @pytest.mark.asyncio
+    async def test_the_test_question_that_fails_leaves_it_off_for_six_hours_more(self):
+        calls = Calls({"error": 33})
+        w = make(calls)
+        for _ in range(2):
+            with pytest.raises(LastFmUnavailable):
+                await w.feed.artist_hits("A")
+            w.clock.now += OFF_S
+        w.clock.now -= 1
+        with pytest.raises(LastFmUnavailable):
+            await w.feed.artist_hits("A")
+
+        assert len(calls.calls) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "before", [[artist_page()] * int(BURST), [{"error": 33}]], ids=["waiting", "test question"]
+    )
+    async def test_who_waits_while_the_account_is_refused_does_not_ask_too(self, before):
+        class Slow(Calls):
+            async def __call__(self, params):
+                await asyncio.sleep(0)
+                return await super().__call__(params)
+
+        calls = Slow(*before, {"error": 33})
+        w = make(calls)
+        for number in range(len(before)):
+            await asyncio.gather(w.feed.artist_hits(f"antes {number}"), return_exceptions=True)
+        w.clock.now += OFF_S if len(before) == 1 else 0
+
+        await asyncio.gather(w.feed.artist_hits("A"), w.feed.artist_hits("B"), return_exceptions=True)
+
+        assert len(calls.calls) == len(before) + 1
+
+    @pytest.mark.asyncio
+    async def test_without_a_key_nothing_is_asked(self):
+        calls = Calls(artist_page())
+
+        with pytest.raises(LastFmMissing):
+            await make(calls, key="").feed.artist_hits("A")
+
+        assert calls.calls == []

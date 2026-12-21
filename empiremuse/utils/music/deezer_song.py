@@ -1,20 +1,18 @@
 """De um nome para uma música: capa, link, duração e a gravação certa, pela busca pública do Deezer.
 
-As recomendações só têm nomes. A resposta fica em memória para o bot inteiro, e o orçamento é um só: 5 buscas por segundo, 4 ao mesmo tempo, na
-ordem de ``Turn``. O log leva só o tipo da falha.
+As recomendações só têm nomes. Daqui saem também o id de um artista e as músicas próximas dele. A resposta fica em memória para o bot inteiro; a taxa e
+o descanso são da porta única (``utils/deezer_gate.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 from weakref import WeakValueDictionary
 
-import aiohttp
 from cachetools import TLRUCache
 
 from empiremuse.rules.isrc import valid_isrc
@@ -22,30 +20,19 @@ from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.song_names import NAME_MAX, artist_key, same_song
 from empiremuse.rules.text import clean_title
 from empiremuse.rules.urls import clean_url
-from empiremuse.utils.radio.directory import TokenBucket
-from empiremuse.utils.turns import Turn, Turns
-
-logger = logging.getLogger(__name__)
+from empiremuse.utils.deezer_gate import DeezerGate, most_known_artist
+from empiremuse.utils.turns import Turn
 
 NAMES_MAX = 5000
 FOUND_FOR_S = 24 * 3600
 MISSING_FOR_S = 6 * 3600
-SEARCHES_PER_S = 5.0
-AT_ONCE = 4
-SEARCH_S = 5.0
-RESULTS = 5
-REST_S = 60  # sem perguntar depois de um erro do Deezer
-ERROR_QUOTA, ERROR_BUSY = 4, 700
+RESULTS = 10
+ARTISTS = 5
+RADIO_LIMIT = 40
 TITLE_MAX = 200
 DURATION_MAX_S = 24 * 3600
 
-_QUERY_BREAKERS = re.compile(r'["\x00-\x1f\x7f]+')  # fechariam o campo da busca
-
-Request = Callable[[str, dict[str, Any]], Awaitable[Any]]
-
-
-class DeezerDown(Exception):
-    """O Deezer falhou, está em descanso ou a vez não chegou: não se sabe se a música existe."""
+_QUERY_BREAKERS = re.compile(r'[":\x00-\x1f\x7f]+')  # fariam do nome um campo da busca
 
 
 class DeezerSong(NamedTuple):
@@ -90,73 +77,97 @@ def read_song(row: object) -> DeezerSong | None:
 
 
 class _Kept(NamedTuple):
-    song: DeezerSong | None
+    found: Any | None  # a música, ou o id do artista; ``None``: o Deezer respondeu e não tem
+
+
+def _memory(size: int, clock: Callable[[], float]) -> TLRUCache:
+    return TLRUCache(
+        size,
+        ttu=lambda _key, kept, now: now + (MISSING_FOR_S if kept.found is None else FOUND_FOR_S),
+        timer=clock,
+    )
+
+
+def _plain(text: str) -> str:
+    """Um nome que não vira campo da busca (``artist:"x"``)."""
+    return " ".join(_QUERY_BREAKERS.sub(" ", text[:NAME_MAX]).split())
+
+
+def _song_id(song: Track) -> tuple[str, str]:
+    return artist_key(song.artist), song.title.casefold()
 
 
 class DeezerSongs:
-    def __init__(
-        self,
-        request: Request,
-        *,
-        clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ) -> None:
-        self._request, self._clock = request, clock
-        self._turns = Turns(TokenBucket(SEARCHES_PER_S, SEARCHES_PER_S, clock=clock), sleep=sleep, monotonic=clock)
-        self._slots = asyncio.Semaphore(AT_ONCE)
-        self._kept: TLRUCache = TLRUCache(
-            NAMES_MAX,
-            ttu=lambda _key, kept, now: now + (FOUND_FOR_S if kept.song else MISSING_FOR_S),
-            timer=clock,
-        )
+    def __init__(self, gate: DeezerGate, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._gate = gate
+        self._songs, self._artists = _memory(NAMES_MAX, clock), _memory(NAMES_MAX, clock)
         self._searching: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
-        self._rest_until = 0.0
 
     def forget_all(self) -> None:
-        self._kept.clear()
+        self._songs.clear()
+        self._artists.clear()
+
+    # ------------------------------------------------------------------ músicas
+
+    def known(self, song: Track) -> DeezerSong | None:
+        """A música que já está na memória, sem perguntar nada."""
+        kept = self._songs.get(_song_id(song))
+        return kept.found if kept else None
 
     async def find(self, song: Track, turn: Turn, wait_s: float) -> DeezerSong | None:
         """A mesma música no Deezer (mesmo artista, título e gravação), ou ``None`` se ele não a tem. ``DeezerDown``: não deu para saber."""
-        key = (artist_key(song.artist), song.title.casefold())
+        key = _song_id(song)
         async with self._searching.setdefault(key, asyncio.Lock()):
-            kept = self._kept.get(key)
+            kept = self._songs.get(key)
             if kept is None:
-                kept = _Kept(await self._search(song, turn, wait_s))
-                self._kept[key] = kept
-        return kept.song
+                kept = self._songs[key] = _Kept(await self._search(song, turn, wait_s))
+        return kept.found
 
     async def _search(self, song: Track, turn: Turn, wait_s: float) -> DeezerSong | None:
-        if self._resting() or not await self._turns.take(turn, wait_s):
-            raise DeezerDown
-        artist, title = (_QUERY_BREAKERS.sub(" ", text[:NAME_MAX]).strip() for text in song[:2])
-        async with self._slots:
-            if self._resting():
-                raise DeezerDown
-            data = await self._ask({"q": f'artist:"{artist}" track:"{title}"', "limit": RESULTS})
-        rows = data.get("data")
-        found = map(read_song, rows if isinstance(rows, list) else [])
-        return next((row for row in found if row is not None and same_song(song, row.names)), None)
+        """A busca simples acha o que a por campos (``artist:"x" track:"y"``) perdia: 4 de 32 sucessos. Quem confirma é ``same_song``."""
+        query = {"q": f"{_plain(song.artist)} {_plain(song.title)}", "limit": RESULTS}
+        rows = [row for row, _ in _songs_of(await self._gate.ask("search", query, turn, wait_s))]
+        for row in rows:
+            if artist_key(row.artist) == artist_key(song.artist):
+                self.know_artist(song.artist, row.artist_id)
+                break
+        return next((row for row in rows if same_song(song, row.names)), None)
 
-    def _resting(self) -> bool:
-        return self._clock() < self._rest_until
+    # ------------------------------------------------------------------ artistas
 
-    async def _ask(self, params: dict[str, Any]) -> Mapping[str, Any]:
-        try:
-            async with asyncio.timeout(SEARCH_S):
-                data = await self._request("search", params)
-        except aiohttp.ClientResponseError as error:
-            raise self._failed(error, rest=error.status >= 500 or error.status == 429) from None
-        except (aiohttp.ClientError, TimeoutError, ValueError) as error:
-            raise self._failed(error, rest=True) from None
-        if not isinstance(data, Mapping):
-            raise DeezerDown
-        if error := data.get("error"):
-            code = error.get("code") if isinstance(error, Mapping) else None
-            raise self._failed(DeezerDown(), rest=code in (ERROR_QUOTA, ERROR_BUSY))
-        return data
+    def know_artist(self, name: str, artist_id: int) -> None:
+        self._artists[artist_key(name)] = _Kept(artist_id)
 
-    def _failed(self, error: Exception, *, rest: bool) -> DeezerDown:
-        logger.warning("A busca por nome no Deezer falhou (%s)", type(error).__name__)
-        if rest:
-            self._rest_until = self._clock() + REST_S
-        return DeezerDown()
+    def known_artist(self, name: str) -> int | None:
+        kept = self._artists.get(artist_key(name))
+        return kept.found if kept else None
+
+    async def artist_of(self, song: Track, turn: Turn, wait_s: float) -> int | None:
+        """O id do artista de ``song``, ou ``None`` se o Deezer não o tem. Vem do que já se sabe, da busca da música (serve outra gravação: "Infiel" só
+        existe ao vivo) ou da busca do artista."""
+        key = artist_key(song.artist)
+        if key not in self._artists and (found := await self.find(song, turn, wait_s)) is not None:
+            self.know_artist(song.artist, found.artist_id)
+        async with self._searching.setdefault((key, ""), asyncio.Lock()):
+            if key not in self._artists:
+                params = {"q": _plain(song.artist), "limit": ARTISTS}
+                rows = (await self._gate.ask("search/artist", params, turn, wait_s)).get("data")
+                self._artists[key] = _Kept(most_known_artist(rows if isinstance(rows, list) else [], song.artist))
+        return self.known_artist(song.artist)
+
+    async def radio(self, artist_id: int, turn: Turn, wait_s: float) -> list[tuple[DeezerSong, int]]:
+        """As músicas do artista e dos próximos dele, com o quanto cada uma é conhecida (``rank``). Ficam na memória: tocar uma não pede busca."""
+        found = _songs_of(await self._gate.ask(f"artist/{artist_id}/radio", {"limit": RADIO_LIMIT}, turn, wait_s))
+        for song, _ in found:
+            self._songs[_song_id(song.names)] = _Kept(song)
+            self.know_artist(song.artist, song.artist_id)
+        return found
+
+
+def _songs_of(data: Mapping[str, Any]) -> list[tuple[DeezerSong, int]]:
+    rows = data.get("data")
+    return [
+        (song, _whole(row.get("rank")))
+        for row in (rows if isinstance(rows, list) else [])
+        if (song := read_song(row)) is not None
+    ]
