@@ -164,11 +164,36 @@ class LinkTest(LinkedCase):
             unrevoked = self.answer(self.begin()["state"])
         saved = json.dumps(self.documents())
 
-        assert self.oauth.calls == ["exchange", "user", "connections", "revoke"] * 3
-        assert self.oauth.revoked == [ACCESS_TOKEN] * 3
+        once = ["exchange", "user", "connections", "revoke"]
+        assert self.oauth.calls == [*once * 3, "revoke"]  # a revogação que falha é tentada de novo, uma vez
+        assert self.oauth.revoked == [ACCESS_TOKEN] * 4
         assert (failed.code, unrevoked.code, self.linked()) == (502, 200, ["youtube", "spotify"])
         assert ACCESS_TOKEN not in saved
         assert not [line for line in logs.output if ACCESS_TOKEN in line or CHANNEL in line or PROFILE in line]
+
+    def test_so_a_falha_passageira_da_revogacao_e_tentada_de_novo(self):
+        for status, tries in ((None, 2), (503, 2), (400, 1)):
+            answers = [DiscordOAuthError("falha", status), None]
+            self.oauth.revoke = AsyncMock(side_effect=answers)
+            assert self.answer(self.begin()["state"]).code == 200
+            assert self.oauth.revoke.await_args_list == [((ACCESS_TOKEN,),)] * tries, status
+
+    def test_o_que_foi_desligado_durante_a_ligacao_nao_volta(self):
+        self.link()
+        state, fetch = self.begin()["state"], self.oauth.fetch_connections
+
+        async def unlinked_meanwhile(token):
+            store = self.ctx.linked_accounts.store
+            await store.disconnect(store.writer(OTHER, lambda: True), "spotify")  # o de outra pessoa não conta
+            await store.disconnect(store.writer(ME, lambda: True), "youtube")
+            return await fetch(token)
+
+        self.oauth.fetch_connections = unlinked_meanwhile
+        shown = [item["type"] for item in body_of(self.answer(state))["connections"]]
+        self.oauth.fetch_connections = fetch
+
+        assert shown == self.linked() == ["spotify"]
+        assert [item["type"] for item in self.link()] == ["youtube", "spotify"]  # só valia para aquela ligação
 
     def test_a_sessao_que_acaba_durante_a_leitura_nao_liga_nada(self):
         state, fetch = self.begin()["state"], self.oauth.fetch_connections
@@ -266,6 +291,41 @@ class ListingTest(LinkedCase):
         self.ask("GET", "/youtube/playlists")
 
         assert [url.split("/")[4] for url in self.opened] == [CHANNEL, other]
+
+    def logout_after(self, method):
+        """A sessão acaba com a gravação já feita, antes de a resposta do banco chegar à rota."""
+        write = getattr(self.pool.database, method)
+
+        async def written(*args, **kwargs):
+            saved = await write(*args, **kwargs)
+            self.store.destroy_api(self.mine)
+            return saved
+
+        return patch.object(self.pool.database, method, written)
+
+    @pytest.mark.regression
+    def test_ligar_outra_conta_com_a_sessao_acabando_na_gravacao_descarta_a_lista_de_antes(self):
+        self.link()
+        self.ask("GET", "/youtube/playlists")
+        other = "UC" + "b" * 22
+        self.oauth.connections = [account("youtube", other)]
+        state = self.begin()["state"]
+        with self.logout_after("save_doc_cas"):
+            assert self.answer(state).code == 401
+        self.mine = self.new_session()
+        self.ask("GET", "/youtube/playlists")
+
+        assert [url.split("/")[4] for url in self.opened] == [CHANNEL, other]
+
+    @pytest.mark.regression
+    def test_desligar_com_a_sessao_acabando_na_gravacao_descarta_a_lista(self):
+        self.oauth.connections = BOTH[:1]
+        self.link()
+        self.ask("GET", "/youtube/playlists")
+        with self.logout_after("delete_doc_cas"):
+            assert self.ask("DELETE", "/youtube").code == 401
+
+        assert (self.documents(), dict(self.ctx.linked_accounts.lists._read)) == ([], {})
 
     def test_as_respostas_sem_lista_nao_sao_erros(self):
         self.link()

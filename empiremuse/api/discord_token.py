@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 _CODE_REFUSED = 400  # só o 400 diz que o código é inválido, já usado ou vencido; 401 é o client OAuth recusado
 
+REVOKE_ATTEMPTS = 2
+
 T = TypeVar("T")
 
 
@@ -46,7 +48,13 @@ async def read_with_code(
 
 
 async def _revoke(oauth: DiscordOAuthClient, access_token: str) -> None:
-    try:
-        await oauth.revoke(access_token)
-    except DiscordOAuthError as error:
-        logger.warning("API do painel externo: não foi possível revogar o token do Discord: %s", error)
+    for attempts_left in reversed(range(REVOKE_ATTEMPTS)):
+        try:
+            await oauth.revoke(access_token)
+            return
+        except DiscordOAuthError as error:
+            passing = error.status is None or error.status >= 500  # sem resposta, ou falha do lado do Discord
+            if passing and attempts_left:
+                continue
+            logger.warning("API do painel externo: não foi possível revogar o token do Discord: %s", error)
+            return

@@ -24,12 +24,12 @@ from typing import Any, NamedTuple, Optional
 
 import yarl
 from aiohttp import ClientError
-from cachetools import TTLCache
 
 from empiremuse.rules.cover import MIB, HostRule, host_allowed, parse_cover_hosts
 from empiremuse.rules.ratelimit import retry_after_seconds
 from empiremuse.rules.spotify_links import OPEN_HOST, PLAYLIST, USER, SpotifyLink, valid_user_id
 from empiremuse.rules.text import clean_track_name
+from empiremuse.utils.expiring import ExpiringCache
 from empiremuse.utils.music.audio_sources.spotify import PUBLIC_USER_AGENT
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 
@@ -153,8 +153,8 @@ class SpotifyProfileReader:
             content_types=frozenset({"text/html"}),
             user_agent=PUBLIC_USER_AGENT,
         )
-        self._read: TTLCache[str, Profile] = TTLCache(CACHE_ENTRIES, CACHE_TTL_S, timer=clock)
-        self._failed: TTLCache[str, Profile] = TTLCache(CACHE_ENTRIES, FAILURE_TTL_S, timer=clock)
+        self._read: ExpiringCache[str, Profile] = ExpiringCache(CACHE_ENTRIES, CACHE_TTL_S, timer=clock)
+        self._failed: ExpiringCache[str, Profile] = ExpiringCache(CACHE_ENTRIES, FAILURE_TTL_S, timer=clock)
         self._turn = asyncio.Lock()
         # quando e de quem: os últimos ``PER_MINUTE`` pedidos bastam aos dois limites
         self._started: deque[tuple[float, int]] = deque(maxlen=PER_MINUTE)
@@ -166,8 +166,8 @@ class SpotifyProfileReader:
 
     def forget(self, user_id: str) -> None:
         """Descarta o perfil guardado (a pessoa desligou a conta ou apagou os dados). Um pedido em curso é de quem o cancela."""
-        self._read.pop(user_id, None)
-        self._failed.pop(user_id, None)
+        self._read.forget(user_id)
+        self._failed.forget(user_id)
 
     def _over_the_limit(self, person: int) -> bool:
         now = self._clock()

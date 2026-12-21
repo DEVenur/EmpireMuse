@@ -4,11 +4,13 @@ O que mais importa: uma extração que trava não segura o bot nem as outras pes
 
 import asyncio
 import threading
+from dataclasses import replace
 from types import SimpleNamespace as NS
 
 import pytest
 from yt_dlp.utils import DownloadError
 
+from empiremuse.api.linked_accounts import CONSENT_TTL_S, Consents, LinkedAccounts
 from empiremuse.player import linked_lists as module
 from empiremuse.player.linked_lists import EMPTY, UNAVAILABLE, LinkedLists, ListedPlaylist, Listing, channel_extractor
 from empiremuse.rules.user_connections import Connection
@@ -190,16 +192,95 @@ def test_as_respostas_do_spotify_sem_lista_passam_como_sao(status):
 def test_esquecer_a_pessoa_tira_o_perfil_do_cache_do_leitor():
     clock = FakeClock()
     reader = SpotifyProfileReader(None, fetch=None, clock=clock)
-    reader._read["ana.silva"] = reader._read["outra"] = Profile(Status.EMPTY)
     made, _ = lists(spotify=reader, clock=clock)
 
     async def scene():
+        reader._read["ana.silva"] = reader._read["outra"] = Profile(Status.EMPTY)
         await made.read(1, SPOTIFY)
         made.forget_user(1)
 
     simulated_run(scene())
 
     assert set(reader._read) == {"outra"}
+
+
+def stored(cache):
+    """O que está na memória, também o vencido, que o ``TTLCache`` esconde."""
+    return dict(cache._Cache__data)
+
+
+@pytest.mark.regression
+def test_o_que_venceu_sai_da_memoria_sem_novo_pedido():
+    async def scene():
+        clock = asyncio.get_running_loop().time
+        reader = SpotifyProfileReader(None, clock=clock)
+        made, _ = lists(lambda url: {"entries": [FESTA]} if CHANNEL in url else None, spotify=reader, clock=clock)
+        consents = Consents(clock)
+        caches = [made._read, made._failed, made._profiles, reader._read, reader._failed, consents._open]
+        consents.start("sessao", 1)
+        reader._read["ana.silva"], reader._failed["outra"] = Profile(Status.EMPTY), Profile(Status.UNAVAILABLE)
+        await made.read(1, YOUTUBE)
+        await made.read(2, replace(YOUTUBE, id="UC" + "b" * 22))
+        await made.read(1, SPOTIFY)
+        before = [len(stored(cache)) for cache in caches]
+        await asyncio.sleep(CONSENT_TTL_S + 5)
+        return before, [stored(cache) for cache in caches]
+
+    assert simulated_run(scene()) == ([1] * 6, [{}] * 6)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("erase", [lambda linked: linked.forget_user(1), LinkedAccounts.forget_all])
+def test_o_apagamento_e_o_reset_tiram_tambem_o_que_ja_venceu(erase):
+    clock = FakeClock()  # o do laço não anda: a limpeza marcada ainda não rodou
+    made, _ = lists({"entries": [FESTA]}, spotify=SpotifyProfileReader(None, clock=clock), clock=clock)
+    linked = LinkedAccounts(None, made, Consents(clock))
+    caches = [made._read, made._failed, made._profiles, linked.consents._open]
+
+    async def scene():
+        await made.read(1, YOUTUBE)
+        made._failed[1], made._profiles[1] = UNAVAILABLE, "ana.silva"
+        linked.consents.start("sessao", 1)
+        clock.advance(601)
+        erase(linked)
+
+    simulated_run(scene())
+
+    assert [stored(cache) for cache in caches] == [{}] * 4
+
+
+@pytest.mark.regression
+def test_o_perfil_lido_devagar_ainda_e_achado_pelo_apagamento_ate_vencer():
+    forgotten = []
+
+    async def read(profile_id, person):
+        await asyncio.sleep(5)  # o leitor só guarda o perfil no fim, e os 10 minutos dele contam daí
+        return Profile(Status.EMPTY)
+
+    async def scene():
+        made, _ = lists(spotify=NS(read=read, forget=forgotten.append), clock=asyncio.get_running_loop().time)
+        await made.read(1, SPOTIFY)
+        await asyncio.sleep(598)
+        made.forget_user(1)
+
+    simulated_run(scene())
+
+    assert forgotten == ["ana.silva"]
+
+
+def test_a_mesma_pessoa_nao_ocupa_as_duas_threads_nem_desligando_e_ligando_de_novo():
+    durations = [3600.0, 1.0, 1.0]
+    made, asked = lists({"entries": [FESTA]}, seconds=lambda: durations.pop(0))
+
+    async def scene():
+        stuck = asyncio.create_task(made.read(1, YOUTUBE))
+        await asyncio.sleep(1)
+        made.forget_user(1)  # a leitura para, mas a thread dela segue presa
+        again, other = await asyncio.gather(made.read(1, YOUTUBE), made.read(2, YOUTUBE))
+        return await stuck, again, other.status
+
+    assert simulated_run(scene()) == (None, UNAVAILABLE, "listed")
+    assert len(asked) == 2
 
 
 def test_o_extrator_de_verdade_tem_prazo_e_nao_escreve_a_conta_na_saida_de_erros(monkeypatch, capfd):

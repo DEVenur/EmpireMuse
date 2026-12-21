@@ -14,7 +14,6 @@ from collections.abc import Callable, Coroutine
 from concurrent.futures import Executor, ThreadPoolExecutor
 from typing import Any, NamedTuple, Optional
 
-from cachetools import TTLCache
 from yt_dlp.utils import DownloadError
 
 from empiremuse.player.seats import Seats
@@ -22,6 +21,7 @@ from empiremuse.rules.node_links import YOUTUBE as YOUTUBE_SOURCE
 from empiremuse.rules.player_links import read_player_link
 from empiremuse.rules.text import clean_track_name
 from empiremuse.rules.user_connections import NAME_MAX, TYPES, YOUTUBE, Connection
+from empiremuse.utils.expiring import ExpiringCache
 from empiremuse.utils.music.audio_sources.spotify_profile import SpotifyProfileReader, Status
 from empiremuse.utils.music.models import CustomYTDL
 
@@ -111,9 +111,9 @@ class LinkedLists:
         self._extract, self._spotify, self._threads, self._wait_s = extract, spotify, threads, wait_s
         self._seats = Seats(THREADS, 1)
         # por pessoa, e não por canal: apagar os dados dela não precisa saber qual é o canal
-        self._read: TTLCache[int, Listing] = TTLCache(CACHE_ENTRIES, CACHE_TTL_S, timer=clock)
-        self._failed: TTLCache[int, Listing] = TTLCache(CACHE_ENTRIES, FAILURE_TTL_S, timer=clock)
-        self._profiles: TTLCache[int, str] = TTLCache(PROFILES_KNOWN, CACHE_TTL_S, timer=clock)
+        self._read: ExpiringCache[int, Listing] = ExpiringCache(CACHE_ENTRIES, CACHE_TTL_S, timer=clock)
+        self._failed: ExpiringCache[int, Listing] = ExpiringCache(CACHE_ENTRIES, FAILURE_TTL_S, timer=clock)
+        self._profiles: ExpiringCache[int, str] = ExpiringCache(PROFILES_KNOWN, CACHE_TTL_S, timer=clock)
         self._jobs: dict[tuple[int, str], asyncio.Task[Listing]] = {}
 
     async def read(self, person: int, connection: Connection) -> Optional[Listing]:
@@ -164,6 +164,8 @@ class LinkedLists:
     async def _spotify_profile(self, person: int, profile_id: str) -> Listing:
         self._profiles[person] = profile_id
         profile = await self._spotify().read(profile_id, person)
+        # de novo: o leitor guardou o perfil agora, e o apagamento precisa achá-lo até ele vencer
+        self._profiles[person] = profile_id
         return Listing(profile.status, tuple(ListedPlaylist(p.name, p.url) for p in profile.playlists))
 
     def forget_user(self, person: int) -> None:
@@ -172,14 +174,19 @@ class LinkedLists:
 
     def forget(self, person: int, type_: str) -> None:
         """A conta mudou, saiu ou os dados foram apagados: para a leitura em curso e descarta o que estava guardado."""
-        if (task := self._jobs.get((person, type_))) is not None:
+        if (task := self._jobs.pop((person, type_), None)) is not None:  # um pedido novo não se junta a ela
             task.cancel()
         if type_ == YOUTUBE:
-            self._read.pop(person, None)
-            self._failed.pop(person, None)
-        elif (profile_id := self._profiles.pop(person, None)) is not None:
+            self._read.forget(person)
+            self._failed.forget(person)
+            return
+        profile_id = self._profiles.get(person)
+        self._profiles.forget(person)
+        if profile_id is not None:
             self._spotify().forget(profile_id)
 
     def forget_all(self) -> None:
-        for person in {who for who, _type in self._jobs} | set(self._read) | set(self._failed) | set(self._profiles):
+        for person in {who for who, _type in self._jobs} | set(self._profiles):
             self.forget_user(person)
+        for kept in (self._read, self._failed, self._profiles):
+            kept.clear()

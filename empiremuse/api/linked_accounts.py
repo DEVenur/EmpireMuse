@@ -9,10 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
 
-from cachetools import TTLCache
-
 from empiremuse.panel.oauth import make_pkce_pair
 from empiremuse.player.linked_lists import LinkedLists
+from empiremuse.utils.expiring import ExpiringCache
 from empiremuse.utils.user_connections import UserConnections
 
 CONSENT_TTL_S = 10 * 60
@@ -32,7 +31,7 @@ class Consents:
     A chave é o resumo do token da sessão: a volta do Discord só vale na sessão que saiu para ele (PT-34)."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._open: TTLCache[str, _Consent] = TTLCache(MAX_CONSENTS, CONSENT_TTL_S, timer=clock)
+        self._open: ExpiringCache[str, _Consent] = ExpiringCache(MAX_CONSENTS, CONSENT_TTL_S, timer=clock)
 
     def start(self, session_token: str, user_id: int) -> tuple[str, str]:
         """``(state, code_challenge)``; o consentimento anterior da mesma sessão deixa de valer."""
@@ -51,6 +50,7 @@ class Consents:
         return consent.code_verifier
 
     def forget_user(self, user_id: int) -> None:
+        self._open.expire()  # o vencido não aparece na lista abaixo
         for key in [key for key, consent in list(self._open.items()) if consent.user_id == user_id]:
             self._open.pop(key, None)
 

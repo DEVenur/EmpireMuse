@@ -129,13 +129,16 @@ class ConnectionListHandler(ConnectionsHandler):
                 raise ApiError(403, REAUTH_USER_MISMATCH)  # antes de ler as contas de outra pessoa
             return await oauth.fetch_connections(access_token)
 
-        raw = await read_with_code(
-            oauth, answer.code, verifier, read, redirect_uri=self.ctx.settings.connections_redirect_uri
-        )
-        found = from_discord(raw, self.linked.store.now())
-        await self.ask(self.linked.store.replace(writer, found))
-        self.linked.lists.forget_user(self.user_id)  # a listagem guardada pode ser da conta de antes
-        self.show(found)
+        with self.linked.store.linking(self.user_id) as unlinked:
+            raw = await read_with_code(
+                oauth, answer.code, verifier, read, redirect_uri=self.ctx.settings.connections_redirect_uri
+            )
+            found = from_discord(raw, self.linked.store.now())
+            try:
+                saved = await self.ask(self.linked.store.replace(writer, found, unlinked))
+            finally:  # a gravação vale mesmo que a sessão acabe nela, e a listagem guardada pode ser da conta de antes
+                self.linked.lists.forget_user(self.user_id)
+        self.show(saved)
 
 
 class ConnectionConsentHandler(ConnectionsHandler):
@@ -157,8 +160,10 @@ class ConnectionConsentHandler(ConnectionsHandler):
 class ConnectionHandler(ConnectionsHandler):
     async def delete(self, type_: str) -> None:
         """Desliga a conta. A que não está ligada dá o mesmo ``204``."""
-        await self.ask(self.linked.store.disconnect(self.writer(), type_))
-        self.linked.lists.forget(self.user_id, type_)
+        try:
+            await self.ask(self.linked.store.disconnect(self.writer(), type_))
+        finally:  # como em ``POST``
+            self.linked.lists.forget(self.user_id, type_)
         self.set_status(204)
 
 

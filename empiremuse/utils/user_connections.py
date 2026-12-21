@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence, Set
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date
 from typing import Any, NamedTuple, Optional
 
@@ -45,6 +45,7 @@ class Writer(NamedTuple):
 class UserConnections:
     def __init__(self, pool: Any, *, wall_clock: Callable[[], float] = time.time) -> None:
         self._pool, self._wall_clock = pool, wall_clock
+        self._linking: list[tuple[int, set[str]]] = []  # as ligações em curso: de quem e o que foi desligado no meio
 
     def now(self) -> float:
         return self._wall_clock()
@@ -56,10 +57,24 @@ class UserConnections:
     async def all(self, user_id: int) -> tuple[Connection, ...]:
         return from_doc(await self._find(user_id), self._today())
 
-    async def replace(self, writer: Writer, connections: Sequence[Connection]) -> None:
-        """A lista inteira: a conta que não veio desta vez sai."""
+    @contextmanager
+    def linking(self, user_id: int) -> Iterator[Set[str]]:
+        """Uma ligação em curso; o que ela dá são os serviços que a pessoa desligou desde então, para ``replace`` não os trazer de volta."""
+        entry: tuple[int, set[str]] = (user_id, set())
+        self._linking.append(entry)
+        try:
+            yield entry[1]
+        finally:
+            self._linking = [other for other in self._linking if other is not entry]
+
+    async def replace(
+        self, writer: Writer, connections: Sequence[Connection], unlinked: Set[str] = frozenset()
+    ) -> tuple[Connection, ...]:
+        """A lista inteira, sem os serviços de ``unlinked``: a conta que não veio desta vez sai. Devolve o que ficou."""
         async with self._writing(writer):
-            await self._change(writer.user_id, lambda _entries: to_entries(connections))
+            kept = tuple(connection for connection in connections if connection.type not in unlinked)
+            await self._change(writer.user_id, lambda _entries: to_entries(kept))
+            return kept
 
     async def disconnect(self, writer: Writer, type_: str) -> None:
         async with self._writing(writer):
@@ -67,6 +82,9 @@ class UserConnections:
                 writer.user_id,
                 lambda entries: [e for e in entries if not (isinstance(e, dict) and e.get("type") == type_)],
             )
+            for user_id, unlinked in self._linking:
+                if user_id == writer.user_id:
+                    unlinked.add(type_)
 
     async def use(self, writer: Writer, type_: str) -> Optional[Connection]:
         """A conta ligada, com o uso de hoje anotado (uma gravação por dia); ``None`` se não há.
@@ -131,9 +149,12 @@ class UserConnections:
                 saved = await self._ask("save_doc_cas", user_id, {"connections": entries, "rev": 1}, expected_rev=None)
             else:
                 rev = stored_rev(doc)
-                if not isinstance(rev, int):
-                    raise ConnectionsUnavailable
-                if entries:
+                if not isinstance(rev, int):  # estragado: não há com o que comparar, e o documento é refeito
+                    await self._ask("delete_many", [str(user_id)])
+                    saved = not entries or await self._ask(
+                        "save_doc_cas", user_id, {"connections": entries, "rev": 1}, expected_rev=None
+                    )
+                elif entries:
                     new = {"connections": entries, "rev": rev + 1}
                     saved = await self._ask("save_doc_cas", user_id, new, expected_rev=rev)
                 else:

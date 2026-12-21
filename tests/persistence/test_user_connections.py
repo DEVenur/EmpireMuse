@@ -126,3 +126,21 @@ async def test_a_session_that_ended_writes_nothing_and_a_broken_database_is_one_
     with pytest.raises(ConnectionsUnavailable):
         await world.store.replace(writer(world), [CHANNEL])
     assert await saved(world) == set()
+
+
+@pytest.mark.regression
+async def test_a_damaged_rev_does_not_keep_an_expired_account(world):
+    await world.store.replace(writer(world), [CHANNEL, PROFILE])
+    await world.store.replace(writer(world, OTHER), [PROFILE])
+    world.parede.avancar(100 * DAY)
+    await world.store.use(writer(world), "youtube")
+    for user_id in (ALVO, OTHER):
+        doc = await world.database.find_doc(user_id, db_name=CONNECTIONS_DB, collection="global")
+        await gravar(world, "global", CONNECTIONS_DB, user_id, {"connections": doc["connections"], "rev": "x"})
+    world.parede.avancar(80 * DAY)
+
+    assert await world.store.expire() == 2
+
+    assert await saved(world) == {str(ALVO)}
+    assert [connection.type for connection in await world.store.all(ALVO)] == ["youtube"]
+    assert await world.store.expire() == 0
