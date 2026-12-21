@@ -334,6 +334,13 @@ class CustomRadioPorts(DiscordRadioPorts):
         self.renew_at = self.now() + RETRY_AFTER_S
         self._renew_task = asyncio.get_running_loop().create_task(self._renew_hits(session, station))
 
+    def radio_stopped(self) -> None:
+        """A rádio parou de verdade: a releitura dos hits também para (cada lista gasta uma vez no balde de todas as rádios)."""
+        super().radio_stopped()
+        task, self._renew_task = self._renew_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
     async def _renew_hits(self, session: CustomSession, station: CustomStation) -> None:
         """Troca o pool sem mexer no histórico (nada repete por isso). Com a fonte fora, segue o pool que tocava, e tenta de novo em ``RETRY_AFTER_S``."""
         try:

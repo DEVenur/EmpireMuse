@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from empiremuse.rules.radio_shuffle import Track
+from empiremuse.utils.radio import track_feed
 from empiremuse.utils.radio.lastfm_feed import (
     ARTIST_LIMIT,
     LastFmFeed,
@@ -78,7 +79,8 @@ class TestArtist:
     async def test_an_unknown_artist_is_an_empty_list_marked_unknown_not_an_error(self):
         w = make(Calls({"error": 6, "message": "The artist you supplied could not be found"}))
 
-        assert await w.feed.artist_hits("Xyzzy") == ([], True)
+        hits, listed = await w.feed.artist_hits("Xyzzy")
+        assert hits == [] and listed.unknown is True
 
     @pytest.mark.asyncio
     async def test_the_artist_request_autocorrects_the_name(self):
@@ -123,6 +125,17 @@ class TestCache:
         with pytest.raises(LastFmUnavailable):
             await w.feed.artist_hits("A")
 
+    @pytest.mark.regression
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("empty", [{}, {"toptracks": None}, {"toptracks": "x"}])
+    async def test_an_answer_without_the_list_does_not_replace_the_good_one(self, empty):
+        """T-1108: um 200 sem ``toptracks`` virava "artista sem músicas" por 24 h."""
+        w = make(Calls(artist_page(("A", "1")), empty))
+        await w.feed.artist_hits("A")
+        w.clock.now += FRESH_S + 1
+
+        assert await titles(w, "A") == ["1"]
+
 
 class TestStation:
     @pytest.mark.asyncio
@@ -153,10 +166,20 @@ class TestStation:
 
         w = make(Flaky())
         result = await w.feed.artists_tracks(["Bom", "Ruim"])
-        assert result.tracks == [Track("Bom", "x")]
+        assert result.tracks == [Track("Bom", "x")] and result.complete is False
 
         with pytest.raises(LastFmUnavailable):
             await make(Flaky()).feed.artists_tracks(["Ruim"])
+
+    @pytest.mark.asyncio
+    async def test_the_answer_is_complete_until_an_old_list_stands_in(self):
+        w = make(Calls(artist_page(("A", "1")), LastFmUnavailable()))
+        assert (await w.feed.artists_tracks(["A"])).complete is True
+        w.clock.now += FRESH_S + 1
+
+        result = await w.feed.artists_tracks(["A"])
+
+        assert result.tracks == [Track("A", "1")] and result.complete is False
 
     @pytest.mark.asyncio
     async def test_unknown_artists_are_listed_in_the_result(self):
@@ -201,16 +224,19 @@ class TestRate:
         assert "SECRETKEY" not in caplog.text
 
 
-class _NestedResponse:
-    """Uma resposta HTTP 200 cujo corpo é JSON aninhado demais (``[`` × 100 000, dentro do ``MAX_BODY``)."""
+class _Response:
+    """Uma resposta HTTP 200 com o corpo dado, em pedaços."""
 
     status = 200
 
-    def __init__(self):
+    def __init__(self, *chunks):
+        self.chunks, self.read = chunks, 0
         self.content = SimpleNamespace(iter_chunked=self._chunks)
 
     async def _chunks(self, size):
-        yield b"[" * 100_000
+        for chunk in self.chunks:
+            self.read += 1
+            yield chunk
 
     async def __aenter__(self):
         return self
@@ -219,28 +245,40 @@ class _NestedResponse:
         return False
 
 
-class _Session:
-    def __init__(self, **kwargs):
-        pass
+def _serve(monkeypatch, response):
+    class Session:
+        def __init__(self, **kwargs):
+            pass
 
-    def get(self, *args, **kwargs):
-        return _NestedResponse()
+        def get(self, *args, **kwargs):
+            return response
 
-    async def __aenter__(self):
-        return self
+        async def __aenter__(self):
+            return self
 
-    async def __aexit__(self, *exc):
-        return False
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(track_feed.aiohttp, "ClientSession", Session)
 
 
 @pytest.mark.regression
 @pytest.mark.asyncio
 async def test_a_too_deeply_nested_body_is_unavailable_not_a_crash(monkeypatch):
     """PI 72: ``json.loads`` estoura a recursão com ``[`` × 100 000; a falha é "Last.fm fora", nunca ``RecursionError`` subindo."""
-    from empiremuse.utils.radio import track_feed
-
-    monkeypatch.setattr(track_feed.aiohttp, "ClientSession", _Session)
+    _serve(monkeypatch, _Response(b"[" * 100_000))
     w = make(Calls({}))
 
     with pytest.raises(LastFmUnavailable):
         await w.feed._http_json({"method": "artist.gettoptracks"})
+
+
+@pytest.mark.asyncio
+async def test_a_body_over_the_limit_is_refused_without_reading_the_rest(monkeypatch):
+    response = _Response(b'{"a": "', b"x" * track_feed.MAX_BODY, b'"}', b" ")
+    _serve(monkeypatch, response)
+
+    with pytest.raises(LastFmUnavailable):
+        await make(Calls({})).feed._http_json({"method": "artist.gettoptracks"})
+
+    assert response.read == 2

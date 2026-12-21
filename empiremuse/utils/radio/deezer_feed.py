@@ -13,10 +13,10 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from empiremuse.rules.radio_genres import Genre, chart_strangers
+from empiremuse.rules.radio_genres import Genre, chart_strangers, neighbour_charts
 from empiremuse.rules.radio_hits import GENRE_PER_ARTIST, GENRE_POOL_MAX, Hit, build_hits, of_genre
 from empiremuse.rules.text import clean_title
-from empiremuse.utils.radio.track_feed import TEXT_LIMIT, FeedResult, FeedUnavailable, Row, TrackFeed
+from empiremuse.utils.radio.track_feed import TEXT_LIMIT, FeedResult, FeedUnavailable, Listed, Row, TrackFeed
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -61,17 +61,41 @@ class DeezerFeed(TrackFeed):
     async def _http_json(self, path: str, params: dict[str, str]) -> Mapping[str, Any]:
         return await self._get_json(DEEZER_URL + path, params)
 
-    async def _hits(self, key: str, path: str, limit: int) -> list[Hit]:
-        async def load() -> tuple[list[Row], bool]:
+    async def _hits(self, key: str, path: str, limit: int) -> tuple[list[Hit], bool]:
+        """``(músicas, de agora)``: falso no segundo = o Deezer falhou e esta é a última lista boa."""
+
+        async def load() -> Listed:
             await self._take()
             data = await self._fetch(path, {"limit": str(limit)})
             rows = _parse(data.get("data"))
             if not rows:  # o Deezer responde 200 também no erro (limite, id que sumiu): a última lista boa não pode ser trocada por nada
                 raise DeezerUnavailable
-            return rows, False
+            return Listed(rows)
 
-        rows, _ = await self._rows(f"deezer:{key}", load)
-        return [Hit(*row) for row in rows if len(row) == 4]
+        listed = await self._rows(f"deezer:{key}", load)
+        return [Hit(*row) for row in listed.rows if len(row) == 4], not listed.stale
+
+    async def _chart(self, chart_id: int) -> tuple[list[Hit], bool]:
+        return await self._hits(f"chart:{chart_id}", f"chart/{chart_id}/tracks", CHART_LIMIT)
+
+    async def _charted(self, genre: Genre, roster: set[int]) -> tuple[list[Hit], bool]:
+        """Da parada do gênero, quem é dele. Sem a parada de um vizinho não se sabe quem é de fora: passam só os conhecidos."""
+        if genre.chart is None:
+            return [], True
+        known, strangers = roster | genre.chart.guests, chart_strangers(genre)
+        try:
+            hits, complete = await self._chart(genre.chart.id)
+        except DeezerUnavailable:
+            return [], False
+        for chart_id in neighbour_charts(genre):
+            try:
+                neighbours, fresh = await self._chart(chart_id)
+            except DeezerUnavailable:
+                strangers, complete = None, False
+                break
+            complete = complete and fresh
+            strangers = (strangers or frozenset()) | {hit.artist_id for hit in neighbours}
+        return of_genre(hits, known, strangers), complete
 
     async def genre_tracks(self, genre: Genre) -> FeedResult:
         """Os hits do gênero, do maior para o menor. Uma lista que o Deezer não entregou agora não derruba a estação: vale o resto. Só se NADA veio é
@@ -81,18 +105,14 @@ class DeezerFeed(TrackFeed):
         complete = True
         for artist_id in roster:
             try:
-                found = await self._hits(f"artist:{artist_id}", f"artist/{artist_id}/top", ARTIST_LIMIT)
+                found, fresh = await self._hits(f"artist:{artist_id}", f"artist/{artist_id}/top", ARTIST_LIMIT)
             except DeezerUnavailable:
                 complete = False
                 continue
+            complete = complete and fresh
             hits.extend(of_genre(found, roster, None))  # participação na música de outro artista: é dele, não do gênero
-        if genre.chart is not None:
-            try:
-                charted = await self._hits(f"chart:{genre.chart.id}", f"chart/{genre.chart.id}/tracks", CHART_LIMIT)
-            except DeezerUnavailable:
-                charted, complete = [], False
-            hits.extend(of_genre(charted, roster | genre.chart.guests, chart_strangers(genre)))
-        tracks = build_hits(hits, GENRE_PER_ARTIST, GENRE_POOL_MAX, genre.skip)
+        charted, fresh = await self._charted(genre, roster)
+        tracks = build_hits([*hits, *charted], GENRE_PER_ARTIST, GENRE_POOL_MAX, genre.skip, genre.accepts)
         if not tracks:
             raise DeezerUnavailable
-        return FeedResult(tracks, complete=complete)
+        return FeedResult(tracks, complete=complete and fresh)

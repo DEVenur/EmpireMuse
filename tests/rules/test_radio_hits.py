@@ -38,10 +38,33 @@ class TestPool:
             "Blinding Lights (Remix)",
             "Sahara (Slowed + Reverb)",
             "Someone Like You (Piano Cover)",
+            "Bitter Sweet Symphony - Instrumental",
+            "Santa Tell Me",
+            "santa doesn’t know you like i do",
+            "Hark! The Herald Angels Sing / Gloria (In Excelsis Deo)",
         ],
     )
     def test_what_a_radio_does_not_play_stays_out(self, title):
         assert titles(songs((title, 9), ("Hit", 1))) == ["Hit"]
+
+    @pytest.mark.parametrize(
+        "title",
+        ["Mixed Nuts", "Lullaby", "Tribute", "Mala Santa", "Santa Clara Clareou", "Eu Não Sou Santa"],
+    )
+    def test_a_word_that_is_the_name_of_the_song_does_not_drop_it(self, title):
+        assert titles(songs((title, 9))) == [title]
+
+    @pytest.mark.parametrize(
+        ("title", "accepts"), [("Pot-Pourri: Sozinho / Volta", "medley"), ("DRESS! (Slowed + Reverb)", "slowed")]
+    )
+    def test_medley_and_slowed_play_only_in_the_genres_that_accept_them(self, title, accepts):
+        other = {"medley": "slowed", "slowed": "medley"}[accepts]
+
+        assert titles(songs((title, 9))) == titles(songs((title, 9)), accepts={other}) == []
+        assert titles(songs((title, 9)), accepts={accepts}) == [title]
+
+    def test_the_original_wins_over_the_slowed_one_where_both_may_play(self):
+        assert titles(songs(("DRESS! (Slowed)", 9), ("DRESS!", 1)), accepts={"slowed"}) == ["DRESS!"]
 
     def test_one_recording_per_song_the_original_with_the_popularity_of_the_song(self):
         hits = songs(("Every Breath You Take (Live)", 900), ("Outra", 500), ("Every Breath You Take", 300))

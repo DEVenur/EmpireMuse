@@ -88,6 +88,8 @@ async def test_an_idle_player_starts_the_station_now_without_a_vote(world):
     key, fields = await world.radio.request_station(world.inter(world.members[10]), ROCK)
     assert key == "jukebox.station.started_now" and fields == {"station": "Rock"}
     assert player.station.ref == ROCK and player.radio_vote is None
+    weights = player.station.session.weights
+    assert (weights[("artista 0", "faixa 0")], weights[("artista 39", "faixa 39")]) == (4.0, 1.0)  # a mais popular pesa
     player.process_next.assert_awaited_once()  # ocioso: a 1ª faixa já sai (fora do lock)
 
 
