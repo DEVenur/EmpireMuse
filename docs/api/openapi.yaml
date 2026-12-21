@@ -3713,6 +3713,7 @@ components:
         - autoplay
         - check_other_bots_in_vc
         - enable_restrict_mode
+        - queue_approval
       properties:
         default_player_volume:
           type: integer
@@ -3722,6 +3723,9 @@ components:
           type: boolean
         enable_restrict_mode:
           type: boolean
+        queue_approval:
+          type: boolean
+          description: O DJ aprova as músicas de quem não é DJ antes de elas entrarem na fila.
     PlayerExtras:
       type: object
       additionalProperties: false
@@ -4874,6 +4878,9 @@ components:
                   type: boolean
                 enable_restrict_mode:
                   type: boolean
+                queue_approval:
+                  type: boolean
+                  description: "Opcional: sem ele, o valor gravado fica."
         - type: object
           required:
             - expected_version

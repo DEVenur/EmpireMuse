@@ -74,7 +74,13 @@ _REGISTRY: Mapping[str, Mapping[str, FormShape]] = {
         "player": FormShape(
             {
                 name: None
-                for name in ("default_player_volume", "autoplay", "check_other_bots_in_vc", "enable_restrict_mode")
+                for name in (
+                    "default_player_volume",
+                    "autoplay",
+                    "check_other_bots_in_vc",
+                    "enable_restrict_mode",
+                    "queue_approval",
+                )
             },
             {"volumes": None},
             numbers=("default_player_volume",),

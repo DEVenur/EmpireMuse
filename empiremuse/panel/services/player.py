@@ -36,9 +36,9 @@ class PlayerForm(SettingsForm):
     key = "player"
     category = "player"
     scope_kind = "servidor"
-    fields = ("default_player_volume", "autoplay", "check_other_bots_in_vc", "enable_restrict_mode")
+    fields = ("default_player_volume", "autoplay", "check_other_bots_in_vc", "enable_restrict_mode", "queue_approval")
     markers = fields
-    _FLAGS = fields[1:]
+    _FLAGS = fields[1:-1]
 
     def extract(self, doc: dict) -> dict[str, Any]:
         return {name: doc[name] for name in self.fields}
@@ -55,6 +55,9 @@ class PlayerForm(SettingsForm):
     def parse(self, ctx: FormContext, current: dict[str, Any], args: Args) -> ParseResult:
         raw = first(args, "default_player_volume") or ""
         flags = {name: flag(args, name) for name in self._FLAGS}
+        # um campo oculto antes do checkbox diz "off": quem não manda nenhum dos dois (um painel de antes) não o desliga
+        approval = args.get("queue_approval")
+        flags["queue_approval"] = approval[-1] == "on" if approval else current["queue_approval"]
         echo = {"default_player_volume": raw, **flags}
         volume = parse_volume(raw)
         if volume is None:
