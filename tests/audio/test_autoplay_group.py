@@ -103,6 +103,26 @@ async def test_a_source_of_the_reserve_that_hangs_gives_way_to_the_next(monkeypa
     assert (await chosen(world)).title == "Reserva"
 
 
+@pytest.mark.regression
+async def test_a_hung_related_search_leaves_time_for_the_same_starts_artist(monkeypatch):
+    world = TasteWorld()
+    world.player.played.append(track("Antiga"))
+    now = 100.0
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+
+    async def node(query, **_):
+        nonlocal now
+        if query.startswith("dzrec:"):
+            while True:
+                now += 0.25
+                await asyncio.sleep(0)
+        return [track("Reserva", BOT_ID)] if query.endswith(f":{artist_of('Agora')}") else []
+
+    world.player.node.get_tracks = node
+    found = await chosen(world)
+    assert found is not None and found.title == "Reserva"
+
+
 async def test_a_source_of_the_reserve_that_fails_leaves_its_error_for_the_notice():
     world = TasteWorld()
 

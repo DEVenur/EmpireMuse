@@ -299,14 +299,18 @@ async def _reserve(player: Any, starts: list[Any], heard: list[Any], out: set[So
     failed: set[tuple[str, ...]] = set()
     for index, start in enumerate(starts):
         # Cada partida deixa tempo para as independentes que ainda faltam.
-        until = loop.time() + (deadline - loop.time()) / (len(starts) - index)
+        now = loop.time()
+        share = (deadline - now) / (len(starts) - index)
+        until = now + share
         for key, step in _reserve_steps(player, start):
             if loop.time() >= until:
                 break
             if key in failed:
                 continue
             try:
-                async with asyncio.timeout_at(min(until, loop.time() + SOURCE_S)):
+                # A busca por artista fica com pelo menos metade da parcela da partida.
+                step_until = now + share / 2 if key[0] == "related" else until
+                async with asyncio.timeout_at(min(step_until, loop.time() + SOURCE_S)):
                     found = _candidates(start, await step())
             except wavelink.TrackNotFound:
                 continue
