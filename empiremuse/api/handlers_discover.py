@@ -1,4 +1,5 @@
-"""Rotas da home (contrato do player, I8 e I8b): as mais tocadas no bot, a parada do Brasil, "Parecidas" e os mixes. Só com ``PLAYER_DISCOVER``."""
+"""Rotas da home (contrato do player, I8 e I8b): as mais tocadas no bot, a parada do Brasil, "Parecidas", os mixes e o que a call ouviu há pouco.
+Só com ``PLAYER_DISCOVER``."""
 
 from __future__ import annotations
 
@@ -8,7 +9,8 @@ from typing import Any, TypeVar
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.errors import BOT_UNAVAILABLE, NOT_FOUND, SESSION_EXPIRED, ApiError
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY
-from empiremuse.player.discover import Discover, DiscoverUnavailable
+from empiremuse.player.call import resolve_call
+from empiremuse.player.discover import Discover, DiscoverUnavailable, recent_songs
 from empiremuse.player.mixes import Mix, Mixes
 from empiremuse.player.snapshot import track_fields
 
@@ -65,6 +67,17 @@ class DiscoverSimilarHandler(DiscoverHandler):
         self.write({"provider": found.provider, "seed": seed, "items": self.discover.song_rows(self.user_id, songs)})
 
 
+class RecentHandler(DiscoverHandler):
+    """``GET /player/recent``: o que o player da call da pessoa tocou há pouco. Como em ``GET /player``, só quem está na call vê; são só as
+    músicas, sem dizer quem pediu."""
+
+    def get(self) -> None:
+        place = self.session.place
+        call = resolve_call(self.ctx.pool, self.user_id, None if place is None else place.guild_id)
+        songs = [] if isinstance(call, str) else recent_songs(call.player.played)
+        self.write({"items": self.discover.rows(self.user_id, songs)})
+
+
 class MixesHandler(DiscoverHandler):
     @property
     def mixes(self) -> Mixes:
@@ -99,6 +112,7 @@ def discover_routes() -> list[tuple[str, Any, str]]:
         ("/discover/top", DiscoverTopHandler, "/discover/top"),
         ("/discover/chart", DiscoverChartHandler, "/discover/chart"),
         ("/discover/similar", DiscoverSimilarHandler, "/discover/similar"),
+        ("/player/recent", RecentHandler, "/player/recent"),
         ("/discover/mixes", MixesHandler, "/discover/mixes"),
         (r"/discover/mixes/([a-z][a-z0-9_]{1,23})", MixHandler, "/discover/mixes/{id}"),
     ]

@@ -253,6 +253,31 @@ class HomeListsTest(DiscoverCase):
         assert self.ctx.player_refs._lists == {}
 
 
+class RecentPlaysTest(DiscoverCase):
+    def recent(self, user_id=ME):
+        session = self.mine if user_id == ME else self.new_session(user_id=str(user_id))
+        response = self.api("GET", "/player/recent", session=session)
+        assert response.code == 200, response.body
+        body = body_of(response)
+        CHECKER.check("GET", "/api/v1/player/recent", response)
+        return body["items"]
+
+    def test_o_historico_da_call_sai_do_mais_novo_sem_repetir_sem_ao_vivo_e_sem_quem_pediu(self):
+        first, second, again = tune("a", ME), tune("b", OTHER), tune("a2", OTHER, url=tune("a").uri)
+        self.world.player.played.extend([first, second, again])
+
+        rows = self.recent()
+
+        assert [row["title"] for row in rows] == ["Música a2", "Música b"]
+        assert {row["requester"] for row in rows} == {None}
+        assert str(OTHER) not in str(rows)
+
+    def test_quem_nao_esta_na_call_nao_ve_nada(self):
+        self.world.player.played.append(tune("a"))
+
+        assert self.recent(3003) == []
+
+
 class DiscoverRoutesTest(DiscoverCase):
     def test_o_limite_e_das_listas_juntas_e_de_cada_pessoa(self):
         codes = [self.ask(path).code for path in ("top", "chart", "similar", "mixes", "chart") * 6]
