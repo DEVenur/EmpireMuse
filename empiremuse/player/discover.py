@@ -20,6 +20,7 @@ from empiremuse.rules.node_links import DEEZER
 from empiremuse.rules.user_playlists import Item
 from empiremuse.utils.music.deezer_song import DeezerSong, read_song
 from empiremuse.utils.track_counts import CountsUnavailable, TrackCounts
+from empiremuse.utils.music.live_mark import is_live
 from empiremuse.utils.turns import Turn
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ CHART_MAX = 50
 CHART_FOR_S = 6 * 3600.0
 RETRY_AFTER_S = 60.0  # depois de uma falha o site só é chamado de novo passado isto
 TURN_WAIT_S = 5.0  # a resposta tem mais 5 s: alguém espera na tela
+RECENT_SHOWN = 10  # "Tocaram há pouco"
 
 UnsafeLinks = Callable[[int, Iterable[str]], Awaitable[frozenset[str] | Refused]]
 Rows = list[dict[str, Any]]
@@ -46,6 +48,15 @@ def chart_songs(data: Any) -> tuple[Item, ...]:
     """As faixas da resposta do Deezer, na ordem dele; a que veio sem a forma esperada sai."""
     found = map(read_song, data["data"][:CHART_MAX])
     return tuple(deezer_item(song) for song in found if song is not None)
+
+
+def recent_songs(played: Sequence[Any]) -> list[Any]:
+    """Do histórico do player, as que tocaram há pouco: a mais nova primeiro, cada música uma vez, sem rádio ao vivo."""
+    songs: dict[str, Any] = {}
+    for track in reversed(played):
+        if not is_live(track):
+            songs.setdefault(track.uri or track.unique_id, track)
+    return list(songs.values())[:RECENT_SHOWN]
 
 
 class Discover:
