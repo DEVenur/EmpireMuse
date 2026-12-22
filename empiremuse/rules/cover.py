@@ -16,7 +16,7 @@ from typing import NamedTuple
 ANY_HOST = "*"
 DEFAULT_COVER_HOSTS = (
     "i.ytimg.com img.youtube.com *.sndcdn.com i.scdn.co *.dzcdn.net *.mzstatic.com f4.bcbits.com "
-    "static-cdn.jtvnw.net i.vimeocdn.com"
+    "static-cdn.jtvnw.net i.vimeocdn.com lh3.googleusercontent.com yt3.ggpht.com *.spotifycdn.com"
 )
 
 MIB = 1024 * 1024
