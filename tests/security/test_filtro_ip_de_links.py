@@ -4,6 +4,9 @@ com mensagem genérica ao usuário e só o host no log. Cobre a classificação 
 
 import asyncio
 import logging
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -706,3 +709,23 @@ class TestLoadedTracksWithAnInternalAddress:
             await type(node).get_tracks(node, f"https://{PUBLIC}/x")
 
         assert "10.9.8.7" in caplog.text and "SEGREDO" not in caplog.text and "TOKEN" not in caplog.text
+
+
+def test_a_dns_lookup_that_never_answers_does_not_hold_the_process_exit():
+    """O interpretador espera as threads de um ``ThreadPoolExecutor`` na saída: um DNS pendurado segurava o reinício."""
+    program = """
+import asyncio, socket, threading
+from empiremuse.utils import url_guard
+
+socket.getaddrinfo = lambda *args, **kwargs: threading.Event().wait()
+
+async def main():
+    for ask in (url_guard.system_resolve, url_guard.saved_link_lookup):
+        try:
+            await asyncio.wait_for(ask("nunca.example", 0), 0.05)
+        except TimeoutError:
+            pass
+
+asyncio.run(main())
+"""
+    subprocess.run([sys.executable, "-c", program], check=True, timeout=60, cwd=Path(__file__).parents[2])

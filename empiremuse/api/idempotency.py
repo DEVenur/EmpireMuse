@@ -5,7 +5,8 @@ com outra impressão, ou ainda em andamento, é ``409``: nunca devolve a respost
 são guardadas; um erro (inclusive ``5xx``, que não diz se a escrita ocorreu) libera a chave para a nova tentativa, e a
 versão esperada (CAS) impede que ela grave duas vezes. A resposta guardada leva dado da pessoa: a vencida sai da memória no prazo, também se
 ninguém usar mais nenhuma chave. Uma escrita sem essa versão que parou depois de poder ter gravado fica
-``unknown`` até vencer: a repetição é recusada em vez de gravar de novo. No teto global saem primeiro as entradas fechadas.
+``unknown`` até vencer: a repetição é recusada em vez de gravar de novo. No teto global sai uma entrada fechada de quem tem mais
+chaves guardadas: quem usa muitas não descarta as de quem usa poucas.
 """
 
 from __future__ import annotations
@@ -147,13 +148,15 @@ class IdempotencyStore:
             self._drop((user_id, keys[0]))
             keys = self._user_keys.get(user_id)
         while len(self._entries) >= MAX_KEYS_TOTAL:
-            self._drop(self._oldest_closed() or next(iter(self._entries)))
+            self._drop(self._victim(user_id))
 
-    def _oldest_closed(self) -> Optional[tuple[str, str]]:
-        """A entrada fechada mais antiga: no teto global sai ela antes de qualquer pedido ainda em andamento (descartar um
-        em andamento deixaria a mesma chave executar duas vezes)."""
-        closed = (entry_key for entry_key, entry in self._entries.items() if entry.reply is not None or entry.unknown)
-        return next(closed, None)
+    def _victim(self, user_id: str) -> tuple[str, str]:
+        """A entrada que sai no teto global: a fechada mais antiga de quem tem mais chaves (no empate, de quem está pedindo). Um
+        pedido em andamento só sai se não houver nenhuma fechada (descartá-lo deixaria a mesma chave executar duas vezes)."""
+        closed = [key for key, entry in self._entries.items() if entry.reply is not None or entry.unknown]
+        if not closed:
+            return next(iter(self._entries))
+        return max(closed, key=lambda key: (len(self._user_keys[key[0]]), key[0] == user_id))
 
     def _drop(self, entry_key: tuple[str, str]) -> None:
         self._entries.pop(entry_key, None)

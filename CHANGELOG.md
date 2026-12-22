@@ -101,6 +101,13 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Apagar meus dados: uma exclusão feita enquanto o bot muda as sessões do player de armazenamento também marca a cópia nova.
+- Apagar meus dados: um bot que não consegue retomar sessões ao subir não faz mais os pedidos de exclusão ficarem na memória até o reinício.
+- Sessões do player: uma falha de gravação depois de um cancelamento agora aparece no log, e a recarga do módulo não deixa duas gravações do mesmo servidor correrem juntas.
+- MongoDB: uma leitura ou escrita que não responde passa a desistir depois de `MONGO_TIMEOUT`, em vez de travar as gravações seguintes.
+- Painel externo: uma pessoa não derruba mais a tela ao vivo nem as confirmações de envio das outras.
+- Painel externo: o login responde sem esperar o Discord confirmar a revogação do acesso.
+- O bot encerra e reinicia mesmo com uma consulta de DNS travada.
 - Jukebox, rádio ao vivo: parar a rádio não começa outra música quando o fim do ao vivo chega durante a parada; a votação enviada enquanto o player é destruído fecha a mensagem; começar uma estação cancelado no meio da saída da rádio não deixa o ao vivo tocando sozinho; as tarefas da Jukebox param no encerramento do bot; a mensagem de votação que não pôde ser atualizada vai ao log.
 - Player: uma nova tentativa do `stop` não para a mesma música quando ela volta a tocar durante a espera; a fila trocada volta inteira quando o bot não entra na call, também se outra pessoa tirou uma música nesse meio (o que ela tirou fica fora).
 - Player: limites por pessoa menos apertados para o uso normal (pausar e voltar duas vezes seguidas, pular algumas músicas, arrastar o volume): pausar 4 em 8 s, pular e voltar 6 em 12 s, avançar 4 em 10 s, e na API 20 ações em 10 s.

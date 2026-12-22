@@ -477,7 +477,11 @@ class MongoDatabase(BaseDB):
             )
             tls_options = {"tls": True, "tlsAllowInvalidCertificates": True}
 
-        self._connect = AsyncMongoClient(token.strip("<>"), connectTimeoutMS=timeout * 1000, **tls_options)
+        # prazo de cada leitura e escrita no soquete (a escolha do servidor já tem o seu, de 30 s): sem ele uma escrita pendurada segura
+        # as seguintes até o reinício. Não é o ``timeoutMS``, que limitaria também a vida inteira de um cursor longo.
+        self._connect = AsyncMongoClient(
+            token.strip("<>"), connectTimeoutMS=timeout * 1000, socketTimeoutMS=timeout * 1000, **tls_options
+        )
 
     async def push_data(self, data, *, db_name: Union[DBModel.guilds, DBModel.users], collection: str):
         await self._connect[collection][db_name].insert_one(data)

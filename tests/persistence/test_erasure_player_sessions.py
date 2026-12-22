@@ -6,7 +6,11 @@ sepultura nem conjunto da subida, e só a marca gravada impede que as faixas vol
 
 import asyncio
 import copy
+import importlib.util
+import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from weakref import WeakValueDictionary
 
 import pytest
 
@@ -14,6 +18,7 @@ from empiremuse.cogs import player_resume
 from empiremuse.rules.erasure import ErasureStatus
 from empiremuse.serialization import session as session_codec
 from empiremuse.serialization.files import write_private_atomic
+from empiremuse.utils import erasure
 from empiremuse.utils.client import BotPool
 from empiremuse.utils.music import session_store
 from empiremuse.utils.music.models.next_song import FORGOTTEN
@@ -93,11 +98,6 @@ class Mundo:
         return await self.mundo.service.erase_user(ALVO, source="slash")
 
 
-@pytest.fixture(autouse=True)
-def travas_novas(monkeypatch):
-    monkeypatch.setattr(player_resume, "_session_locks", {})  # cada teste tem o seu loop
-
-
 @pytest.fixture(params=["file", "mongo"])
 def kind(request):
     return request.param
@@ -130,8 +130,10 @@ async def test_a_save_in_progress_finishes_first_and_loses_nothing(kind, monkeyp
     mundo = Mundo(kind, monkeypatch, tmp_path)
     await mundo.gravar(sessao())
 
-    async with player_resume.session_lock(BOT_ID, SERVIDOR):  # uma gravação na vez da sessão
-        vez = player_resume.session_lock(BOT_ID, SERVIDOR)
+    pool = mundo.cog.bot.pool  # o mesmo pool do apagamento: as vezes moram nele
+    mundo.mundo.pool.session_locks = pool.session_locks = WeakValueDictionary()
+    async with player_resume.session_lock(pool, BOT_ID, SERVIDOR):  # uma gravação na vez da sessão
+        vez = player_resume.session_lock(pool, BOT_ID, SERVIDOR)
         chegou, espera = asyncio.Event(), vez.acquire
 
         async def avisa_e_espera():
@@ -250,7 +252,7 @@ async def test_a_cancelled_migration_keeps_its_turn_until_the_write_ends(monkeyp
     with pytest.raises(asyncio.CancelledError):
         await subida
 
-    vez = player_resume.session_lock(BOT_ID, SERVIDOR)
+    vez = player_resume.session_lock(mundo.cog.bot.pool, BOT_ID, SERVIDOR)
     assert vez.locked()
     pode_terminar.set()
     async with asyncio.timeout(5), vez:
@@ -270,3 +272,116 @@ async def test_a_bak_that_alone_holds_the_tracks_is_marked(monkeypatch, tmp_path
     bak = session_store.decode_session((pasta / f"{SERVIDOR}.json.bak").read_bytes(), expected_id=SERVIDOR)
     assert relatorio.status is ErasureStatus.OK and relatorio.counts[KEY] == 1
     assert marcadas(bak) == ESPERADO
+
+
+# ============================================================================ S-60, S-65, S-66 e as vezes no pool
+
+
+async def test_an_erasure_while_the_migration_writes_marks_the_copy_before_the_source_goes(monkeypatch, tmp_path):
+    """S-65: o apagamento chega enquanto a migração grava; a cópia gravada sai marcada antes de a origem ser apagada."""
+    mundo = Mundo("file", monkeypatch, tmp_path)
+    apagadas = []
+
+    async def save(guild_id, dados):
+        gravada = await mundo.cog.save_session_local(guild_id, dados)
+        mundo.cog.bot.pool.erasure_tombstones.mark(ALVO)
+        return gravada
+
+    async def delete(guild_id):
+        apagadas.append([marcadas(dados) for dados in session_store.read_local_sessions(BOT_ID)])
+
+    await mundo.cog._migrate(sessao(), save, delete)
+
+    assert apagadas == [[ESPERADO]]
+
+
+def _bot(*, ready=True, cog=True, resumed=False):
+    return SimpleNamespace(bot_ready=ready, player_resumed=resumed, get_cog=lambda name: object() if cog else None)
+
+
+def _pool_de_subida(*bots):
+    relogio = SimpleNamespace(agora=0.0)
+    sepulturas = erasure.ErasureTombstones(clock=lambda: relogio.agora)
+    sepulturas.mark(ALVO)
+    return SimpleNamespace(erasure_tombstones=sepulturas, get_all_bots=lambda: list(bots)), relogio
+
+
+async def test_a_ready_bot_without_the_session_cog_does_not_hold_the_boot_set():
+    """S-60: sem o cog de sessões ninguém marca ``player_resumed``."""
+    pool, _ = _pool_de_subida(_bot(resumed=True), _bot(cog=False))
+
+    erasure.settle_boot_erasures(pool)
+
+    assert pool.erasure_tombstones.boot_erased == frozenset()
+
+
+async def test_a_bot_never_ready_holds_the_boot_set_only_until_the_deadline():
+    pool, relogio = _pool_de_subida(_bot(ready=False))
+    erasure.settle_boot_erasures(pool)
+    assert pool.erasure_tombstones.boot_erased == {ALVO}
+
+    relogio.agora = erasure.BOOT_HOLD_MAX_S
+    pool.erasure_tombstones.resume_started()
+    erasure.settle_boot_erasures(pool)
+    assert pool.erasure_tombstones.boot_erased == {ALVO}  # com retomada pendente, nunca
+
+    pool.erasure_tombstones.resume_ended()
+    erasure.settle_boot_erasures(pool)
+    assert pool.erasure_tombstones.boot_erased == frozenset()
+
+
+async def test_a_bot_still_resuming_holds_the_boot_set_past_the_deadline():
+    pool, relogio = _pool_de_subida(_bot())
+    relogio.agora = erasure.BOOT_HOLD_MAX_S * 2
+
+    erasure.settle_boot_erasures(pool)
+
+    assert pool.erasure_tombstones.boot_erased == {ALVO}
+
+
+async def test_an_erasure_after_the_boot_of_a_bot_without_the_cog_holds_nothing(monkeypatch, tmp_path):
+    mundo = Mundo("file", monkeypatch, tmp_path)
+    mundo.mundo.pool.get_all_bots = lambda: [mundo.cog.bot]
+    mundo.cog.bot.bot_ready, mundo.cog.bot.get_cog = True, lambda name: None
+
+    await mundo.apagar()
+
+    assert mundo.mundo.pool.erasure_tombstones.boot_erased == frozenset()
+
+
+async def test_a_shielded_write_that_fails_with_nobody_waiting_is_logged(monkeypatch, tmp_path, caplog):
+    """S-66: quem esperava desistiu; só o tipo da falha e o servidor vão ao log."""
+    mundo = Mundo("file", monkeypatch, tmp_path)
+    gravando, falhe = asyncio.Event(), asyncio.Event()
+
+    async def save(_guild_id, _dados):
+        gravando.set()
+        await falhe.wait()
+        raise OSError("conteudo-secreto")
+
+    subida = asyncio.create_task(mundo.cog._migrate(sessao(), save, None))
+    await asyncio.wait_for(gravando.wait(), 5)
+    subida.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await subida
+
+    with caplog.at_level(logging.WARNING):
+        falhe.set()
+        async with asyncio.timeout(5), player_resume.session_lock(mundo.cog.bot.pool, BOT_ID, SERVIDOR):
+            await asyncio.sleep(0)
+
+    avisos = [r for r in caplog.records if r.name == "empiremuse.player"]
+    assert len(avisos) == 1 and "OSError" in avisos[0].getMessage()
+    assert "conteudo-secreto" not in caplog.text
+
+
+async def test_the_session_turn_survives_a_cog_reload():
+    """A recarga do cog executa o módulo de novo; a vez de uma gravação antiga continua valendo para as novas."""
+    spec = importlib.util.spec_from_file_location("player_resume_recarregado", player_resume.__file__)
+    recarregado = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recarregado)
+    pool = SimpleNamespace()
+
+    antiga = player_resume.session_lock(pool, BOT_ID, SERVIDOR)
+
+    assert recarregado.session_lock(pool, BOT_ID, SERVIDOR) is antiga

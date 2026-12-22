@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from empiremuse.api.session_kinds import PANEL_AND_ACTIVITY, is_session_token, peek_session
+from empiremuse.panel.ratelimit import RateLimiter
 from empiremuse.panel.sessions import Session, session_hash, sessions_available
 from empiremuse.player.call import Call, bot_channel, look, others_in_queue, read_guild_data, resolve_call
 from empiremuse.player.snapshot import (
@@ -51,6 +52,7 @@ MAX_SUBSCRIPTIONS = 500
 MAX_PER_USER = 5
 MAX_PER_SESSION = 3
 MAX_USED_IDS = 5_000  # ids já vistos na conexão, e nenhum abre de novo; no teto ela fecha e o painel abre outra
+MAX_IDS_PER_USER, USER_IDS_WINDOW_S = 60, 600  # quantos ids novos cada pessoa gasta: uma só não esgota os da conexão
 CLOSE_SESSION, CLOSE_BAD_MESSAGE, CLOSE_TRY_AGAIN = 4401, 1008, 1013
 
 _SUB = re.compile(r"[A-Za-z0-9_-]{22,64}", re.ASCII)  # 128 bits ou mais, sorteado pelo servidor do painel
@@ -189,6 +191,7 @@ class LiveLink:
         self.feeds: dict[Any, Feed] = {}  # por player
         self.reads: dict[Feed, asyncio.Task[None]] = {}  # leituras da configuração em andamento
         self._used: set[str] = set()  # ids já vistos
+        self._user_ids = RateLimiter(MAX_IDS_PER_USER, USER_IDS_WINDOW_S, clock=ctx.clock)
         self._sending: Optional[asyncio.Task[Any]] = None
         self._notices: list[dict[str, Any]] = []
         self._pong_due = False
@@ -238,13 +241,17 @@ class LiveLink:
         if len(self._used) >= MAX_USED_IDS:
             self.stop()
             return
-        self._used.add(sub)
         session_id = session_hash(token) if is_session_token(token) else ""
         session = self._session(session_id)
         if session is None:
+            self._used.add(sub)
             self._notice(sub, type="detached", reason="session_ended")
             return
         user_id = int(session.user.id)
+        if not self._user_ids.allow(str(user_id)):  # o id não é gasto: nunca abriu
+            self._notice(sub, type="error", code="limit")
+            return
+        self._used.add(sub)
         own = [other for other in self.subs.values() if other.user_id == user_id]
         same = [other for other in own if other.session_id == session_id]
         if len(self.subs) >= MAX_SUBSCRIPTIONS or len(own) >= MAX_PER_USER or len(same) >= MAX_PER_SESSION:

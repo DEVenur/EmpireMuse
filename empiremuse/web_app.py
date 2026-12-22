@@ -884,6 +884,12 @@ def _shutdown_external_api(pool: BotPool, panel_app) -> None:
     server = getattr(pool, "panel_api_server", None)
     if server is not None:
         server.stop()
+        from empiremuse.api.discord_token import close_revocations  # só com a API: importar o bot não a carrega
+
+        try:
+            tornado.ioloop.IOLoop.current().run_sync(close_revocations, timeout=5)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Falha ao encerrar as revogações (%s)", type(exc).__name__)
     runner = getattr(pool, "panel_tasks", None)
     # API e genérico compartilham um único TaskRunner; com genérico, _shutdown_panel já o encerrou.
     if panel_app is None and runner is not None:
