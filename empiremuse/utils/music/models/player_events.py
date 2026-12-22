@@ -9,7 +9,7 @@ from empiremuse.logs.context import guild_extra
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.rules.text import plain_snippet
 from empiremuse.utils.music.models.event_steps import _he_dispatch
-from empiremuse.utils.music.models.helpers import LAVALINK_LOG_LIMIT
+from empiremuse.utils.music.models.helpers import LAVALINK_LOG_LIMIT, rejoin
 from empiremuse.utils.music.live_mark import is_live
 
 logger = logging.getLogger("empiremuse.player")
@@ -50,7 +50,7 @@ class PlayerEventsMixin:
             if event.code == 4022:
                 if self.keep_connected and vc:
                     await asyncio.sleep(5)
-                    await self.connect(vc.id)
+                    await rejoin(self, vc.id)
                     self.update = True
                 else:
                     await self.destroy(force=True)
@@ -90,7 +90,7 @@ class PlayerEventsMixin:
                 if self.is_closing:
                     return
 
-                await self.connect(vc_id)
+                await rejoin(self, vc_id)
                 return
 
             if event.code in (
@@ -112,7 +112,7 @@ class PlayerEventsMixin:
                 except AttributeError:
                     vc_id = self.last_channel.id
 
-                await self.connect(vc_id)
+                await rejoin(self, vc_id)
                 return
 
         else:

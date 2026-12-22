@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from typing import Any, NamedTuple, Optional, Union
 from urllib.parse import urlsplit
@@ -104,6 +105,7 @@ class PlayerSearch:
         # uma vaga por thread do DNS e uma por pessoa: a playlist grande de uma não deixa a de outra sem conferência
         self._link_seats = Seats(SAVED_LINK_THREADS, 1, turns=True)
         self._seats = Seats(SEARCHES, SEARCHES_PER_CALL)
+        self._own_seats = Seats(sys.maxsize, 1)  # uma vaga por pessoa em cada call: ninguém toma as duas
         self._jobs: dict[int, asyncio.Task[Answer]] = {}
 
     # ------------------------------------------------------------------ o que a call pode buscar
@@ -365,7 +367,11 @@ class PlayerSearch:
         async def seated() -> Answer:
             call, running = (spot.guild_id, spot.channel_id), []
             try:
-                async with asyncio.timeout_at(deadline) as wait, self._seats.hold(call, running):
+                async with (
+                    asyncio.timeout_at(deadline) as wait,
+                    self._own_seats.hold((*call, user_id), running),
+                    self._seats.hold(call, running),
+                ):
                     wait.reschedule(None)  # com a vaga na mão, o prazo que resta é do pedido
                     return await job(running)
             except TimeoutError:

@@ -39,6 +39,8 @@ from empiremuse.player.authority import (
 from empiremuse.player.call import (
     Call,
     Place,
+    add_dj,
+    bot_channel,
     call_has_dj,
     look,
     others_in_queue,
@@ -54,7 +56,7 @@ from empiremuse.player.queue_ops import QueueOps, confirm_leaving
 from empiremuse.player.radio_ops import RadioOps
 from empiremuse.player.requests import Asking, RequestOps
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
-from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before
+from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before, repeat_undo
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
 from empiremuse.serialization.session import MAX_DJ
 
@@ -386,7 +388,8 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
                 refused = outcome if isinstance(outcome, Refused) else None
                 ctx.acted = ctx.acted or refused is None
             if refused is None and promote:
-                ctx.player.dj.add(ctx.actor.user_id)
+                player = ctx.player
+                add_dj(player, ctx.actor.user_id, bot_channel(player.bot, player.guild_id) or player.last_channel)
         return refused
 
     async def _commit(self, ctx: Ctx, announce: Announce, effect: Effect, *, promote: bool = False) -> Result:
@@ -480,7 +483,9 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
         if result.repeated and not result.passed:
             return Refused("already_voted")
         voted = Voted(action.value, result.given, result.needed, result.passed)
+        undo: Callable[[], None] = lambda: None
         if result.passed and action is EndAction.SKIP:
+            undo = repeat_undo(player, track_id)
             leave_repeat(player, track_id)  # já decidido: se a música acabar durante a resposta, ela não volta
         changed: Optional[Result] = None
         try:
@@ -488,14 +493,16 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
                 await announce(voted)
         finally:
             if result.passed:
-                changed = await self._after_pass(player, action, result.votes)
+                changed = await self._after_pass(player, action, result.votes, undo)
             ctx.acted = True
         answer = changed or voted
         return replace(answer, **state_after(ctx)) if isinstance(answer, Voted) else answer
 
-    async def _after_pass(self, player: Any, action: EndAction, passed: SongVotes) -> Optional[Result]:
+    async def _after_pass(
+        self, player: Any, action: EndAction, passed: SongVotes, undo: Callable[[], None]
+    ) -> Optional[Result]:
         """A votação passou: depois da resposta, refaz a conta com quem está na call agora; ainda basta = faz a ação. O que mudou a
-        resposta (faltam votos de novo, ou a música votada acabou), ou ``None``."""
+        resposta (faltam votos de novo, ou a música votada acabou), ou ``None``. Sem a ação, ``undo`` devolve a repetição tirada."""
         same_song = player.votes.track_id == passed.track_id
         votes = reopen(player.votes if same_song else passed)
         listeners = call_listeners(player)
@@ -505,9 +512,11 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
         if same_song:
             player.votes = votes
         if listeners is None or player.is_closing:
+            undo()
             return None  # o bot saiu da call: a próxima conta decide
         count = tally(votes, action, eligible)
         if not count.passed:
+            undo()
             return Voted(action.value, count.given, count.needed)
         if self._can_act(player, action, votes.track_id):
             return await self._finish_vote(player, action, votes.track_id)

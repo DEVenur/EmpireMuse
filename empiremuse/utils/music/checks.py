@@ -12,7 +12,7 @@ from disnake.ext import commands
 
 import empiremuse.wavelink as wavelink
 from empiremuse.player.authority import control_power
-from empiremuse.player.call import bot_channel, call_has_dj, read_standing
+from empiremuse.player.call import add_dj, bot_channel, call_has_dj, read_standing
 from empiremuse.rules.bot_tokens import is_radio_only_identifier
 from empiremuse.rules.jukebox_panel import choose_player
 from empiremuse.rules.voice_status import control_lock_seconds
@@ -879,8 +879,8 @@ def promote_dj(source, *, by_command: bool = False) -> Optional[DjGrant]:
         return None
     if call_has_dj(grant.player, bot_channel(grant.bot, grant.guild_id) or grant.player.last_channel):
         return None  # alguém virou DJ enquanto a ação corria
-    grant.player.dj.add(grant.user.id)
-    return grant
+    channel = bot_channel(grant.bot, grant.guild_id) or grant.player.last_channel
+    return grant if add_dj(grant.player, grant.user.id, channel) else None
 
 
 async def announce_dj(grant: Optional[DjGrant]) -> None:

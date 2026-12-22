@@ -12,6 +12,7 @@ from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 from empiremuse.player.authority import Standing
+from empiremuse.serialization.session import MAX_DJ
 from empiremuse.utils.db import DBModel
 
 if TYPE_CHECKING:
@@ -223,6 +224,17 @@ def call_has_dj(player: Any, channel: Any) -> bool:
         if channel.permissions_for(member).move_members:
             return True
     return False
+
+
+def add_dj(player: Any, user_id: int, channel: Any) -> bool:
+    """Põe em ``player.dj`` sem passar de ``MAX_DJ`` (acima disto a sessão do player não é salva): com a lista cheia, sai antes
+    quem não está mais na call. ``False`` se não coube."""
+    if user_id not in player.dj and len(player.dj) >= MAX_DJ:
+        player.dj.intersection_update(member.id for member in getattr(channel, "members", ()))
+        if len(player.dj) >= MAX_DJ:
+            return False
+    player.dj.add(user_id)
+    return True
 
 
 def others_in_queue(player: Any, user_id: int) -> bool:

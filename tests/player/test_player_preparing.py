@@ -397,3 +397,17 @@ async def test_a_song_asked_on_the_player_of_a_refused_radio_stays(monkeypatch):
     asked = await world.do.enqueue(Actor(2, guild_id=1), new())
     assert radio.result() == "refused:radio_unavailable:not_found" and isinstance(asked, Done)
     assert world.player.done == [("connect", 50), "next"] and world.player.current.unique_id == "x"
+
+
+async def test_the_creation_goes_to_the_newest_live_mark_not_to_an_abandoned_one():
+    world = World(people=2)
+    await made_by_a_command(world)
+    preparing_ = world.service.preparing
+    preparing_.mark(world.player, "abandonado")
+    world.now += 60
+    preparing_.mark(world.player, "novo")
+    await preparing_.finish(77, refused=True)
+    assert world.player.done == []
+    world.now += PREPARING_S - 60  # a abandonada venceu, a nova ainda vale
+    await preparing_.finish("novo", refused=True)
+    assert world.player.done == ["destroy"]

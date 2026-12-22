@@ -101,6 +101,14 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Álbuns: uma faixa com o mesmo nome do álbum não tira mais o nome e o link do álbum das outras faixas.
+- Deezer: o cache compartilhado passa a ser usado mesmo quando ainda está vazio.
+- Votação para pular: se os votos deixam de bastar enquanto a resposta é enviada, a repetição que estava ligada volta.
+- DJ automático: a lista não passa mais do limite que impedia a sessão do player de ser salva.
+- Player que está sendo fechado não aceita mais pedidos no instante entre o fechamento e o começo dele.
+- Reconexão à call que falha agora é avisada a quem pediu a entrada, em vez de parecer que o bot entrou.
+- Busca no player: uma pessoa não ocupa mais as duas vagas de busca da call.
+- Pedido recusado: o player passa para o pedido mais recente que ainda conta com ele.
 - Jukebox, rádio ao vivo: parar a rádio não começa outra música quando o fim do ao vivo chega durante a parada; a votação enviada enquanto o player é destruído fecha a mensagem; começar uma estação cancelado no meio da saída da rádio não deixa o ao vivo tocando sozinho; as tarefas da Jukebox param no encerramento do bot; a mensagem de votação que não pôde ser atualizada vai ao log.
 - Player: uma nova tentativa do `stop` não para a mesma música quando ela volta a tocar durante a espera; a fila trocada volta inteira quando o bot não entra na call, também se outra pessoa tirou uma música nesse meio (o que ela tirou fica fora).
 - Player: limites por pessoa menos apertados para o uso normal (pausar e voltar duas vezes seguidas, pular algumas músicas, arrastar o volume): pausar 4 em 8 s, pular e voltar 6 em 12 s, avançar 4 em 10 s, e na API 20 ações em 10 s.

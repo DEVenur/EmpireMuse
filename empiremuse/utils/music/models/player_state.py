@@ -53,9 +53,6 @@ class PlayerStateMixin:
         self.queue.clear()
 
     async def process_destroy(self, force: bool = False, inter: disnake.MessageInteraction = None):
-        if self.is_closing:
-            return
-
         self.is_closing = True
 
         if (

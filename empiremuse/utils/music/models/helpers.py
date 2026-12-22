@@ -112,3 +112,12 @@ class CustomYTDL(YoutubeDL):
 
 def music_mode(bot: BotCore):
     return wavelink.Client(bot=bot)
+
+
+async def rejoin(player, channel_id: int) -> None:
+    """A volta à call por conta do próprio player: a falha vai ao log e quem chama segue (``connect`` a levanta para quem pediu a
+    entrada)."""
+    try:
+        await player.connect(channel_id)
+    except Exception:
+        logger.exception("Falha em voltar à call")
