@@ -7585,7 +7585,7 @@ components:
           required: [op, value]
           properties:
             op: {enum: [volume]}
-            value: {type: integer, description: De 5 a 150; fora disso `422 out_of_range`.}
+            value: {type: integer, description: "0 silencia a call; senão de 5 a 150. Fora disso `422 out_of_range`."}
         - type: object
           additionalProperties: false
           required: [op, mode, expected_track]

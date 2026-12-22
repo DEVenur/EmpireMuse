@@ -302,3 +302,21 @@ async def test_failed_promotion_is_not_reported_as_granted(monkeypatch):
     monkeypatch.setattr(service_module, "add_dj", lambda *_: False)
     result = await world.do.pause(ME)
     assert isinstance(result, Done) and not result.dj_granted and not world.player.dj
+
+
+@pytest.mark.regression
+async def test_volume_zero_mutes_under_the_same_dj_rule():
+    world = World(people=1, movers={1})
+
+    assert isinstance(await world.do.volume(ME, 0), Done)
+    assert world.player.done == [("volume", 0)]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("value", [-1, 1, 4, 151])
+async def test_volume_between_mute_and_the_minimum_is_still_refused(value):
+    world = World(people=1, movers={1})
+
+    result = await world.do.volume(ME, value)
+
+    assert isinstance(result, Refused) and result.code == "out_of_range" and world.player.done == []
