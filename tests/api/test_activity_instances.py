@@ -302,3 +302,21 @@ async def test_a_tarefa_de_fundo_para_com_o_bot(monkeypatch):
     await asyncio.gather(task, return_exceptions=True)
 
     assert task.cancelled()  # a rodada que falhou não a tinha parado
+
+
+@pytest.mark.regression
+async def test_confirmation_must_arrive_while_the_session_is_active():
+    bench = Bench()
+    bench.open(instance_id="earlier")
+    bench.clock.advance(2)
+    active, _ = bench.open()
+    bench.clock.advance(ACTIVITY_UNCONFIRMED_SECONDS - 1)
+    bench.discord.gate = asyncio.Event()
+    checking = asyncio.create_task(bench.instances.recheck_due())
+    await settle()
+    bench.clock.advance(2)
+    bench.discord.gate.set()
+    await checking
+
+    assert not bench.alive(active)
+    assert bench.lookups == 1

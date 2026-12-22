@@ -302,3 +302,16 @@ async def test_bad_links_and_missing_tracks_log_one_fixed_code_each_without_any_
         "Capa do player não servida (sem link de capa t)",
     ]
     assert not any(part in caplog.text for part in ("segredo", "outraco", "javascr", "ftp"))
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_rejected_cover_hosts_are_counted_without_logging_their_names(caplog):
+    service = Site().covers()
+    for label in ("first", "second", "third"):
+        assert await service.webp(f"https://{label}.example/a.jpg", 96, 1) == Cover()
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "Capa do player: host recusado (total=1)",
+        "Capa do player: host recusado (total=2)",
+    ]

@@ -578,7 +578,7 @@ class ActivitySessionStore:
     def create(self, user: PanelUser, place: ActivityPlace, key_fingerprint: str) -> str:
         """Devolve o token (mostrado uma única vez). Acima de um limite sai a sessão mais antiga."""
         now = self._clock()
-        self._sessions = OrderedDict(item for item in self._sessions.items() if not self._is_expired(item[1], now))
+        self._prune(now)
         own = [sid for sid, session in self._sessions.items() if session.user.id == user.id]
         for sid in own[: max(0, len(own) - ACTIVITY_SESSIONS_PER_USER + 1)]:
             del self._sessions[sid]
@@ -622,15 +622,33 @@ class ActivitySessionStore:
             self._sessions.pop(_api_id(token), None)
 
     def sessions(self) -> list[tuple[str, Session]]:
-        """As sessões guardadas, cada uma com o hash do token."""
+        """As sessões ativas, cada uma com o hash do token."""
+        self._prune(self._clock())
         return list(self._sessions.items())
+
+    def _prune(self, now: float) -> None:
+        for sid in [sid for sid, session in self._sessions.items() if self._is_expired(session, now)]:
+            del self._sessions[sid]
 
     def discard(self, id_hash: str) -> None:
         self._sessions.pop(id_hash, None)
 
-    def confirm(self, session: Session) -> None:
+    def confirm(self, id_hash: str, session: Session) -> None:
         """O Discord disse agora que a pessoa está na instância. Não conta como uso."""
-        session.confirmed_at = self._clock()
+        now = self._clock()
+        if self._active(id_hash, session, now):
+            session.confirmed_at = now
+
+    def active(self, id_hash: str, session: Session) -> bool:
+        return self._active(id_hash, session, self._clock())
+
+    def _active(self, id_hash: str, session: Session, now: float) -> bool:
+        if self._sessions.get(id_hash) is not session:
+            return False
+        if self._is_expired(session, now):
+            self.discard(id_hash)
+            return False
+        return True
 
     def unconfirmed_for(self, session: Session) -> float:
         """Há quantos segundos foi a última conferência."""

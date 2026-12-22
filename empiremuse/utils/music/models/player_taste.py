@@ -111,7 +111,14 @@ class PlayerTasteMixin:
 
     def forget_person(self: Any, user_id: int) -> None:
         """O apagamento de dados da pessoa: o que ela pediu deixa de contar, também na retomada (a marca vai com a faixa na sessão)."""
-        for track in (self.current, self.last_track, *self.played):
+        for track in (
+            self.current,
+            self.last_track,
+            *self.played,
+            *self.queue,
+            *self.queue_autoplay,
+            *self.failed_tracks,
+        ):
             if track is not None and track.requester == user_id:
                 track.info.setdefault("extra", {})[FORGOTTEN] = True
         if user_id in self._suggested_for or any(entry.user_id == user_id for entry in self.taste.asked):
