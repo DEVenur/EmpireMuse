@@ -64,10 +64,10 @@ class _Lists:
         return (kept.found if kept else None) or NOTHING
 
     async def read(
-        self, key: Hashable, turn: Turn, ask: Callable[[], Awaitable[SimilarList | None]]
+        self, key: Hashable, turn: Turn, wait_s: float, ask: Callable[[], Awaitable[SimilarList | None]]
     ) -> SimilarList | None:
         """A lista ``key``, da memória ou de ``ask``; ``None`` = a fonte falhou há pouco. O que ``ask`` levanta não é lembrado."""
-        async with self._reading.reading(key, turn):
+        async with self._reading.reading(key, turn, wait_s):
             kept = self._kept.get(key)
             if kept is None:
                 cleared = self._cleared
@@ -109,8 +109,8 @@ class SimilarSongs:
                 return None
 
         try:
-            return await self._by_song.read(_song_id(song), turn, ask)
-        except LastFmUnavailable:
+            return await self._by_song.read(_song_id(song), turn, wait_s, ask)
+        except LastFmUnavailable, TimeoutError:
             return None
 
     async def _from_deezer(self, song: Track, turn: Turn, wait_s: float) -> SimilarList:
@@ -129,8 +129,8 @@ class SimilarSongs:
                 near = by_place([(s.names, rank) for s, rank in rows if wanted_song(s.title)])
                 return SimilarList(near, DEEZER_UNHEARD, DEEZER)
 
-            found = await self._by_artist.read(artist_id, turn, ask)
-        except DeezerDown:
+            found = await self._by_artist.read(artist_id, turn, wait_s, ask)
+        except DeezerDown, TimeoutError:
             found = None
         if found is None:
             raise SimilarUnavailable

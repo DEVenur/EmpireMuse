@@ -231,3 +231,33 @@ async def test_an_error_is_not_remembered_as_an_answer():
         await sources.find()
 
     assert sources.deezer.known(SONG) is None and (await sources.find()).id == "7"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("lookup", ["song", "list"])
+async def test_follower_has_its_own_budget_while_the_original_read_finishes(lookup):
+    sources = Sources([ROWS], search=page(row()))
+    entered, release = asyncio.Event(), asyncio.Event()
+    answer = sources._answer
+
+    async def held(name):
+        if lookup == "list" and name != "last.fm":
+            raise DeezerBusy
+        entered.set()
+        await release.wait()
+        return await answer(name)
+
+    sources._answer = held
+    read = sources.deezer.find if lookup == "song" else sources.similar.read
+    leader = asyncio.create_task(read(SONG, Turn.AUTOPLAY, 5))
+    await entered.wait()
+    follower = asyncio.create_task(read(SONG, Turn.AUTOPLAY, 0))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    try:
+        assert follower.done() and not leader.done()
+    finally:
+        release.set()
+        await asyncio.gather(leader, follower, return_exceptions=True)
+    assert isinstance(follower.exception(), DeezerBusy if lookup == "song" else SimilarUnavailable)
+    assert leader.result()

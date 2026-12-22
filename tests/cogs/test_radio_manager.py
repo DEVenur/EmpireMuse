@@ -563,3 +563,26 @@ class TestCloseOrder:
         await world.manager.close()
 
         assert seen == {"tasks_done": True, "runner_stopped": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("source", ["lastfm", "deezer"])
+async def test_manager_shutdown_drains_shared_feed_loaders(world, source):
+    feed = getattr(world.hub, source)
+    entered, finished = asyncio.Event(), asyncio.Event()
+
+    async def load():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finished.set()
+
+    caller = asyncio.create_task(feed._rows("test", load))
+    await entered.wait()
+    caller.cancel()
+    await asyncio.gather(caller, return_exceptions=True)
+    assert not finished.is_set()
+    await world.manager.close()
+    assert finished.is_set()

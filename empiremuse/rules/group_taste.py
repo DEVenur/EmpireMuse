@@ -255,6 +255,7 @@ def open_songs(
     left = [song for song in songs if (key := song_key(song)) not in closed and (not key[0] or key[0] not in barred)]
     if windows is None:
         songs_at = {song_key(song): place for place, song in enumerate(taste.recent)}
+        songs_at.update({("", song_key(song)[1]): place for place, song in enumerate(taste.recent)})
         artists_at = {artist_key(song.artist): place for place, song in enumerate(taste.recent)}
         return sorted(
             left, key=lambda song: (songs_at.get(song_key(song), -1), artists_at.get(artist_key(song.artist), -1))

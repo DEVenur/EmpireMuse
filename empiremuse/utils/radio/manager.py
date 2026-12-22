@@ -159,6 +159,7 @@ class RadioManager:
             for task in list(self._tasks):
                 task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
+            await asyncio.gather(self.hub.deezer.close(), self.hub.lastfm.close())
             for radio_id in list(self._sweepers):
                 self._stop_sweeper(radio_id)
             self._runners.clear()

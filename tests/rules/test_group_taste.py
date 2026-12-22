@@ -280,3 +280,19 @@ class TestPick:
             far.append(style(now))
 
         assert (max(far) <= 3) is stays, far
+
+
+@pytest.mark.regression
+def test_artistless_last_resort_uses_the_latest_play_of_each_title():
+    taste = Taste(recent=(Track("One", "Alpha"), Track("Two", "Beta"), Track("Three", "Alpha")))
+    songs = [Track("", name) for name in ("Alpha", "Beta", "Gamma")]
+    assert open_songs(songs, taste, (), None) == list(reversed(songs))
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("size", "admitted"), [(3, True), (4, False)])
+def test_one_live_recording_is_usual_at_exactly_one_third(size, admitted):
+    from empiremuse.rules.group_taste import usual_marks
+
+    songs = [song(str(n)) for n in range(size - 1)] + [Track("Artist", "Title (Ao Vivo)")]
+    assert bool(usual_marks(songs)) is admitted

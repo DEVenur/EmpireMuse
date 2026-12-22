@@ -478,3 +478,29 @@ async def test_the_resume_does_not_bring_back_the_taste_of_who_erased_their_data
 
     assert [(entry.song.title, entry.user_id) for entry in world.player.taste.asked] == [("Depois", 2)]
     assert [song.title for song in world.player.taste.recent] == ["Pedida", "Agora", "Depois"]
+
+
+@pytest.mark.regression
+async def test_erasure_restores_the_surviving_request_for_a_shared_song():
+    world = TasteWorld()
+    player = world.player
+    first, second = track("Shared", 1), track("Shared", 2)
+    player.autoplay = False
+    player.rebuild_taste([first, second])
+    world.service.forget_user(2)
+    (survivor,) = player.asked_tracks.values()
+    assert survivor is first
+
+
+@pytest.mark.regression
+async def test_erased_request_cannot_seed_the_reserve_from_history():
+    from empiremuse.utils.music.models.next_song import _starts
+
+    world = TasteWorld()
+    player = world.player
+    first, second = track("Survives", 1), track("Forgotten", 2)
+    player.autoplay = False
+    player.played.extend([first, second])
+    player.rebuild_taste(player.played)
+    world.service.forget_user(2)
+    assert _starts(player, None) == [first]

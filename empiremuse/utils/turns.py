@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from enum import IntEnum
 from typing import Protocol
 from weakref import WeakValueDictionary
@@ -91,10 +91,17 @@ class OneAtATime:
         self._locks: WeakValueDictionary[tuple[Hashable, Turn], asyncio.Lock] = WeakValueDictionary()
 
     @asynccontextmanager
-    async def reading(self, key: Hashable, turn: Turn) -> AsyncIterator[None]:
-        async with self._locks.setdefault((key, turn), asyncio.Lock()):
-            for urgent in Turn:
-                if urgent < turn and (other := self._locks.get((key, urgent))) is not None:
-                    async with other:
-                        pass  # só espera ela terminar
+    async def reading(
+        self, key: Hashable, turn: Turn, wait_s: float | None = None, busy: type[Exception] = TimeoutError
+    ) -> AsyncIterator[None]:
+        async with AsyncExitStack() as held:
+            try:
+                async with asyncio.timeout(wait_s):
+                    await held.enter_async_context(self._locks.setdefault((key, turn), asyncio.Lock()))
+                    for urgent in Turn:
+                        if urgent < turn and (other := self._locks.get((key, urgent))) is not None:
+                            async with other:
+                                pass
+            except TimeoutError:
+                raise busy from None
             yield

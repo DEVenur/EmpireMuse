@@ -53,6 +53,7 @@ class TrackFeed:
     def __init__(self, pool: BotPool, *, clock: Callable[[], float] = time.time) -> None:
         self.pool = pool
         self._clock = clock
+        self._closed = False
         self._loading: dict[str, asyncio.Task[Listed]] = {}  # a consulta em curso de cada lista
 
     # ------------------------------------------------------------------ cache
@@ -89,12 +90,21 @@ class TrackFeed:
     async def _rows(self, key: str, load: Callable[[], Awaitable[Listed]]) -> Listed:
         """A lista ``key``, do cache ou de ``load``. Rádios que pedem a mesma lista ao mesmo tempo (a subida do bot) esperam uma requisição só, e
         recebem o mesmo resultado, até a falha; quem pede depois dela tenta de novo. Quem desiste da espera não cancela a consulta dos outros."""
+        if self._closed:
+            raise FeedUnavailable
         task = self._loading.get(key)
         if task is None:
             task = asyncio.get_running_loop().create_task(self._load_rows(key, load))
             self._loading[key] = task
             task.add_done_callback(lambda done: self._loaded(key, done))
         return await asyncio.shield(task)
+
+    async def close(self) -> None:
+        self._closed = True
+        tasks = tuple(self._loading.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def _loaded(self, key: str, task: asyncio.Task[Listed]) -> None:
         if self._loading.get(key) is task:
