@@ -7856,6 +7856,7 @@ components:
             kind: {const: choice_required}
             track: {type: string}
             playlist: {type: string}
+    PlaylistDescription: {type: string, maxLength: 160, description: "Texto simples. No rename, omitir mantém e enviar vazio apaga."}
     PlaylistName: {type: string, minLength: 2, maxLength: 50}
     PlaylistId: {type: string, pattern: "^([0-9a-f]{16}|favorites)$"}
     PlaylistItemId: {type: string, pattern: "^[0-9a-f]{16}$"}
@@ -7934,6 +7935,7 @@ components:
       required: [name]
       properties:
         name: {type: string, description: "De 2 a 50 caracteres, contados sem os que não aparecem."}
+        description: {$ref: "#/components/schemas/PlaylistDescription"}
     PlaylistRevision:
       type: object
       additionalProperties: false
@@ -7958,6 +7960,7 @@ components:
                 properties:
                   op: {const: rename}
                   name: {type: string}
+                  description: {$ref: "#/components/schemas/PlaylistDescription"}
               - type: object
                 additionalProperties: false
                 description: "Uma música, por exatamente um de `ref`, `track_id` e `from`."
@@ -8009,6 +8012,7 @@ components:
         id: {$ref: "#/components/schemas/PlaylistId"}
         favorites: {type: boolean, description: "É a playlist da estrela: uma por pessoa, sem renomear nem apagar."}
         name: {$ref: "#/components/schemas/PlaylistName"}
+        description: {$ref: "#/components/schemas/PlaylistDescription"}
         rev: {$ref: "#/components/schemas/PlaylistRevShown"}
         created_at: {$ref: "#/components/schemas/PlaylistDate"}
         updated_at: {$ref: "#/components/schemas/PlaylistDate"}
@@ -8049,6 +8053,7 @@ components:
         id: {$ref: "#/components/schemas/PlaylistId"}
         favorites: {type: boolean, description: "É a playlist da estrela: uma por pessoa, sem renomear nem apagar."}
         name: {$ref: "#/components/schemas/PlaylistName"}
+        description: {$ref: "#/components/schemas/PlaylistDescription"}
         rev: {$ref: "#/components/schemas/PlaylistRevShown"}
         created_at: {$ref: "#/components/schemas/PlaylistDate"}
         updated_at: {$ref: "#/components/schemas/PlaylistDate"}
@@ -8063,6 +8068,7 @@ components:
         id: {$ref: "#/components/schemas/PlaylistId"}
         favorites: {type: boolean, description: "É a playlist da estrela: uma por pessoa, sem renomear nem apagar."}
         name: {$ref: "#/components/schemas/PlaylistName"}
+        description: {$ref: "#/components/schemas/PlaylistDescription"}
         rev: {$ref: "#/components/schemas/PlaylistRevShown"}
         created_at: {$ref: "#/components/schemas/PlaylistDate"}
         updated_at: {$ref: "#/components/schemas/PlaylistDate"}
@@ -8097,6 +8103,7 @@ components:
               id: {$ref: "#/components/schemas/PlaylistId"}
               favorites: {type: boolean}
               name: {$ref: "#/components/schemas/PlaylistName"}
+              description: {$ref: "#/components/schemas/PlaylistDescription"}
               rev: {$ref: "#/components/schemas/PlaylistRevShown"}
               created_at: {$ref: "#/components/schemas/PlaylistDate"}
               updated_at: {$ref: "#/components/schemas/PlaylistDate"}

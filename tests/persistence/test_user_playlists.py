@@ -216,7 +216,7 @@ async def test_an_unreadable_document_leaves_a_count_in_the_log_and_nothing_of_i
 
 async def test_the_erasure_takes_all_of_the_person_and_nothing_of_the_others(world):
     for _ in range(3):
-        await world.store.create(writer(world), "Minha", [SONG])
+        await world.store.create(writer(world), "Minha", [SONG], description="Privada")
     theirs = await world.store.create(writer(world, OTHER), "De outra pessoa")
     await gravar(world, "global", PLAYLISTS_DB, "quebrada", {"owner": str(ALVO), "rev": {"$gt": 0}})
 

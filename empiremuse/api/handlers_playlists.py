@@ -37,7 +37,7 @@ from empiremuse.api.writes_playlists import (
     Song,
     parse_change,
     parse_has_item,
-    parse_name,
+    parse_create,
     parse_play,
     parse_rev,
 )
@@ -215,6 +215,7 @@ class PlaylistsHandler(PlayerWriteHandler):
         return {
             "id": playlist.id,
             "name": playlist.name,
+            **({"description": playlist.description} if playlist.description else {}),
             "favorites": playlist.favorites,
             "rev": playlist.rev,
             "created_at": self.ctx.iso_at(playlist.created_at / 1000) if stored else None,
@@ -244,10 +245,15 @@ class PlaylistListHandler(PlaylistsHandler):
 
     async def post(self) -> None:
         body = self.json_body()
-        name = parse_name(body)
+        fields = parse_create(body)
 
         async def add(writer: Writer) -> Reply:
-            return Reply(201, self.summary(await self.ask(self.playlists.create(writer, name))))
+            return Reply(
+                201,
+                self.summary(
+                    await self.ask(self.playlists.create(writer, fields.name, description=fields.description or ""))
+                ),
+            )
 
         await self.run_new(body, add)
 

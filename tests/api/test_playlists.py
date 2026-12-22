@@ -237,6 +237,22 @@ class PlaylistStoreTest(PlaylistCase):
         assert len(self.items(playlist)) == 4
         assert self.node.asked == []  # sem vaga, a lista nem é buscada
 
+    def test_description_is_private_editable_and_exported(self):
+        fields = {"name": "Festa", "description": "<b>\u202e"}
+        created = body_of(self.ask("POST", "", fields))
+        key = created["id"]
+        assert created["description"] == "<b>"
+        op = {"op": "rename", **fields, "description": "Nova"}
+        assert self.change(key, 1, op, session=self.theirs).code == 404
+        assert body_of(self.change(key, 1, op))["description"] == "Nova"
+        assert body_of(self.change(key, 2, {"op": "rename", "name": "Outra"}))["description"] == "Nova"
+        assert body_of(self.ask("GET", "/export"))["playlists"][0]["description"] == "Nova"
+        assert self.change(key, 3, {**op, "description": ""}).code == 200
+        assert not body_of(self.ask("GET", f"/{key}")).get("description")
+        for bad in (None, "x" * 161, {}):
+            assert self.ask("POST", "", {**fields, "description": bad}).code == 400
+            assert self.change(key, 4, {**op, "description": bad}).code == 400
+
     def test_a_exportacao_traz_tudo_e_so_para_o_painel(self):
         first, second = self.new("Uma", (1, 2)), self.new("Outra", (3,))
         self.new("Dela", (4,), session=self.theirs)

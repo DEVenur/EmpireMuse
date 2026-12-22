@@ -44,7 +44,7 @@ PLAYLISTS_DB = "user_playlists"
 ID_TRIES = 3
 STAR_TRIES = 2
 # o que a lista de playlists mostra, sem trazer os títulos e os links do banco
-_SUMMARY = ("owner", "name", "rev", "created_at", "updated_at")
+_SUMMARY = ("owner", "name", "description", "rev", "created_at", "updated_at")
 _SUMMARY_ITEMS = ("item_id", "duration_ms", "cover_url")
 SUMMARY_FIELDS = {**dict.fromkeys(_SUMMARY, 1), **{f"items.{name}": 1 for name in _SUMMARY_ITEMS}}
 LINK_FIELDS = {**SUMMARY_FIELDS, "items.url": 1}  # também para dizer em quais playlists uma música já está
@@ -160,10 +160,10 @@ class UserPlaylists:
         """Antes de buscar na rede o que não caberia; quem decide é a conta feita com o lock."""
         await self._room(user_id)
 
-    async def create(self, writer: Writer, name: str, items: Sequence[Item] = ()) -> Playlist:
+    async def create(self, writer: Writer, name: str, items: Sequence[Item] = (), *, description: str = "") -> Playlist:
         async with self._writing(writer):
             await self._room(writer.user_id)
-            return await self._insert(writer, name, tuple(items))
+            return await self._insert(writer, name, tuple(items), description)
 
     async def copy(self, writer: Writer, playlist_id: str) -> Playlist:
         async with self._writing(writer):
@@ -173,7 +173,7 @@ class UserPlaylists:
             ):  # a original passou do limite quando ele baixou: a cópia não nasce acima dele
                 raise PlaylistFull
             others = await self._room(writer.user_id)
-            return await self._insert(writer, copy_name(source.name, others), source.items)
+            return await self._insert(writer, copy_name(source.name, others), source.items, source.description)
 
     async def change(self, writer: Writer, playlist_id: str, rev: int, change: Change) -> Changed:
         """``change`` é síncrona e devolve a playlist nova; uma exceção dela sobe e nada é gravado."""
@@ -236,12 +236,12 @@ class UserPlaylists:
             raise TooManyPlaylists
         return names
 
-    async def _insert(self, writer: Writer, name: str, items: tuple[Item, ...]) -> Playlist:
+    async def _insert(self, writer: Writer, name: str, items: tuple[Item, ...], description: str) -> Playlist:
         await self._index()
         now = self._now_ms(writer.user_id)
         writer.on_write()
         for _ in range(ID_TRIES):
-            new = Playlist(new_id(), name, items, 1, now, now)
+            new = Playlist(new_id(), name, items, 1, now, now, description)
             if await self._save(writer.user_id, new, None):
                 return new
         raise PlaylistsUnavailable
