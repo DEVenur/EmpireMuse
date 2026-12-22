@@ -115,14 +115,6 @@ class Turns:
         self._free += 1
 
 
-def _scheme_of(raw: object) -> str:
-    """Só o esquema (``https``, ``http``...) ou o tipo, para o aviso: nunca o resto da URL."""
-    if not isinstance(raw, str):
-        return type(raw).__name__
-    head = raw.partition(":")[0][:8].lower()
-    return head if head.isalpha() else "?"
-
-
 class PlayerCovers:
     def __init__(
         self,
@@ -155,7 +147,7 @@ class PlayerCovers:
         pediu não conta na parte de ``user_id``."""
         url = cover_url(raw)
         if url is None:
-            self._why(f"url {_scheme_of(raw)}")
+            self._why("url inválida")
             return Cover()
         if not host_allowed(self._hosts, url.raw_host or ""):
             self._refused_host(url)
@@ -183,8 +175,8 @@ class PlayerCovers:
         return Cover(images[at]) if images is not None else Cover()
 
     def not_found(self, kind: str) -> None:
-        """A rota não achou a música (``t``/``r``/``p``) na call ou nas listas da pessoa."""
-        self._why(f"música não achada {kind[:1]}")
+        """A rota não achou a música (``t``/``r``/``p``) ou ela não tem capa utilizável."""
+        self._why(f"sem link de capa {kind[:1] if kind in ('t', 'r', 'p') else '?'}")
 
     def _why(self, code: str) -> None:
         """Avisa uma vez por motivo por que a capa não sai (só o código, nunca a URL)."""

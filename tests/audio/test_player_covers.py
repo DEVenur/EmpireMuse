@@ -286,3 +286,19 @@ async def test_the_player_waits_for_the_jukebox_of_the_process(monkeypatch):
     await covers.jukebox_quiet()
 
     assert calls == ["quiet"]
+
+
+@pytest.mark.asyncio
+async def test_bad_links_and_missing_tracks_log_one_fixed_code_each_without_any_part_of_the_input(caplog):
+    service = Site().covers()
+    bad = ["segredoabc/x.jpg", "outracoisa:x", "javascripx:alert", "ftp://i.ytimg.com/a.jpg", None, 7, ""]
+    assert [await service.webp(raw, 96, 1) for raw in bad] == [Cover()] * len(bad)
+    for kind in ("t", "t", "zz"):
+        service.not_found(kind)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings.count("Capa do player não servida (url inválida)") == 1
+    assert sorted(w for w in warnings if "sem link" in w) == [
+        "Capa do player não servida (sem link de capa ?)",
+        "Capa do player não servida (sem link de capa t)",
+    ]
+    assert not any(part in caplog.text for part in ("segredo", "outraco", "javascr", "ftp"))
