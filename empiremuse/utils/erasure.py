@@ -57,6 +57,8 @@ SOURCES = frozenset({"slash", "panel", "owner"})
 CAS_ATTEMPTS = 3
 USERS = next(store for store in STORES if store.key == "users")
 SCROBBLES = next(store for store in STORES if store.key == "scrobbles")
+BOOT_HOLD_MAX_S = 6 * 60 * 60  # um bot que nunca fica pronto segura os ids apagados da subida no máximo isto
+BOOT_RECHECK_S = 10 * 60  # de quanto em quanto tempo os ids ainda presos são conferidos
 OWNED = tuple(store for store in STORES if store.action is StoreAction.DELETE_OWNED)
 
 
@@ -94,6 +96,8 @@ class ErasureTombstones:
         # S-56: quem foi apagado desde a subida, sem prazo, até a retomada das sessões de TODOS os bots acabar (``None`` depois)
         self._boot_erased: Optional[set[int]] = set()
         self._resumes = 0  # retomadas de player em andamento
+        self._boot_deadline = clock() + BOOT_HOLD_MAX_S
+        self._recheck: Optional[asyncio.TimerHandle] = None
 
     def now(self) -> float:
         return self._clock()
@@ -127,6 +131,26 @@ class ErasureTombstones:
     def boot_erased(self) -> frozenset[int]:
         return frozenset(self._boot_erased or ())
 
+    @property
+    def boot_expired(self) -> bool:
+        """Passou ``BOOT_HOLD_MAX_S`` desde a subida: um bot que nunca ficou pronto não segura mais o conjunto."""
+        return self._clock() >= self._boot_deadline
+
+    def plan_recheck(self, check: Callable[[], None]) -> None:
+        """Marca uma nova conferência da subida daqui a ``BOOT_RECHECK_S``, uma por vez."""
+        if self._recheck is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        def run() -> None:
+            self._recheck = None
+            check()
+
+        self._recheck = loop.call_later(BOOT_RECHECK_S, run)
+
     def resume_started(self) -> None:
         self._resumes += 1
 
@@ -159,10 +183,27 @@ class ErasureTombstones:
             del self._ended_ms[user_id]
 
 
+def _done_resuming(bot: Any, boot_expired: bool) -> bool:
+    """O bot não vai mais retomar sessões da subida: já retomou, está pronto sem o cog de sessões (que falhou ao carregar) ou passou o
+    prazo sem nunca ficar pronto. Um bot pronto com o cog só conta depois de retomar."""
+    if getattr(bot, "player_resumed", False):
+        return True
+    ready = getattr(bot, "bot_ready", None)
+    if ready:
+        get_cog = getattr(bot, "get_cog", None)
+        return get_cog is not None and get_cog("PlayerSession") is None
+    return ready is False and boot_expired
+
+
 def settle_boot_erasures(pool: Any) -> None:
-    """Solta os ids apagados desde a subida quando todo bot do pool já retomou as sessões e nenhuma retomada de player está pendente."""
-    if all(getattr(bot, "player_resumed", False) for bot in pool.get_all_bots()):
-        pool.erasure_tombstones.end_boot()
+    """Solta os ids apagados desde a subida quando nenhum bot do pool vai mais retomar sessões e nenhuma retomada de player está
+    pendente. Enquanto houver ids presos, confere de novo mais tarde (S-60)."""
+    tombstones = pool.erasure_tombstones
+    expired = tombstones.boot_expired
+    if all(_done_resuming(bot, expired) for bot in pool.get_all_bots()):
+        tombstones.end_boot()
+    if tombstones.boot_erased:
+        tombstones.plan_recheck(partial(settle_boot_erasures, pool))
 
 
 @dataclass(frozen=True)
@@ -255,6 +296,7 @@ class ErasureService:
             self._record(user_id, report.status)
             self._audit(user_id, source, report, owner_id, grant_id, max(0, int((self._clock() - started) * 1000)))
             self._schedule_recheck(user_id, snapshot)
+            self._settle_quietly()
         return report
 
     # ------------------------------------------------------------------ limites
@@ -308,6 +350,13 @@ class ErasureService:
             logger.warning("Apagamento: erro inesperado (%s)", type(exc).__name__)
             self._mark_quietly(user_id)
             return snapshot, ErasureReport(ErasureStatus.PARTIAL, {}, (INTERNAL_KEY,))
+
+    def _settle_quietly(self) -> None:
+        """Um bot que não retoma sessões não chama ninguém: o apagamento confere a subida (S-60)."""
+        try:
+            settle_boot_erasures(self.pool)
+        except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log; ``erase_user`` nunca levanta
+            logger.warning("Apagamento: subida não conferida (%s)", type(exc).__name__)
 
     def _mark_quietly(self, user_id: int) -> None:
         try:
@@ -515,7 +564,7 @@ class ErasureService:
         except OSError as exc:
             logger.warning("Apagamento: falha em %s no passo 3 (%s)", PLAYER_SESSIONS_KEY, type(exc).__name__)
             on_disk, ok = [], False
-        jobs = [partial(forget_in_local_sessions, bot_id, user_id) for bot_id in on_disk]
+        jobs = [partial(forget_in_local_sessions, self.pool, bot_id, user_id) for bot_id in on_disk]
         jobs += [
             partial(forget_in_mongo_sessions, bot, user_id)
             for bot in self.pool.get_all_bots()

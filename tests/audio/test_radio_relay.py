@@ -4,7 +4,7 @@ estação conferida, por um token, um consumidor por vez. As estações ficam em
 import asyncio
 import socket
 from contextlib import asynccontextmanager
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -463,6 +463,18 @@ class TestEntrance:
             for _, w in [*held, (reader, writer)]:
                 w.close()
         assert data == b"" and MAX_SOCKETS == 64
+
+    @pytest.mark.regression
+    @pytest.mark.asyncio
+    async def test_connections_that_never_send_the_request_do_not_lock_the_others_out(self):
+        async with relay(max_sockets=3) as r:
+            held = [await asyncio.open_connection("127.0.0.1", r.port) for _ in range(4)]
+
+            # com o teto cheio de conexões caladas, a mais antiga sai para a nova entrar (bem antes do prazo da linha de pedido)
+            assert await asyncio.wait_for(held[0][0].read(), 1) == b""
+
+            for _, writer in held:
+                writer.close()
 
     @pytest.mark.asyncio
     async def test_the_socket_cap_warns_once_a_minute_with_the_count(self, caplog):
@@ -1240,3 +1252,23 @@ async def test_a_token_expired_unclaimed_is_refused_when_the_node_arrives():
         r.register(station.url, codec="MP3", bitrate=128)  # o vencimento roda no registro seguinte
         got_head, got_body = await fetch(r, token)
     assert got_head == b"" and got_body == b"" and station.connections == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_evicted_reader_cannot_claim_a_valid_request():
+    r = RadioRelay(resolve=to_loopback, public=lambda address: True, max_sockets=1)
+    token = r.register("http://radio.example:8000/live", codec="MP3", bitrate=128)
+    writer = MagicMock()
+    r._find(token).busy = True
+    r._take_over = AsyncMock(return_value=False)
+    writer.is_closing.side_effect = lambda: writer.close.called
+
+    async def read_line():
+        incoming = asyncio.StreamReader()
+        incoming.feed_eof()
+        await r._handle(incoming, MagicMock())
+        return f"GET /r/{token} HTTP/1.0\r\n".encode()
+
+    await r._handle(MagicMock(readline=read_line), writer)
+    r._take_over.assert_not_awaited()

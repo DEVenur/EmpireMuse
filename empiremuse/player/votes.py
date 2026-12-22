@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Optional
 
 from empiremuse.player.call import bot_channel
@@ -33,6 +34,25 @@ def leave_repeat(player: Any, track_id: str) -> bool:
         player.loop = False
     track.info["extra"]["track_loops"] = 0
     return True
+
+
+def repeat_undo(player: Any, track_id: str) -> Callable[[], None]:
+    """Pedida antes de ``leave_repeat``: repõe a repetição tirada, se a música ainda toca e ninguém a mudou depois."""
+    track = player.current
+    if track is None or track.unique_id != track_id:
+        return lambda: None
+    revision = getattr(player, "repeat_revision", 0)
+    looping, loops = player.loop == "current", track.info["extra"].get("track_loops", 0)
+
+    def undo() -> None:
+        if player.current is not track or player.is_closing:
+            return
+        if looping and player.loop is False:
+            player.loop = "current"
+        if loops and revision == getattr(player, "repeat_revision", 0) and not track.info["extra"].get("track_loops"):
+            track.info["extra"]["track_loops"] = loops
+
+    return undo
 
 
 def nothing_before(player: Any) -> bool:

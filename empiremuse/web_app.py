@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import signal
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Optional
@@ -884,6 +886,12 @@ def _shutdown_external_api(pool: BotPool, panel_app) -> None:
     server = getattr(pool, "panel_api_server", None)
     if server is not None:
         server.stop()
+        from empiremuse.api.discord_token import close_revocations  # só com a API: importar o bot não a carrega
+
+        try:
+            tornado.ioloop.IOLoop.current().run_sync(close_revocations, timeout=5)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Falha ao encerrar as revogações (%s)", type(exc).__name__)
     runner = getattr(pool, "panel_tasks", None)
     # API e genérico compartilham um único TaskRunner; com genérico, _shutdown_panel já o encerrou.
     if panel_app is None and runner is not None:
@@ -893,10 +901,27 @@ def _shutdown_external_api(pool: BotPool, panel_app) -> None:
             logging.getLogger(__name__).warning("Falha ao encerrar as tarefas do painel (%s)", type(exc).__name__)
 
 
+def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop) -> None:
+    """O SIGTERM (parada ou reinício pelo systemd ou Docker) para o laço, como o Ctrl-C, e o ``finally`` do ``start`` roda.
+
+    Um segundo SIGTERM volta a matar o processo na hora. O laço do Windows não tem ``add_signal_handler``.
+    """
+    if sys.platform == "win32":
+        return
+    loop = ioloop.asyncio_loop
+
+    def stop() -> None:
+        loop.remove_signal_handler(signal.SIGTERM)
+        ioloop.stop()
+
+    loop.add_signal_handler(signal.SIGTERM, stop)
+
+
 def start(pool: BotPool, config: dict = None):
     if not config:
         config = load_config()
     panel_app = run_app(pool, config=config)
+    _stop_on_sigterm(tornado.ioloop.IOLoop.instance())
     try:
         tornado.ioloop.IOLoop.instance().start()
     finally:

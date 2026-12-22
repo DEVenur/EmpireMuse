@@ -1,7 +1,9 @@
-"""O token do Discord vive só aqui: troca o ``code``, lê o que foi pedido e revoga na hora. Nunca é guardado nem vai ao log."""
+"""O token do Discord vive só aqui: troca o ``code``, lê o que foi pedido e revoga em seguida, sem atrasar a resposta. Nunca é guardado
+nem vai ao log."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Optional, TypeVar
@@ -14,6 +16,9 @@ logger = logging.getLogger(__name__)
 _CODE_REFUSED = 400  # só o 400 diz que o código é inválido, já usado ou vencido; 401 é o client OAuth recusado
 
 REVOKE_ATTEMPTS = 2
+REVOKE_CLOSE_WAIT_S = 2.0  # no encerramento, quanto se espera as revogações em curso antes de cancelar
+
+_revocations: set[asyncio.Task[None]] = set()  # as revogações em curso: a referência impede que a tarefa suma no meio
 
 T = TypeVar("T")
 
@@ -26,7 +31,8 @@ async def read_with_code(
     *,
     redirect_uri: Optional[str] = None,
 ) -> T:
-    """O que ``read`` leu com o token do ``code``. A revogação sai mesmo se a leitura falhar."""
+    """O que ``read`` leu com o token do ``code``. A revogação sai mesmo se a leitura falhar, numa tarefa à parte: quem espera o login
+    desiste antes das novas tentativas dela."""
     access_token = None
     try:
         try:
@@ -44,7 +50,42 @@ async def read_with_code(
             raise ApiError(502, DISCORD_UNAVAILABLE) from None
     finally:
         if access_token:
-            await _revoke(oauth, access_token)
+            task = asyncio.create_task(_revoke(oauth, access_token))
+            _revocations.add(task)
+            task.add_done_callback(_revocation_ended)
+
+
+def _revocation_ended(task: asyncio.Task[None]) -> None:
+    _revocations.discard(task)
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.warning("API do painel externo: a revogação do token do Discord falhou (%s)", type(error).__name__)
+
+
+def pending_revocations() -> frozenset[asyncio.Task[None]]:
+    return frozenset(_revocations)
+
+
+async def close_revocations(wait_s: float = REVOKE_CLOSE_WAIT_S) -> None:
+    """No encerramento: espera um pouco as revogações em curso e cancela o que sobrar."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_s
+    while pending := {task for task in _revocations if not task.done()}:
+        # Outro login pode terminar durante a espera. Todos dividem o mesmo prazo.
+        await asyncio.wait(pending, timeout=max(0, deadline - loop.time()))
+        if loop.time() >= deadline:
+            break
+
+    late = {task for task in _revocations if not task.done()}
+    if late:
+        for task in late:
+            task.cancel()
+        # Dá ao cancelamento uma volta do loop, sem reabrir o prazo nem esperar indefinidamente.
+        await asyncio.wait(late, timeout=0)
+        for task in _revocations - late:
+            if not task.done():
+                task.cancel()
+                late.add(task)
+        logger.warning("API do painel externo: %d token(s) do Discord sem revogar no encerramento", len(late))
 
 
 async def _revoke(oauth: DiscordOAuthClient, access_token: str) -> None:

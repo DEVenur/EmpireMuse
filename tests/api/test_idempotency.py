@@ -136,6 +136,16 @@ def test_teto_total_derruba_a_mais_antiga():
     assert store.claim(str(MAX_KEYS_TOTAL), "key-0001", "f").replay == OK
 
 
+def test_teto_total_um_usuario_so_descarta_as_proprias_chaves(monkeypatch):
+    monkeypatch.setattr("empiremuse.api.idempotency.MAX_KEYS_TOTAL", 4)
+    store = IdempotencyStore(Clock())
+    run(store, "vitima", "key-vitima")
+    for index in range(20):
+        run(store, "barulhento", f"key-{index:04d}")
+
+    assert store.claim("vitima", "key-vitima", "f").replay == OK  # a repetição dela não grava de novo
+
+
 def test_teto_total_descarta_as_fechadas_antes_dos_pedidos_em_andamento(monkeypatch):
     monkeypatch.setattr("empiremuse.api.idempotency.MAX_KEYS_TOTAL", 3)
     store = IdempotencyStore(Clock())

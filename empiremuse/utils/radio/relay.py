@@ -3,7 +3,8 @@
 O Lavalink nunca recebe URL, playlist nem cabeçalho de estação: o lavaplayer segue o ``Location`` de um redirecionamento e cada entrada de PLS/M3U
 como referência nova, e transforma ``icy-name`` em autor (SSRF e texto sem filtro). O relay fica no meio e faz tudo isso por ele:
 
-- **Entrada:** escuta só em ``127.0.0.1``; teto de 64 sockets; o token tem 128 bits e é comparado em tempo constante; token desconhecido fecha
+- **Entrada:** escuta só em ``127.0.0.1``; teto de 64 sockets (cheio, a conexão mais antiga que ainda não mandou o pedido sai para a nova
+  entrar); o token tem 128 bits e é comparado em tempo constante; token desconhecido fecha
   SEM ler o corpo; aceita UM consumidor por vez enquanto durar o play; só a linha de pedido é lida (2 KiB, 5 s).
 - **Saída para a estação:** ``stream_client.open_stream`` (IP público fixado, SNI no nome, ``Icy-MetaData: 1``); semáforo global de 4 aberturas;
   redirecionamento seguido pelo relay, até 3 saltos, cada um conferido de novo; URL que é playlist (``.pls``/``.m3u``) é resolvida AQUI (16 KiB,
@@ -188,6 +189,7 @@ class RadioRelay:
             PROBE_CONCURRENCY
         )  # o health check não toma a vaga de uma rádio que está partindo
         self._sockets = 0
+        self._pending: dict[asyncio.StreamWriter, None] = {}  # sem a linha de pedido ainda, da mais antiga à mais nova
         self._full_refusals = 0  # recusas pelo teto desde o último aviso
         self._full_logged_at: float | None = None
         self._server: asyncio.AbstractServer | None = None
@@ -274,8 +276,12 @@ class RadioRelay:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if self._sockets >= self._max_sockets:
             self._log_full()
-            writer.close()
-            return
+            oldest = next(iter(self._pending), None)
+            if oldest is None:
+                writer.close()
+                return
+            del self._pending[oldest]
+            oldest.close()  # conexões caladas não seguram o teto: a leitura dela termina e devolve a vaga
         self._sockets += 1
         try:
             await self._serve(reader, writer)
@@ -299,10 +305,15 @@ class RadioRelay:
         self._full_logged_at, self._full_refusals = now, 0
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._pending[writer] = None
         try:
             line = await asyncio.wait_for(reader.readline(), REQUEST_TIMEOUT_S)
+            if writer not in self._pending or writer.is_closing():
+                return  # a conexão expulsa não pode tomar a saída de quem ainda toca
         except TimeoutError, ValueError:
             return
+        finally:
+            self._pending.pop(writer, None)
         if len(line) > REQUEST_LINE_LIMIT:
             return
         match = _REQUEST.fullmatch(line.decode("latin-1").rstrip("\r\n"))

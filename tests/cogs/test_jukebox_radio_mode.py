@@ -678,3 +678,28 @@ async def test_the_radio_vote_counts_the_people_of_the_server_the_bot_sees_now(m
     assert voter_ok(old, player) and not voter_ok(world.members[11], player)
     world.bot.gateway_up = lambda guild_id: False
     assert eligible_humans(player) == []
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_an_existing_player_whose_bot_left_the_call_is_not_used(world):
+    player = world.player()
+    player.channel_id = world.channel.id  # o que sobra depois de o bot cair da call
+    world.guild.me.voice = None
+    with pytest.raises(Refused) as refused:
+        await world.radio.request_live(world.inter(world.members[10]), UUID)
+    assert refused.value.key == "player.control.bot_unavailable"
+    assert player.radio_mode is None and world.relay.registered == []
+
+
+@pytest.mark.critical
+@pytest.mark.asyncio
+async def test_a_click_on_a_vote_of_an_older_epoch_only_drops_it(world):
+    player = await open_member_vote(world, voters=3)
+    vote = player.radio_vote
+    player.radio_epoch += 1  # outra transição veio depois do voto
+    key, _ = await world.radio.vote_click(world.inter(world.members[11]), vote.nonce)
+    assert key == "jukebox.radio.vote.over"
+    assert player.radio_vote is None and player.radio_mode is None and list(player.queue) == ["fila"]
+    assert player.radio_vote_expired == {}  # anulado: o autor não espera para abrir outro

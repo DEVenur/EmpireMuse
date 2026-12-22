@@ -1,11 +1,13 @@
 """Sessões de usuário (contrato T-456 §3 e §14): login, revogação do token do Discord, limites, reautenticação [M1]."""
 
+import asyncio
 import json
 import logging
 from types import SimpleNamespace
 
 import pytest
 
+from empiremuse.api import discord_token
 from empiremuse.panel.sessions import MAX_SESSIONS_PER_USER, ActivitySessionStore, PanelUser, _api_id
 from empiremuse.utils.user_ban import UserBanRecord, UserBans
 from tests.api.helpers import SERVICE_KEY
@@ -48,6 +50,36 @@ class LoginTest(ApiTestCase):
             response = self.login("novo-" + falha)
             assert (response.code, error_code(response)) == (502, "discord_unavailable")
             assert self.oauth.calls[-1] == "revoke"
+
+    def test_o_login_responde_sem_esperar_a_revogacao(self):
+        solta, revogados = asyncio.Event(), []
+
+        async def revoke(access_token):
+            await solta.wait()
+            revogados.append(access_token)
+
+        self.oauth.revoke = revoke
+
+        assert self.login().code == 201 and revogados == []
+
+        async def liberar():
+            solta.set()
+            await discord_token.close_revocations()
+
+        self.io_loop.run_sync(liberar)
+        assert [token.startswith(ACCESS_TOKEN) for token in revogados] == [True]
+
+    def test_no_encerramento_a_revogacao_pendurada_e_cancelada_e_registrada(self):
+        async def revoke(_access_token):
+            await asyncio.Event().wait()
+
+        self.oauth.revoke = revoke
+        assert self.login().code == 201
+
+        with self.assertLogs("empiremuse.api", level="WARNING") as logs:
+            self.io_loop.run_sync(lambda: discord_token.close_revocations(wait_s=0))
+
+        assert ACCESS_TOKEN not in "".join(logs.output) and not discord_token.pending_revocations()
 
     def test_falha_ao_revogar_nao_derruba_o_login(self):
         self.oauth.fail_at = "revoke"
@@ -427,3 +459,30 @@ class MemberGuildsAtLoginTest(ApiTestCase):
 
         assert self.session_of(renewed["session_token"]).member_guild_ids == frozenset()
         assert legacy.member_guild_ids == frozenset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_login_finishing_during_shutdown_does_not_leave_a_revocation(caplog):
+    from unittest.mock import AsyncMock
+
+    blocked = asyncio.Event()
+    second = SimpleNamespace(exchange_code=AsyncMock(return_value=ACCESS_TOKEN))
+
+    async def wait_for_discord(_):
+        await blocked.wait()
+
+    second.revoke = wait_for_discord
+
+    async def finish_login(_):
+        await discord_token.read_with_code(second, CODE, VERIFIER, AsyncMock())
+
+    first = SimpleNamespace(exchange_code=AsyncMock(return_value=ACCESS_TOKEN), revoke=finish_login)
+    await discord_token.read_with_code(first, CODE, VERIFIER, AsyncMock())
+    try:
+        await discord_token.close_revocations(wait_s=0)
+        assert not discord_token.pending_revocations()
+        assert "1 token(s)" in caplog.text and ACCESS_TOKEN not in caplog.text
+    finally:
+        blocked.set()
+        await discord_token.close_revocations()

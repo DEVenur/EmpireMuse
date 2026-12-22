@@ -433,4 +433,7 @@ class LavalinkPlayer(
             )  # sem TrackEnd ao destruir: fecha o evento de reprodução
         if counts := getattr(getattr(self.bot, "pool", None), "track_counts", None):
             counts.playback_ended(self.bot, self)
+        if self.is_closing:
+            return
+        self.is_closing = True  # já: até a tarefa começar, ninguém pode contar com este player
         self.closing = self.bot.loop.create_task(self.process_destroy(force=force, inter=inter))

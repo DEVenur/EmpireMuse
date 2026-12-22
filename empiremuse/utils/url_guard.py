@@ -14,8 +14,12 @@ import asyncio
 import ipaddress
 import logging
 import socket
+import threading
 from collections.abc import Awaitable, Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor, Future
+from functools import partial
+from queue import SimpleQueue
+from typing import Any
 
 from empiremuse.rules.playlists import is_public_address
 from empiremuse.rules.urls import lavalink_target
@@ -25,13 +29,45 @@ logger = logging.getLogger(__name__)
 RESOLVE_TIMEOUT_S = 5.0
 RESOLVER_THREADS = 4
 
+
+class _DaemonPool(Executor):
+    """Uma fila com poucas threads ``daemon``. ``getaddrinfo`` não tem prazo que o Python controle, e a saída do interpretador espera as
+    threads de um ``ThreadPoolExecutor``: um DNS pendurado segurava o encerramento e o reinício do bot."""
+
+    def __init__(self, workers: int, name: str) -> None:
+        self._jobs: SimpleQueue[tuple[Future[Any], Callable[[], Any]]] = SimpleQueue()
+        self._workers, self._name = workers, name
+        self._threads: list[threading.Thread] = []
+        self._starting = threading.Lock()
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        self._jobs.put((future, partial(fn, *args, **kwargs)))
+        with self._starting:
+            if len(self._threads) < self._workers:
+                thread = threading.Thread(target=self._work, name=f"{self._name}-{len(self._threads)}", daemon=True)
+                thread.start()
+                self._threads.append(thread)
+        return future
+
+    def _work(self) -> None:
+        while True:
+            future, job = self._jobs.get()
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(job())
+            except BaseException as error:  # noqa: BLE001 - a falha é de quem espera o futuro
+                future.set_exception(error)
+
+
 # O DNS do sistema é bloqueante: roda numa fila PRÓPRIA e pequena, não no executor padrão do laço, onde um DNS lento seguraria o resto do bot
 # (``asyncio.to_thread`` e demais). Se a fila enche, só este filtro espera.
-_RESOLVER_POOL = ThreadPoolExecutor(max_workers=RESOLVER_THREADS, thread_name_prefix="url-guard-dns")
+_RESOLVER_POOL = _DaemonPool(RESOLVER_THREADS, "url-guard-dns")
 
 # Os links guardados têm as suas: um DNS que não responde segura a thread por mais tempo que o prazo do filtro, e aqui não segura o ``/play``.
 SAVED_LINK_THREADS = 2
-_SAVED_LINK_POOL = ThreadPoolExecutor(max_workers=SAVED_LINK_THREADS, thread_name_prefix="saved-link-dns")
+_SAVED_LINK_POOL = _DaemonPool(SAVED_LINK_THREADS, "saved-link-dns")
 
 Resolve = Callable[[str, int], Awaitable[Sequence[str]]]
 
@@ -58,7 +94,7 @@ def saved_link_lookup(host: str, port: int) -> asyncio.Future[list[str]]:
     return looking
 
 
-def _look_up(pool: ThreadPoolExecutor, host: str, port: int) -> asyncio.Future[list[str]]:
+def _look_up(pool: Executor, host: str, port: int) -> asyncio.Future[list[str]]:
     def ask() -> list[str]:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         return list(dict.fromkeys(str(info[4][0]) for info in infos))

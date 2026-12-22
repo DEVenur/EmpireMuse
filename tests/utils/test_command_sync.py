@@ -735,3 +735,21 @@ async def test_a_main_that_becomes_a_reserve_also_takes_player_away(marker):
 
     assert (player_scopes(http), recorded(marker)) == (set(), ())
     assert identities(http.published[None]) == [(4, "Launch")]
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_changed_names_go_to_the_log_escaped_and_capped(marker, caplog):
+    bot = SyncBot(FakeHTTP())
+    published = published_by(bot, ENTRY_POINT)
+    menu = next(command for command in published if command["name"] == "Perfil")  # nome de menu aceita qualquer texto
+    names = ["a\nFALSO `x`", *(f"sumiu{n}" for n in range(20))]
+    published += [{**menu, "id": str(900 + i), "name": name} for i, name in enumerate(names)]
+    bot.http.published[None] = published
+
+    with caplog.at_level("INFO", logger="empiremuse.utils.command_sync"):
+        assert await bot.sync_app_commands(force=True) == []
+
+    (line,) = [r.getMessage() for r in caplog.records if "comandos atualizados" in r.getMessage()]
+    assert "\n" not in line and "`" not in line
+    assert line.endswith("e mais 16") and "sumiu19" not in line

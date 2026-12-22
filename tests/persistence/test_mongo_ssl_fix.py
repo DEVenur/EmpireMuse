@@ -77,6 +77,7 @@ def test_the_connection_timeout_and_the_other_uri_parameters_are_kept(cliente):
     criado = cliente("true")
 
     assert criado.opcoes["connectTimeoutMS"] == 5000
+    assert criado.opcoes["socketTimeoutMS"] == 5000  # uma escrita pendurada não segura as seguintes
     assert "retryWrites=true" in criado.uri
 
 

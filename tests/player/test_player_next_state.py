@@ -210,3 +210,18 @@ async def test_only_an_old_cache_sees_the_person():
     old.gateway = False
 
     assert await old.service.enqueue(Actor(1, "panel"), [song("nova")]) == Refused("bot_unavailable")
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_reconnect_failure_interrupts_selection_before_dequeue():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from empiremuse.utils.music.models.playback_steps import _pn_pre_checks
+
+    player = MagicMock(is_connected=True, channel_purged=True)
+    player.bot.wait_until_ready = AsyncMock()
+    player.guild.me.voice = None
+    player.connect = AsyncMock(side_effect=ConnectionError)
+    with pytest.raises(ConnectionError):
+        await _pn_pre_checks(player, None)

@@ -247,6 +247,42 @@ async def test_the_connection_closes_at_the_limit_of_ids_and_never_takes_an_old_
     assert old not in panel.link.subs
 
 
+async def test_one_person_cannot_spend_the_ids_of_the_connection(monkeypatch):
+    monkeypatch.setattr(live, "MAX_IDS_PER_USER", 2)
+    monkeypatch.setattr(live, "MAX_USED_IDS", 4)
+    _, panel, first = await watching()
+    token = panel.login(1)
+    for _ in range(5):
+        panel.say(type="unsubscribe", sub=first)
+        first = panel.open(token)
+    await panel.tick()
+
+    other = panel.open(panel.login(2))
+    await panel.tick()
+
+    assert panel.got(first) == [{"type": "error", "code": "limit"}]
+    assert panel.kinds(other) == ["snapshot"]  # a conexão segue, e os outros abrem
+
+    panel.clock.now += live.USER_IDS_WINDOW_S
+    again = panel.open(token)
+    await panel.tick()
+
+    assert panel.kinds(again) == ["snapshot"]
+
+
+async def test_refused_subscribes_neither_spend_the_ids_nor_stop_the_link(monkeypatch):
+    monkeypatch.setattr(live, "MAX_USED_IDS", 4)
+    monkeypatch.setattr(live, "MAX_SUBSCRIPTIONS", 3)
+    _, panel, first = await watching()
+    refused = [panel.open("inventado") for _ in range(10)]
+    other = panel.open(panel.login(2))
+
+    await panel.tick()
+
+    assert panel.kinds(other) == ["snapshot"]
+    assert [len(panel.got(sub)) for sub in refused] == [1] * 3 + [0] * 7  # os avisos além do teto são descartados
+
+
 async def test_a_tab_closed_while_a_message_leaves_gets_nothing_more():
     world = LiveWorld((1, 2))
     panel = Panel(world.pool)

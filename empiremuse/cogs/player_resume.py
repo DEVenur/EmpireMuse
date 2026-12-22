@@ -40,16 +40,17 @@ logger = logging.getLogger("empiremuse.player")
 SESSION_WAIT_S = (
     10  # quanto o fim do player espera o apagamento da sessão; além disso, ele segue na fila sem segurar o player
 )
-_session_locks: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDictionary()  # (bot, servidor)
 _session_tasks: set[asyncio.Task] = set()
 
 
 SESSION_TRACK_LISTS = ("queue", "played", "queue_autoplay", "failed_tracks")  # as listas de faixas da sessão gravada
 
 
-def session_lock(bot_id: int, guild_id: int) -> asyncio.Lock:
-    """A vez de gravar, apagar ou marcar a sessão deste servidor: uma por vez, na ordem em que foram pedidas."""
-    return _session_locks.setdefault((bot_id, guild_id), asyncio.Lock())
+def session_lock(pool: Any, bot_id: int, guild_id: int) -> asyncio.Lock:
+    """A vez de gravar, apagar ou marcar a sessão deste servidor: uma por vez, na ordem em que foram pedidas. As vezes moram no pool: a
+    recarga do cog executa este módulo de novo e não pode abrir outra vez enquanto uma gravação antiga segura a sua."""
+    locks = vars(pool).setdefault("session_locks", WeakValueDictionary())  # (bot, servidor)
+    return locks.setdefault((bot_id, guild_id), asyncio.Lock())
 
 
 def _forget_requester(data: dict, user_id: int) -> bool:
@@ -74,7 +75,7 @@ def _requesters(data: dict) -> set[int]:
     }
 
 
-async def forget_in_local_sessions(bot_id: int, user_id: int) -> int:
+async def forget_in_local_sessions(pool: Any, bot_id: int, user_id: int) -> int:
     """O apagamento nos arquivos de sessão de um bot, esteja ele no pool ou não (S-59, S-63): as faixas da pessoa ganham a marca no JSON e na
     ``.bak``, também quando só a ``.bak`` as tem (S-64). Cada servidor é marcado na vez da sessão, relido ali: uma gravação em curso termina
     antes e nada dela se perde. Devolve quantas cópias marcou; falha levanta."""
@@ -85,7 +86,7 @@ async def forget_in_local_sessions(bot_id: int, user_id: int) -> int:
 
     marked = 0
     for guild_id in await loop.run_in_executor(None, session_store.stored_guild_ids, bot_id):
-        async with session_lock(bot_id, guild_id):
+        async with session_lock(pool, bot_id, guild_id):
             marked += await loop.run_in_executor(None, session_store.mark_local_session, bot_id, guild_id, change)
     return marked
 
@@ -102,7 +103,7 @@ async def forget_in_mongo_sessions(bot: Any, user_id: int) -> int:
         def change(data: dict) -> bool:
             return _forget_requester(data, user_id)
 
-        async with session_lock(bot_id, guild_id):
+        async with session_lock(bot.pool, bot_id, guild_id):
             marked += await session_store.mark_mongo_session(mongo, str(bot_id), guild_id, change)
     return marked
 
@@ -111,6 +112,20 @@ def _resume_done(pool: Any, _task: asyncio.Future) -> None:
     """A retomada de um player acabou (ou falhou, ou foi cancelada antes de começar): talvez a última da subida."""
     pool.erasure_tombstones.resume_ended()
     settle_boot_erasures(pool)
+
+
+def _log_dropped_write(waiting: asyncio.Future, guild_id: int, task: asyncio.Task) -> None:
+    """A gravação falhou depois de quem a esperava desistir (S-66): ninguém mais recebe a falha, então o tipo dela vai ao log."""
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None and waiting.cancelled():
+        logger.warning(
+            "Sessão do player: gravação ou apagamento falhou sem ninguém esperando (servidor %s, motivo %s)",
+            guild_id,
+            type(error).__name__,
+            extra=guild_extra(guild_id),
+        )
 
 
 def _custom_definition(session_data: object, saved: object, choice: object) -> dict:
@@ -198,20 +213,22 @@ class PlayerSession(commands.Cog):
 
     def _session_lock(self, guild_id: int) -> asyncio.Lock:
         """A vez de gravar ou apagar a sessão deste servidor: uma por vez, na ordem em que foram pedidas."""
-        return session_lock(self.bot.user.id, guild_id)
+        return session_lock(self.bot.pool, self.bot.user.id, guild_id)
 
     @staticmethod
-    def _own_task(work: Coroutine[Any, Any, None]) -> asyncio.Future:
+    def _own_task(work: Coroutine[Any, Any, None], guild_id: int) -> asyncio.Future:
         """``work`` numa tarefa própria: cancelar quem espera não para a gravação, e a vez só passa quando ela termina."""
         task = asyncio.create_task(work)
         _session_tasks.add(task)
         task.add_done_callback(_session_tasks.discard)
-        return asyncio.shield(task)
+        waiting = asyncio.shield(task)
+        task.add_done_callback(partial(_log_dropped_write, waiting, guild_id))
+        return waiting
 
     async def save_info(self, player: LavalinkPlayer):
         if getattr(player, "radio_id", None) is not None:
             return  # rádio (item 8): quem a retoma é o gerenciador de rádios; a sessão a traria de volta como um player comum, controlável pela Jukebox
-        await self._own_task(self._save_in_turn(player))
+        await self._own_task(self._save_in_turn(player), player.guild.id)
 
     async def _save_in_turn(self, player: LavalinkPlayer):
         async with self._session_lock(player.guild.id):
@@ -461,19 +478,28 @@ class PlayerSession(commands.Cog):
 
     async def _migrate(self, data: dict, save, delete) -> None:
         """A migração de uma sessão, numa tarefa própria: cancelar a subida não solta a vez antes de a escrita terminar."""
-        await self._own_task(self._migrate_in_turn(data, save, delete))
+        await self._own_task(self._migrate_in_turn(data, save, delete), data["_id"])
 
     async def _migrate_in_turn(self, data: dict, save, delete) -> None:
         """Copia a sessão lida para o outro armazenamento e apaga a origem, na vez da sessão (S-62). A cópia em memória pode ser de antes
-        de um apagamento: as faixas de quem foi apagado ganham a marca antes de gravar. Gravação que falhou não apaga a origem."""
+        de um apagamento: as faixas de quem foi apagado ganham a marca antes de gravar. Um apagamento que chega durante a gravação pode não
+        ter achado nenhuma das duas cópias, então a marca é conferida de novo antes de apagar a origem (S-65). Gravação que falhou não
+        apaga a origem."""
         guild_id = data["_id"]
         async with self._session_lock(guild_id):
-            tombstones = self.bot.pool.erasure_tombstones
-            for requester in _requesters(data):
-                if tombstones.erased_for_resume(requester):
-                    _forget_requester(data, requester)
-            if await save(guild_id, data) and delete is not None:
+            self._mark_erased(data)
+            if not await save(guild_id, data):
+                return
+            if self._mark_erased(data) and not await save(guild_id, data):
+                return
+            if delete is not None:
                 await delete(guild_id)
+
+    def _mark_erased(self, data: dict) -> bool:
+        """Marca as faixas de quem foi apagado; verdadeiro se marcou alguma que ainda não tinha a marca."""
+        tombstones = self.bot.pool.erasure_tombstones
+        erased = [requester for requester in _requesters(data) if tombstones.erased_for_resume(requester)]
+        return any([_forget_requester(data, requester) for requester in erased])
 
     async def _delete_local_async(self, id_: int) -> None:
         self.delete_data_local(id_)
@@ -1088,7 +1114,7 @@ class PlayerSession(commands.Cog):
             guild_id = int(player)
 
         try:
-            await asyncio.wait_for(self._own_task(self._delete_in_turn(guild_id)), SESSION_WAIT_S)
+            await asyncio.wait_for(self._own_task(self._delete_in_turn(guild_id), guild_id), SESSION_WAIT_S)
         except asyncio.TimeoutError:
             logger.warning("Sessão ainda não apagada: espera a gravação em curso", extra=guild_extra(guild_id))
 
