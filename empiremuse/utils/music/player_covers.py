@@ -115,6 +115,14 @@ class Turns:
         self._free += 1
 
 
+def _scheme_of(raw: object) -> str:
+    """Só o esquema (``https``, ``http``...) ou o tipo, para o aviso: nunca o resto da URL."""
+    if not isinstance(raw, str):
+        return type(raw).__name__
+    head = raw.partition(":")[0][:8].lower()
+    return head if head.isalpha() else "?"
+
+
 class PlayerCovers:
     def __init__(
         self,
@@ -134,6 +142,7 @@ class PlayerCovers:
         self._misses: TTLCache[bytes, bool] = TTLCache(COVER_FAILURE_ENTRIES, COVER_FAILURE_TTL_S, timer=clock)
         self._flights: dict[bytes, asyncio.Task[Optional[Images]]] = {}
         self._refused: set[str] = set()  # hosts já avisados
+        self._reasons: set[str] = set()  # motivos já avisados
         self._share: Counter[int] = Counter()  # quantas em voo cada pessoa pediu
         self._turns, self._one_conversion = Turns(FETCHES), asyncio.Lock()
 
@@ -145,17 +154,22 @@ class PlayerCovers:
         """A capa de ``raw`` (a URL que o nó deu à faixa) com até ``side`` pixels de lado, esperada até o prazo. A que outra pessoa já
         pediu não conta na parte de ``user_id``."""
         url = cover_url(raw)
-        if url is None or not host_allowed(self._hosts, url.raw_host or ""):
+        if url is None:
+            self._why(f"url {_scheme_of(raw)}")
+            return Cover()
+        if not host_allowed(self._hosts, url.raw_host or ""):
             self._refused_host(url)
             return Cover()
         key, at = cover_key(str(url)), SIDES.index(side)
         if (images := self._cache.get(key)) is not None:
             return Cover(images[at])
         if key in self._misses:
+            self._why("falha recente")
             return Cover()
         flight = self._flights.get(key)
         if flight is None:
             if not self._ready():
+                self._why("sem worker")
                 return Cover()
             if len(self._flights) >= FLIGHTS_MAX or self._share[user_id] >= SHARE:
                 return Cover(pending=True)
@@ -167,6 +181,16 @@ class PlayerCovers:
             return Cover(pending=True)
         images = None if flight.cancelled() else flight.result()
         return Cover(images[at]) if images is not None else Cover()
+
+    def not_found(self, kind: str) -> None:
+        """A rota não achou a música (``t``/``r``/``p``) na call ou nas listas da pessoa."""
+        self._why(f"música não achada {kind[:1]}")
+
+    def _why(self, code: str) -> None:
+        """Avisa uma vez por motivo por que a capa não sai (só o código, nunca a URL)."""
+        if code not in self._reasons:
+            self._reasons.add(code)
+            logger.warning("Capa do player não servida (%s)", code)
 
     def _refused_host(self, url: Optional[yarl.URL]) -> None:
         """Avisa uma vez por host recusado, só o nome do host (nunca caminho ou query), para saber o que falta em ``COVER_HOSTS``."""
