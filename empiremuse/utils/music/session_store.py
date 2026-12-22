@@ -38,10 +38,37 @@ MAX_PACKED = 12 * 1024 * 1024  # texto base64 do Mongo (8 MiB de JSON comprimido
 
 GUILD_ID = re.compile(r"[0-9]{1,20}")
 JSON_NAME = re.compile(r"[0-9]{1,20}\.json")
+STORED_NAME = re.compile(r"([0-9]{1,20})\.json(?:\.bak)?")  # o JSON ou a cópia
+
+
+def sessions_root() -> Path:
+    return paths.RUNTIME_DIR / "local_database" / "player_sessions_json"
 
 
 def sessions_dir(bot_id: int | str) -> Path:
-    return paths.RUNTIME_DIR / "local_database" / "player_sessions_json" / str(bot_id)
+    return sessions_root() / str(bot_id)
+
+
+def _names(folder: Path, *, dirs: bool) -> list[str]:
+    """Os nomes das pastas (ou dos arquivos) de ``folder``, sem seguir links; pasta ausente é vazia, outra falha de E/S levanta."""
+    try:
+        with os.scandir(folder) as scanner:
+            return sorted(
+                entry.name for entry in scanner if (entry.is_dir if dirs else entry.is_file)(follow_symlinks=False)
+            )
+    except FileNotFoundError:
+        return []
+
+
+def stored_bot_ids() -> list[int]:
+    """Os bots com pasta de sessões no disco, também os que não estão no pool (falharam ao subir ou saíram da configuração)."""
+    return [int(name) for name in _names(sessions_root(), dirs=True) if GUILD_ID.fullmatch(name)]
+
+
+def stored_guild_ids(bot_id: int | str) -> list[int]:
+    """Os servidores com JSON ou só a cópia ``.bak`` gravados para o bot."""
+    found = (STORED_NAME.fullmatch(name) for name in _names(sessions_dir(bot_id), dirs=False))
+    return sorted({int(match.group(1)) for match in found if match})
 
 
 def _reason(error: Exception) -> str:
@@ -69,9 +96,11 @@ def encode_for_mongo(copy_of_data: dict) -> dict:
     return new_document(session_codec.encode_session(copy_of_data))
 
 
-def encode_for_disk(bot_id: int | str, guild_id: int | str, copy_of_data: dict) -> None:
-    """Codifica e grava o arquivo da sessão (tudo numa thread); ``SchemaError`` se os dados não valem, ``OSError`` se não gravou."""
+def encode_for_disk(bot_id: int | str, guild_id: int | str, copy_of_data: dict) -> bool:
+    """Codifica e grava o arquivo da sessão (tudo numa thread) e devolve ``True``; ``SchemaError`` se os dados não valem, ``OSError`` se não
+    gravou."""
     write_session_file(bot_id, guild_id, session_codec.encode_session(copy_of_data))
+    return True
 
 
 # ============================================================================ disco

@@ -63,6 +63,7 @@ def linhas(console, trecho):
 def cog_de_sessoes(*, mongo=(), local=(), para_mongo=False):
     cog = PlayerSession.__new__(PlayerSession)
     cog.bot = SimpleNamespace(
+        user=SimpleNamespace(id=1),  # a migração da subida grava na vez da sessão do bot
         player_resuming=False,
         player_resumed=False,
         bot_ready=True,

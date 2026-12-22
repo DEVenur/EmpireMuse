@@ -64,15 +64,38 @@ def _forget_requester(data: dict, user_id: int) -> bool:
     return changed
 
 
-async def forget_in_stored_sessions(bot: Any, user_id: int) -> int:
-    """O apagamento nas sessões gravadas do bot (S-59): as faixas da pessoa ganham a marca no JSON, na ``.bak`` e na cópia do MongoDB,
-    também nas que a subida não retomou (a próxima subida é outro processo, sem sepultura). Cada servidor é marcado na vez da sessão,
-    relido ali: uma gravação em curso termina antes e nada dela se perde. Devolve quantas cópias marcou; falha levanta."""
+def _requesters(data: dict) -> set[int]:
+    """Quem pediu as faixas da sessão gravada."""
+    return {
+        extra["requester"]
+        for key in SESSION_TRACK_LISTS
+        for info in data.get(key) or ()
+        if isinstance(extra := info.get("extra"), dict) and isinstance(extra.get("requester"), int)
+    }
+
+
+async def forget_in_local_sessions(bot_id: int, user_id: int) -> int:
+    """O apagamento nos arquivos de sessão de um bot, esteja ele no pool ou não (S-59, S-63): as faixas da pessoa ganham a marca no JSON e na
+    ``.bak``, também quando só a ``.bak`` as tem (S-64). Cada servidor é marcado na vez da sessão, relido ali: uma gravação em curso termina
+    antes e nada dela se perde. Devolve quantas cópias marcou; falha levanta."""
+    loop = asyncio.get_running_loop()
+
+    def change(data: dict) -> bool:
+        return _forget_requester(data, user_id)
+
+    marked = 0
+    for guild_id in await loop.run_in_executor(None, session_store.stored_guild_ids, bot_id):
+        async with session_lock(bot_id, guild_id):
+            marked += await loop.run_in_executor(None, session_store.mark_local_session, bot_id, guild_id, change)
+    return marked
+
+
+async def forget_in_mongo_sessions(bot: Any, user_id: int) -> int:
+    """O apagamento na cópia do MongoDB das sessões do bot, também nas que a subida não retomou (a próxima subida é outro processo, sem
+    sepultura). Cada servidor é marcado na vez da sessão, relido ali. Devolve quantas cópias marcou; falha levanta."""
     bot_id = bot.user.id
-    mongo = bot.pool.mongo_database if bot.config.get("MONGO") else None
-    sessions = await asyncio.get_running_loop().run_in_executor(None, session_store.read_local_sessions, bot_id)
-    if mongo is not None:
-        sessions += await session_store.read_mongo_sessions(mongo, str(bot_id))
+    mongo = bot.pool.mongo_database
+    sessions = await session_store.read_mongo_sessions(mongo, str(bot_id))
     marked = 0
     for guild_id in sorted({data["_id"] for data in sessions if _forget_requester(data, user_id)}):
 
@@ -80,11 +103,7 @@ async def forget_in_stored_sessions(bot: Any, user_id: int) -> int:
             return _forget_requester(data, user_id)
 
         async with session_lock(bot_id, guild_id):
-            marked += await asyncio.get_running_loop().run_in_executor(
-                None, session_store.mark_local_session, bot_id, guild_id, change
-            )
-            if mongo is not None:
-                marked += await session_store.mark_mongo_session(mongo, str(bot_id), guild_id, change)
+            marked += await session_store.mark_mongo_session(mongo, str(bot_id), guild_id, change)
     return marked
 
 
@@ -394,8 +413,7 @@ class PlayerSession(commands.Cog):
                             d["_id"],
                             extra=guild_extra(d["_id"]),
                         )
-                        await self.save_session_mongo(d["_id"], d)
-                        self.delete_data_local(d["_id"])
+                        await self._migrate(d, self.save_session_mongo, self._delete_local_async)
                     for d in mongo_sessions:
                         data_list[d["_id"]] = d
 
@@ -407,9 +425,9 @@ class PlayerSession(commands.Cog):
                             d["_id"],
                             extra=guild_extra(d["_id"]),
                         )
-                        await self.save_session_local(d["_id"], d)
-                        if self.bot.config["MONGO"]:
-                            await self.delete_data_mongo(d["_id"])
+                        await self._migrate(
+                            d, self.save_session_local, self.delete_data_mongo if self.bot.config["MONGO"] else None
+                        )
                     for d in local_sessions:
                         data_list[d["_id"]] = d
 
@@ -440,6 +458,21 @@ class PlayerSession(commands.Cog):
         finally:  # também na falha e no cancelamento: os ids apagados na subida só saem quando todo bot acabou
             self.bot.player_resumed = True
             settle_boot_erasures(self.bot.pool)
+
+    async def _migrate(self, data: dict, save, delete) -> None:
+        """Copia a sessão lida para o outro armazenamento e apaga a origem, na vez da sessão (S-62). A cópia em memória pode ser de antes
+        de um apagamento: as faixas de quem foi apagado ganham a marca antes de gravar. Gravação que falhou não apaga a origem."""
+        guild_id = data["_id"]
+        async with self._session_lock(guild_id):
+            tombstones = self.bot.pool.erasure_tombstones
+            for requester in _requesters(data):
+                if tombstones.erased_for_resume(requester):
+                    _forget_requester(data, requester)
+            if await save(guild_id, data) and delete is not None:
+                await delete(guild_id)
+
+    async def _delete_local_async(self, id_: int) -> None:
+        self.delete_data_local(id_)
 
     async def update_player(
         self,
@@ -992,10 +1025,11 @@ class PlayerSession(commands.Cog):
             )
             return None
 
-    async def save_session_mongo(self, id_: Union[int, str], data: dict):
+    async def save_session_mongo(self, id_: Union[int, str], data: dict) -> bool:
+        """Grava a sessão no MongoDB; falso se os dados não valem (falha do banco levanta)."""
         document = await self._in_thread(id_, data, session_store.encode_for_mongo)
         if document is None:
-            return
+            return False
 
         await self.bot.pool.mongo_database.update_data(
             id_=str(id_),
@@ -1003,10 +1037,12 @@ class PlayerSession(commands.Cog):
             collection=session_store.NEW_COLLECTION,
             db_name=str(self.bot.user.id),
         )
+        return True
 
-    async def save_session_local(self, id_: Union[int, str], data: dict):
+    async def save_session_local(self, id_: Union[int, str], data: dict) -> bool:
+        """Grava a sessão no disco; falso se os dados não valem ou o arquivo não foi gravado."""
         try:
-            await self._in_thread(id_, data, session_store.encode_for_disk, self.bot.user.id, id_)
+            return bool(await self._in_thread(id_, data, session_store.encode_for_disk, self.bot.user.id, id_))
         except OSError as error:
             logger.warning(
                 "Sessão não salva (falha ao gravar): servidor %s, motivo %s",
@@ -1014,6 +1050,7 @@ class PlayerSession(commands.Cog):
                 type(error).__name__,
                 extra=guild_extra(id_),
             )
+            return False
 
     async def save_session(self, player: LavalinkPlayer, data: dict):
         try:

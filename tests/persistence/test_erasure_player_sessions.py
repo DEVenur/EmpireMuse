@@ -6,11 +6,14 @@ sepultura nem conjunto da subida, e só a marca gravada impede que as faixas vol
 
 import asyncio
 import copy
+from unittest.mock import AsyncMock
 
 import pytest
 
 from empiremuse.cogs import player_resume
 from empiremuse.rules.erasure import ErasureStatus
+from empiremuse.serialization import session as session_codec
+from empiremuse.serialization.files import write_private_atomic
 from empiremuse.utils.client import BotPool
 from empiremuse.utils.music import session_store
 from empiremuse.utils.music.models.next_song import FORGOTTEN
@@ -154,3 +157,78 @@ async def test_a_write_failure_is_reported_and_the_session_stays_whole(kind, mon
 
     assert relatorio.status is ErasureStatus.PARTIAL and KEY in relatorio.failed
     assert await mundo.lidas() == antes  # nada pela metade: a sessão segue legível e inteira
+
+
+# ============================================================================ S-62, S-63 e S-64
+
+OUTRO_BOT = 1100000000000000055  # um bot que não está no pool (falhou ao subir ou saiu da configuração)
+
+
+async def test_the_boot_migration_writes_the_erasure_mark_of_a_session_read_before_it(monkeypatch, tmp_path):
+    """S-62: a migração da subida leu a sessão; o apagamento acontece antes de ela gravar; a cópia migrada sai marcada."""
+    mundo = Mundo("mongo", monkeypatch, tmp_path)
+    await mundo.cog.save_session_local(SERVIDOR, sessao())  # sobra no disco: a subida migra para o MongoDB
+    bot = mundo.cog.bot
+    bot.pool.erasure_tombstones = mundo.mundo.pool.erasure_tombstones
+    bot.pool.get_all_bots = lambda: [bot]
+    bot.player_resuming, bot.bot_ready, bot.players_resumed = False, True, {}
+    bot.wait_until_ready = AsyncMock()
+    bot.loop = asyncio.get_running_loop()
+    mundo.cog.resume_player = AsyncMock()
+    mundo.cog._radio_owns_session = AsyncMock(return_value=(False, False))
+    lida, seguir = asyncio.Event(), asyncio.Event()
+    ler_disco = mundo.cog.get_player_sessions_local
+
+    async def ler_e_parar():
+        sessoes = await ler_disco()
+        lida.set()
+        await seguir.wait()
+        return sessoes
+
+    mundo.cog.get_player_sessions_local = ler_e_parar
+    subida = asyncio.create_task(mundo.cog.resume_players())
+    await lida.wait()
+
+    relatorio = await mundo.apagar()
+    seguir.set()
+    await subida
+
+    migradas = await session_store.read_mongo_sessions(mundo.mongo, str(BOT_ID))
+    assert relatorio.status is ErasureStatus.OK
+    assert [marcadas(dados) for dados in migradas] == [ESPERADO]
+    assert not session_store.sessions_dir(BOT_ID).joinpath(f"{SERVIDOR}.json").exists()  # a origem saiu depois da cópia
+
+
+@pytest.mark.parametrize("store", ["file", "mongo"])
+async def test_a_stored_session_of_a_bot_outside_the_pool_is_marked_or_reported(store, monkeypatch, tmp_path):
+    """S-63: o arquivo de um bot fora do pool é marcado; no MongoDB, sem banco conhecido, o passo fica parcial enquanto houver bot falho."""
+    mundo = Mundo("file", monkeypatch, tmp_path)
+    session_store.encode_for_disk(OUTRO_BOT, SERVIDOR, sessao())
+    if store == "mongo":
+        mundo.mundo.pool.failed_bots = {"BOT_2": "falhou ao subir"}
+        mundo.mundo.pool.config = {"MONGO": "mongodb://configurado"}
+
+    relatorio = await mundo.apagar()
+
+    pasta = session_store.sessions_dir(OUTRO_BOT)
+    for nome in (f"{SERVIDOR}.json", f"{SERVIDOR}.json.bak"):
+        assert marcadas(session_store.decode_session((pasta / nome).read_bytes(), expected_id=SERVIDOR)) == ESPERADO
+    if store == "mongo":
+        assert relatorio.status is ErasureStatus.PARTIAL and KEY in relatorio.failed
+    else:
+        assert relatorio.status is ErasureStatus.OK and relatorio.counts[KEY] == 2
+
+
+async def test_a_bak_that_alone_holds_the_tracks_is_marked(monkeypatch, tmp_path):
+    """S-64: o JSON novo não tem faixas dela, a ``.bak`` (mais velha) tem: a ``.bak`` sai marcada."""
+    mundo = Mundo("file", monkeypatch, tmp_path)
+    await mundo.gravar(sessao())
+    pasta = session_store.sessions_dir(BOT_ID)
+    sem_ela = sessao_minima(_id=SERVIDOR, queue=[info(5, OUTRO)])
+    write_private_atomic(pasta / f"{SERVIDOR}.json", session_codec.encode_session(sem_ela))
+
+    relatorio = await mundo.apagar()
+
+    bak = session_store.decode_session((pasta / f"{SERVIDOR}.json.bak").read_bytes(), expected_id=SERVIDOR)
+    assert relatorio.status is ErasureStatus.OK and relatorio.counts[KEY] == 1
+    assert marcadas(bak) == ESPERADO
