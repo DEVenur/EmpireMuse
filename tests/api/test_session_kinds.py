@@ -35,6 +35,7 @@ BOTH = {
     "/discover/top",
     "/discover/chart",
     "/discover/similar",
+    "/player/recent",
     "/discover/mixes",
     "/discover/mixes/general",
     "/playlists",
