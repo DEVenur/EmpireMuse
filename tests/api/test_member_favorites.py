@@ -363,9 +363,14 @@ class MemberRisk(MemberApiCase):
             self.add_mine("genre", GENRE)
             self.m("GET", LIST, session=self.outsider)  # 503 (o Discord não respondeu)
             self.m("GET", "/member/guilds/800/radio-favorites")
+
+        def has(token: object, line: str) -> bool:
+            """O id inteiro: a ref hexadecimal de uma linha pode conter os dígitos."""
+            return re.search(rf"\b{token}\b", line) is not None
+
         for line in logs.output:
-            assert not (MEMBER in line and str(ALFA) in line), line
-            assert not (STRANGER in line and str(ALFA) in line), line
+            assert not (has(MEMBER, line) and has(ALFA, line)), line
+            assert not (has(STRANGER, line) and has(ALFA, line)), line
 
     # ------------------------------------------------------------------ revisão do PR 264
 
