@@ -72,7 +72,7 @@ def cog_de_sessoes(*, mongo=(), local=(), para_mongo=False):
         loop=SimpleNamespace(create_task=lambda coro: (coro.close(), MagicMock())[1]),
         get_guild=lambda _id: None,
         music=SimpleNamespace(players={}),
-        pool=SimpleNamespace(erasure_tombstones=ErasureTombstones()),
+        pool=SimpleNamespace(erasure_tombstones=ErasureTombstones(), get_all_bots=lambda: []),
     )
     cog.get_player_sessions_mongo = AsyncMock(return_value=list(mongo))
     cog.get_player_sessions_local = AsyncMock(return_value=list(local))

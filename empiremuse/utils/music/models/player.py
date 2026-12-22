@@ -139,6 +139,7 @@ class LavalinkPlayer(
             None  # (faixa que espera, posição do seek feito na pausa por rede)
         )
         self._session_resuming = kwargs.pop("session_resuming", False)
+        self._erasure_unsaved = False  # uma marca de apagamento feita na retomada espera a gravação do fim dela
         self._last_channel: Optional[disnake.VoiceChannel] = None
         self._last_channel_id: Optional[int] = None
         self.joined_at: Optional[float] = None  # quando um pedido conectou o player (relógio do serviço)

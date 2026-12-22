@@ -46,6 +46,7 @@ def build(sessions, *, identifier="TOKEN_RESERVE_2"):
         players_resumed={},
         loop=asyncio.get_event_loop(),
     )
+    pool.get_all_bots = lambda: [bot]
     cog = SimpleNamespace(
         bot=bot,
         get_player_sessions_mongo=AsyncMock(return_value=[]),

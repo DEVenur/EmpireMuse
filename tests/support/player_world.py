@@ -58,7 +58,7 @@ class Player(PlayerTasteMixin):
         self.stage_title_event, self.start_time, self.ignore_np_once, self.is_previows_music = False, None, False, False
         self.tr, self.done, self.logs = get_i18n().for_locale("pt-BR"), [], []
         self.controller_link, self.static, self.text_channel, self.has_thread = "", False, None, False
-        self._session_resuming = False
+        self._session_resuming, self._erasure_unsaved = False, False
         self.update_stage_topic, self.process_rpc, self.update_message = AsyncMock(), AsyncMock(), AsyncMock()
         for name, value in state.items():
             setattr(self, name, value)

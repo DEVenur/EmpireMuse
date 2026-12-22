@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from empiremuse.i18n.service import get_i18n
+from empiremuse.utils.erasure import ErasureTombstones
 
 pytestmark = pytest.mark.regression
 
@@ -227,6 +228,8 @@ class TestStartBot:
             killing_state=False,
             failed_bots={},
             bots=[],
+            get_all_bots=lambda: [],
+            erasure_tombstones=ErasureTombstones(),
             shutdown=AsyncMock(),
             check_pool_ready=AsyncMock(),
         )

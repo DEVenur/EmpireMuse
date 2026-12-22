@@ -88,6 +88,9 @@ class ErasureTombstones:
         self._ended_ms: dict[
             int, int
         ] = {}  # a hora de parede do fim do apagamento, a que a passada 2 compara com ``created_at``
+        # S-56: quem foi apagado desde a subida, sem prazo, até a retomada das sessões de TODOS os bots acabar (``None`` depois)
+        self._boot_erased: Optional[set[int]] = set()
+        self._resumes = 0  # retomadas de player em andamento
 
     def now(self) -> float:
         return self._clock()
@@ -102,14 +105,35 @@ class ErasureTombstones:
         ended = self._ended_ms.get(int(user_id))
         return wall_ms if ended is None else max(wall_ms, ended + 1)
 
-    def erased_after(self, user_id: int, read_at: float) -> bool:
-        """Houve apagamento desta pessoa depois de ``read_at`` (sem a regra da idade de ``stale``)."""
-        erased_at = self._erased_at.get(int(user_id))
-        return erased_at is not None and erased_at >= read_at
-
     def mark(self, user_id: int) -> None:
         self.prune()
         self._erased_at[int(user_id)] = self._clock()
+        if self._boot_erased is not None:
+            self._boot_erased.add(int(user_id))
+
+    def erased_for_resume(self, user_id: int) -> bool:
+        """A retomada marca o que a sessão gravada trouxe desta pessoa: apagada desde a subida (enquanto há retomada por acabar) ou com
+        sepultura viva, seja qual for a hora da leitura (as sepulturas são do processo: toda sessão ainda não retomada é mais velha)."""
+        user_id = int(user_id)
+        if self._boot_erased is not None and user_id in self._boot_erased:
+            return True
+        erased_at = self._erased_at.get(user_id)
+        return erased_at is not None and self._clock() - erased_at < self._ttl
+
+    @property
+    def boot_erased(self) -> frozenset[int]:
+        return frozenset(self._boot_erased or ())
+
+    def resume_started(self) -> None:
+        self._resumes += 1
+
+    def resume_ended(self) -> None:
+        self._resumes = max(0, self._resumes - 1)
+
+    def end_boot(self) -> None:
+        """Toda retomada de todos os bots acabou: o conjunto da subida sai (sem efeito se ainda há uma em andamento)."""
+        if self._resumes == 0:
+            self._boot_erased = None
 
     def stale(self, user_id: int, read_at: Optional[float]) -> bool:
         """``read_is_stale``: houve apagamento depois da leitura OU a leitura tem ``ttl_s`` ou mais de idade (com ou sem sepultura).
@@ -130,6 +154,12 @@ class ErasureTombstones:
             del self._erased_at[user_id]
         for user_id in [uid for uid in self._ended_ms if uid not in self._erased_at]:
             del self._ended_ms[user_id]
+
+
+def settle_boot_erasures(pool: Any) -> None:
+    """Solta os ids apagados desde a subida quando todo bot do pool já retomou as sessões e nenhuma retomada de player está pendente."""
+    if all(getattr(bot, "player_resumed", False) for bot in pool.get_all_bots()):
+        pool.erasure_tombstones.end_boot()
 
 
 @dataclass(frozen=True)

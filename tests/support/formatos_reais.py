@@ -11,6 +11,7 @@ from collections import deque
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+from empiremuse.utils.erasure import ErasureTombstones
 from empiremuse.cogs.player_resume import PlayerSession
 from empiremuse.utils.client import BotPool
 from empiremuse.utils.music.models import LavalinkPlaylist, LavalinkTrack, PartialTrack
@@ -240,6 +241,7 @@ def cog_de_sessoes(*, mongo: MongoEmMemoria | None = None, **config) -> PlayerSe
             default_skin="muse_text",  # a retomada recua para o padrão quando a skin gravada é o "default" antigo (Q1)
             default_static_skin="muse_text",
             process_track_cls=lambda *args, **kwargs: BotPool.process_track_cls(None, *args, **kwargs),
+            erasure_tombstones=ErasureTombstones(),
         ),
     )
     return cog

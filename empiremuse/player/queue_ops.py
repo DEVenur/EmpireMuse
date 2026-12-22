@@ -315,7 +315,11 @@ class QueueOps:
                 undo = getattr(player, "queue_undo", None)
                 if undo is not None and (undo.user_id == user_id or any(t.requester == user_id for _, t in undo.taken)):
                     player.queue_undo = None
-                if player.forget_person(user_id) and not getattr(player, "_session_resuming", False):
+                if not player.forget_person(user_id):
+                    continue
+                if getattr(player, "_session_resuming", False):
+                    player._erasure_unsaved = True  # gravada quando a retomada acaba (``end_session_resume``)
+                else:
                     _save_now(
                         bot, player
                     )  # a marca vai à sessão já: uma queda antes do salvamento periódico não a perde
