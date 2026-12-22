@@ -443,3 +443,23 @@ async def test_accepting_promotes_and_tells_the_call(monkeypatch):
     assert world.player.dj == {1}
     player, _, user, voice_id = told.await_args.args
     assert (player, user.id, voice_id) == (world.player, 1, world.channel.id)
+
+
+@pytest.mark.regression
+async def test_explicit_zero_survives_a_skip_that_loses_quorum():
+    from empiremuse.player.results import Actor, Voted
+
+    world = World(people=3, requester=9)
+    world.player.current.info["extra"]["track_loops"] = 3
+    world.player.current.thumb = ""
+    await world.do.vote_skip(Actor(1, guild_id=1))
+
+    async def change_repeat(_):
+        inter = click(world, 1, disnake.ApplicationCommandInteraction)
+        await Music.loop_amount.callback(world.cog(Music), inter, value=0)
+        world.join(4)
+        world.join(5)
+
+    result = await world.do.vote_skip(Actor(2, guild_id=1), announce=change_repeat)
+    assert isinstance(result, Voted) and not result.passed
+    assert world.player.current.info["extra"]["track_loops"] == 0

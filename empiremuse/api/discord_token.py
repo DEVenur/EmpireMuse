@@ -67,13 +67,24 @@ def pending_revocations() -> frozenset[asyncio.Task[None]]:
 
 async def close_revocations(wait_s: float = REVOKE_CLOSE_WAIT_S) -> None:
     """No encerramento: espera um pouco as revogações em curso e cancela o que sobrar."""
-    if not _revocations:
-        return
-    _, late = await asyncio.wait(set(_revocations), timeout=wait_s)
-    for task in late:
-        task.cancel()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_s
+    while pending := {task for task in _revocations if not task.done()}:
+        # Outro login pode terminar durante a espera. Todos dividem o mesmo prazo.
+        await asyncio.wait(pending, timeout=max(0, deadline - loop.time()))
+        if loop.time() >= deadline:
+            break
+
+    late = {task for task in _revocations if not task.done()}
     if late:
-        await asyncio.gather(*late, return_exceptions=True)
+        for task in late:
+            task.cancel()
+        # Dá ao cancelamento uma volta do loop, sem reabrir o prazo nem esperar indefinidamente.
+        await asyncio.wait(late, timeout=0)
+        for task in _revocations - late:
+            if not task.done():
+                task.cancel()
+                late.add(task)
         logger.warning("API do painel externo: %d token(s) do Discord sem revogar no encerramento", len(late))
 
 

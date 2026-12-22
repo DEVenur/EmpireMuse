@@ -459,3 +459,30 @@ class MemberGuildsAtLoginTest(ApiTestCase):
 
         assert self.session_of(renewed["session_token"]).member_guild_ids == frozenset()
         assert legacy.member_guild_ids == frozenset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_login_finishing_during_shutdown_does_not_leave_a_revocation(caplog):
+    from unittest.mock import AsyncMock
+
+    blocked = asyncio.Event()
+    second = SimpleNamespace(exchange_code=AsyncMock(return_value=ACCESS_TOKEN))
+
+    async def wait_for_discord(_):
+        await blocked.wait()
+
+    second.revoke = wait_for_discord
+
+    async def finish_login(_):
+        await discord_token.read_with_code(second, CODE, VERIFIER, AsyncMock())
+
+    first = SimpleNamespace(exchange_code=AsyncMock(return_value=ACCESS_TOKEN), revoke=finish_login)
+    await discord_token.read_with_code(first, CODE, VERIFIER, AsyncMock())
+    try:
+        await discord_token.close_revocations(wait_s=0)
+        assert not discord_token.pending_revocations()
+        assert "1 token(s)" in caplog.text and ACCESS_TOKEN not in caplog.text
+    finally:
+        blocked.set()
+        await discord_token.close_revocations()

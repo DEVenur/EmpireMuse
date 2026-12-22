@@ -34,7 +34,6 @@ from empiremuse.utils.music.models.helpers import (
     TITLE_MATCH_THRESHOLD,
     exclude_tags,
     logger,
-    rejoin,
 )
 
 
@@ -47,7 +46,7 @@ async def _pn_pre_checks(self, req):
 
     if not self.guild.me.voice:
         if self.last_channel:
-            await rejoin(self, self.last_channel.id)
+            await self.connect(self.last_channel.id)
         else:
             return True
 

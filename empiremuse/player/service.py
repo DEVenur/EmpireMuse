@@ -144,6 +144,7 @@ class Ctx:
     radio_epoch: int  # a rádio de quando a ação foi aceita: duas rádios ainda sem música têm o mesmo ``track_id``
     # algo no player mudou (a fila, a rádio, um voto): quem ouve as mudanças é avisado, também se o resto falhou ou foi recusado
     acted: bool = False
+    dj_granted: bool = False
     fields: dict[str, Any] = field(default_factory=dict)
     take_back: Optional[Callable[[], None]] = None  # tira da fila o que este pedido pôs, se o bot não entrar na call
 
@@ -389,17 +390,19 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
                 ctx.acted = ctx.acted or refused is None
             if refused is None and promote:
                 player = ctx.player
-                add_dj(player, ctx.actor.user_id, bot_channel(player.bot, player.guild_id) or player.last_channel)
+                ctx.dj_granted = add_dj(
+                    player, ctx.actor.user_id, bot_channel(player.bot, player.guild_id) or player.last_channel
+                )
         return refused
 
     async def _commit(self, ctx: Ctx, announce: Announce, effect: Effect, *, promote: bool = False) -> Result:
         """A ação foi aceita: só depois de feita quem agiu numa call sem DJ entra em ``player.dj`` (ler nunca promove)."""
         if refused := await self._admit(ctx):
             return refused
-        answer = self._done(ctx, dj_granted=promote)
+        answer = self._done(ctx)
         if refused := await self._answer_then(ctx, announce, answer, effect, promote=promote):
             return refused
-        return self._done(ctx, dj_granted=promote)
+        return self._done(ctx, dj_granted=ctx.dj_granted)
 
     async def _dj_rule(self, ctx: Ctx, announce: Announce, effect: Effect, *, may_promote: bool = True) -> Result:
         power = control_power(ctx.standing, call_has_dj=ctx.has_dj)

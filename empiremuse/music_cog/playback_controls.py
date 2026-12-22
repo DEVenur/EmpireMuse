@@ -432,6 +432,8 @@ class PlaybackControlsMixin:
 
         if player.current.info["extra"].get("track_loops") == value:
             drop_dj(inter)  # a repetição já era esta
+        # Até um zero igual ao provisório da votação é uma escolha explícita.
+        player.repeat_revision = getattr(player, "repeat_revision", 0) + 1
         player.current.info["extra"]["track_loops"] = value
 
         txt = [

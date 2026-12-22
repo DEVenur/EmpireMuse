@@ -294,3 +294,11 @@ async def test_promoting_with_a_full_dj_list_drops_who_left_and_stays_within_the
     world.player.dj.update(range(1000, 1000 + MAX_DJ))
     assert (await world.do.pause(ME)).dj_granted
     assert world.player.dj == {1}
+
+
+@pytest.mark.regression
+async def test_failed_promotion_is_not_reported_as_granted(monkeypatch):
+    world = World(people=1, requester=9)
+    monkeypatch.setattr(service_module, "add_dj", lambda *_: False)
+    result = await world.do.pause(ME)
+    assert isinstance(result, Done) and not result.dj_granted and not world.player.dj

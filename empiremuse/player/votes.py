@@ -41,6 +41,7 @@ def repeat_undo(player: Any, track_id: str) -> Callable[[], None]:
     track = player.current
     if track is None or track.unique_id != track_id:
         return lambda: None
+    revision = getattr(player, "repeat_revision", 0)
     looping, loops = player.loop == "current", track.info["extra"].get("track_loops", 0)
 
     def undo() -> None:
@@ -48,7 +49,7 @@ def repeat_undo(player: Any, track_id: str) -> Callable[[], None]:
             return
         if looping and player.loop is False:
             player.loop = "current"
-        if loops and not track.info["extra"].get("track_loops"):
+        if loops and revision == getattr(player, "repeat_revision", 0) and not track.info["extra"].get("track_loops"):
             track.info["extra"]["track_loops"] = loops
 
     return undo

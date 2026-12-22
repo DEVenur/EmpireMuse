@@ -101,6 +101,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- O encerramento inclui revogações de login iniciadas durante a espera. O player só confirma promoções a DJ efetivadas, respeita o zero de `/loop_amount` quando o voto perde quórum e preserva a fila se a reconexão falhar. Na rádio, conexões descartadas deixam a saída ativa intacta.
 - Painel ao vivo: pedidos de abertura recusados (sessão encerrada ou pessoa banida) não gastam mais os da conexão nem a derrubam para todos.
 - Parada ou reinício do bot (SIGTERM): as revogações de token do Discord em curso ganham o mesmo encerramento do Ctrl-C, e o que ficar sem revogar aparece no log.
 - Apagar meus dados: uma exclusão feita enquanto o bot muda as sessões do player de armazenamento também marca a cópia nova.

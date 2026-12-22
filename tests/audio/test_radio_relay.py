@@ -4,7 +4,7 @@ estação conferida, por um token, um consumidor por vez. As estações ficam em
 import asyncio
 import socket
 from contextlib import asynccontextmanager
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -1252,3 +1252,23 @@ async def test_a_token_expired_unclaimed_is_refused_when_the_node_arrives():
         r.register(station.url, codec="MP3", bitrate=128)  # o vencimento roda no registro seguinte
         got_head, got_body = await fetch(r, token)
     assert got_head == b"" and got_body == b"" and station.connections == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_evicted_reader_cannot_claim_a_valid_request():
+    r = RadioRelay(resolve=to_loopback, public=lambda address: True, max_sockets=1)
+    token = r.register("http://radio.example:8000/live", codec="MP3", bitrate=128)
+    writer = MagicMock()
+    r._find(token).busy = True
+    r._take_over = AsyncMock(return_value=False)
+    writer.is_closing.side_effect = lambda: writer.close.called
+
+    async def read_line():
+        incoming = asyncio.StreamReader()
+        incoming.feed_eof()
+        await r._handle(incoming, MagicMock())
+        return f"GET /r/{token} HTTP/1.0\r\n".encode()
+
+    await r._handle(MagicMock(readline=read_line), writer)
+    r._take_over.assert_not_awaited()

@@ -308,6 +308,8 @@ class RadioRelay:
         self._pending[writer] = None
         try:
             line = await asyncio.wait_for(reader.readline(), REQUEST_TIMEOUT_S)
+            if writer not in self._pending or writer.is_closing():
+                return  # a conexão expulsa não pode tomar a saída de quem ainda toca
         except TimeoutError, ValueError:
             return
         finally:
