@@ -13,6 +13,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from empiremuse.rules.erasure import (
@@ -22,6 +23,7 @@ from empiremuse.rules.erasure import (
     ERASE_TOMBSTONE_S,
     INTERNAL_KEY,
     MEMORY_KEY,
+    PLAYER_SESSIONS_KEY,
     RATE_WINDOW_S,
     SAVED_QUEUE_KEY,
     STORES,
@@ -40,6 +42,7 @@ from empiremuse.rules.erasure import (
     resurrected_paths,
     written_before,
 )
+from empiremuse.utils.music import session_store
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.utils.db import stored_rev
 from empiremuse.utils.music.audio_sources import spotify_profile
@@ -290,6 +293,7 @@ class ErasureService:
             step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
             results = {store.key: await self._verify_store(store, user_id, step3[store.key]) for store in STORES}
             results[SAVED_QUEUE_KEY] = await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY])
+            results[PLAYER_SESSIONS_KEY] = await self._mark_stored_sessions(user_id)
             if not snapshot.ok:  # sem as impressões a passada 2 não confere ``users``: não dá para garantir o resultado
                 results[USERS.key] = StoreResult(results[USERS.key].count, ok=False)
             self.tombstones.mark(user_id)  # passo 5: ``erased_at`` passa a ser o FIM da exclusão
@@ -495,6 +499,38 @@ class ErasureService:
             logger.warning("Apagamento: falha em %s na passada 1 (%s)", SAVED_QUEUE_KEY, type(exc).__name__)
             return StoreResult(count, ok=False)
         return StoreResult(count)
+
+    # ------------------------------------------------------------------ sessões do player gravadas (S-59)
+
+    async def _mark_stored_sessions(self, user_id: int) -> StoreResult:
+        """As faixas dele nas sessões gravadas ganham a marca (também as que a subida não retomou): os arquivos de todo bot com pasta no
+        disco, esteja no pool ou não, e a cópia no MongoDB dos bots do pool. Um bot que falhou ao subir não tem banco conhecido: com sessões
+        no MongoDB o passo fica parcial (S-63). Falha de um bot vira ``ok=False``; os outros seguem."""
+        # importação tardia: o cog importa o cliente do bot
+        from empiremuse.cogs.player_resume import forget_in_local_sessions, forget_in_mongo_sessions
+
+        count, ok = 0, True
+        try:
+            on_disk = await asyncio.get_running_loop().run_in_executor(None, session_store.stored_bot_ids)
+        except OSError as exc:
+            logger.warning("Apagamento: falha em %s no passo 3 (%s)", PLAYER_SESSIONS_KEY, type(exc).__name__)
+            on_disk, ok = [], False
+        jobs = [partial(forget_in_local_sessions, bot_id, user_id) for bot_id in on_disk]
+        jobs += [
+            partial(forget_in_mongo_sessions, bot, user_id)
+            for bot in self.pool.get_all_bots()
+            if bot.config.get("MONGO")
+        ]
+        for job in jobs:
+            try:
+                count += await job()
+            except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
+                logger.warning("Apagamento: falha em %s no passo 3 (%s)", PLAYER_SESSIONS_KEY, type(exc).__name__)
+                ok = False
+        if getattr(self.pool, "failed_bots", None) and (getattr(self.pool, "config", None) or {}).get("MONGO"):
+            logger.warning("Apagamento: %s parcial no passo 3 (bot sem subir)", PLAYER_SESSIONS_KEY)
+            ok = False
+        return StoreResult(count, ok)
 
     # ------------------------------------------------------------------ auditoria
 

@@ -82,6 +82,7 @@ STORES: tuple[StoreRef, ...] = (
 )
 MEMORY_KEY = "memory"
 SAVED_QUEUE_KEY = "saved_queue"  # arquivo, fora de STORES (§2 linha 23)
+PLAYER_SESSIONS_KEY = "player_sessions"  # a marca nas sessões do player gravadas (S-59), fora de STORES
 INTERNAL_KEY = "internal"  # erro inesperado em algum passo (nunca texto da exceção)
 
 
