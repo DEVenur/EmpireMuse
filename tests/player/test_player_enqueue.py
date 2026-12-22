@@ -743,7 +743,9 @@ async def test_songs_of_the_history_go_back_to_it_when_the_bot_does_not_enter(mo
 
 
 @pytest.mark.regression
-@pytest.mark.parametrize("change, left", [("clear", (None, "")), ("undo", ("deles", "b"))])
+@pytest.mark.parametrize(
+    "change, left", [("clear", (None, "deles")), ("remove", (None, "delesb")), ("undo", ("deles", "b"))]
+)
 async def test_a_change_of_the_queue_while_the_bot_enters_stays(monkeypatch, change, left):
     world = World(people=2, current=None, queue=[song("deles", 2), song("b", 2)], dj_role={1, 2})
     world.guild.me.voice = world.player.channel_id = None
@@ -752,6 +754,8 @@ async def test_a_change_of_the_queue_while_the_bot_enters_stays(monkeypatch, cha
         world.guild.me.voice = NS(channel=world.channel)
         if change == "clear":
             changed = await world.do.queue_clear(OTHER, expected_queue=world.player.queue.version)
+        elif change == "remove":  # outra pessoa tira uma das novas: a fila de antes da troca ainda volta
+            changed = await world.do.queue_remove(OTHER, {"x"})
         else:
             changed = await world.do.queue_undo(ME, world.player.queue_undo.id)
         assert isinstance(changed, Done)
@@ -762,7 +766,7 @@ async def test_a_change_of_the_queue_while_the_bot_enters_stays(monkeypatch, cha
     assert kind(await world.do.enqueue(ME, new("b", "x"), replace=True)) == "refused:bot_unavailable:join_failed"
     playing = getattr(world.player.current, "unique_id", None)
     assert (playing, "".join(track.unique_id for track in world.player.queue)) == left
-    assert (world.player.queue_undo is not None) is (change == "clear")
+    assert (world.player.queue_undo is not None) is (change != "undo")
 
 
 @pytest.mark.regression

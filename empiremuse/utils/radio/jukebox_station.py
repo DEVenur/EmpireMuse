@@ -12,6 +12,7 @@ o lock preso: ela vem depois da porta, fora do lock, e o efeito volta a ele com 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 from enum import Enum
@@ -353,7 +354,13 @@ class JukeboxStationMixin:
         self._drop_vote(player)
         from_radio = player.radio_mode is not None
         if from_radio:
-            await self._leave(player)  # R → S: a rádio acaba agora (revoga a ficha)
+            try:
+                await self._leave(player)  # R → S: a rádio acaba agora (revoga a ficha)
+            except asyncio.CancelledError:
+                await self._stop_live(
+                    player
+                )  # fora de R e sem estação: o ao vivo não fica tocando sozinho; o epoch já subiu
+                raise
         if player.is_closing:
             # destruído durante os awaits: ``forget`` já rodou e não veria a estação nova
             raise Refused("jukebox.radio.player_closed")

@@ -65,9 +65,9 @@ logger = logging.getLogger(__name__)
 
 LOCK_WAIT_S = 2.0
 BUCKETS = {
-    "end": (4, 13),
-    "pause": (2, 7),
-    "seek": (2, 10),
+    "end": (6, 12),  # pular algumas seguidas é uso normal; vários cliques rápidos ainda param aqui
+    "pause": (4, 8),  # pausar e voltar duas vezes seguidas
+    "seek": (4, 10),
     "loop": (3, 5),
     "autoplay": (2, 15),
     "queue": (2, 15),

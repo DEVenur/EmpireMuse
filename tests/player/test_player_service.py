@@ -211,11 +211,11 @@ async def test_an_expectation_that_failed_does_nothing():
 
 @pytest.mark.critical
 async def test_the_shared_bucket_counts_skip_jump_and_back_together():
-    world = World(people=1, requester=1, queue=[song(str(i)) for i in range(8)], dj_role={1})
-    results = [await world.do.skip(ME) for _ in range(4)]
+    world = World(people=1, requester=1, queue=[song(str(i)) for i in range(10)], dj_role={1})
+    results = [await world.do.skip(ME) for _ in range(6)]
     assert all(isinstance(r, Done) for r in results)
     assert kind(await world.do.back(ME)) == "refused:cooldown"
-    world.now += 13
+    world.now += 12
     assert isinstance(await world.do.back(ME), Done)
 
 
@@ -261,3 +261,11 @@ async def test_remove_dj_takes_the_person_out_of_both_lists():
     assert isinstance(await world.service.name_dj(ME, 3, add=False), Done)
     assert world.player.named_dj == set() and world.player.dj == {2}
     assert kind(await world.service.name_dj(ME, 3, add=False)) == "refused:unchanged:not_named"
+
+
+@pytest.mark.regression
+async def test_pausing_and_resuming_twice_in_a_row_is_normal_use():
+    """Achado ao vivo: dois cliques rápidos no player davam 429; pausar e voltar duas vezes seguidas ainda é uso normal."""
+    world = World(people=1, requester=1)
+    results = [await action(ME) for action in (world.do.pause, world.do.resume) * 2]
+    assert all(isinstance(r, Done) for r in results), [kind(r) for r in results]
