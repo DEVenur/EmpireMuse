@@ -3510,6 +3510,44 @@ paths:
           $ref: "#/components/responses/Unexpected"
         "503":
           $ref: "#/components/responses/NotReady"
+  /api/v1/player/recent:
+    get:
+      tags:
+        - Descobrir
+      operationId: getPlayerRecent
+      summary: O que a call ouviu há pouco
+      description: |
+        Só existe com `player-discover` em `/meta.features` (`PLAYER_DISCOVER`). Aceita a sessão do painel e a da Activity. As últimas músicas que o player da call da pessoa tocou (até 10), da mais nova para a mais antiga, cada uma uma vez; sem rádio ao vivo, sem as do autoplay e sem dizer quem pediu. A call é a em que os gateways veem a pessoa, como em `GET /player`: fora dela, ou sem player, `items` vem vazio.
+
+        Cada pedido dá um `ref` novo a cada música, de quem pediu, por 15 minutos: serve para a capa (`r/<ref>`), para `/player/queue` e para guardar numa playlist. As listas da home dividem o limite de 30 pedidos por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+      responses:
+        "200":
+          description: As músicas, da mais nova para a mais antiga.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerRecent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
   /api/v1/discover/top:
     get:
       tags:
@@ -7757,6 +7795,12 @@ components:
         autoplay: {type: boolean}
         url: {type: [string, "null"]}
         ref: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+    PlayerRecent:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/PlayerFoundSong"}}
     DiscoverTop:
       type: object
       additionalProperties: false
