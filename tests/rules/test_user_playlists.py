@@ -17,6 +17,7 @@ from empiremuse.rules.user_playlists import (
     Remove,
     Rename,
     apply_ops,
+    clean_description,
     clean_name,
     copy_name,
     favorites_from_doc,
@@ -235,3 +236,11 @@ def test_the_document_goes_and_comes_back_and_what_is_broken_in_it_is_left_out()
 )
 def test_the_limits_stay_inside_what_the_database_takes(config, limits):
     assert limits_of(config) == limits
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("  <b>\x00a\u202e ", "<b> a"), ("🎵" * 160, "🎵" * 160), ("a" * 161, None), (None, None), ("", "")],
+)
+def test_playlist_description(raw, expected):
+    assert clean_description(raw) == expected

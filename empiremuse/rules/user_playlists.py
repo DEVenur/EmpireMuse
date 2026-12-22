@@ -55,6 +55,7 @@ class Playlist:
     rev: int  # 0: as favoritas antes da primeira estrela, que não estão no banco
     created_at: int  # epoch em milissegundos, como ``updated_at``
     updated_at: int
+    description: str = ""
 
     @property
     def favorites(self) -> bool:
@@ -71,6 +72,7 @@ class Limits(NamedTuple):
 
 class Rename(NamedTuple):
     name: str
+    description: Optional[str] = None
 
 
 class Add(NamedTuple):
@@ -149,6 +151,11 @@ def limits_of(config: Mapping[str, Any]) -> Limits:
     )
 
 
+def clean_description(raw: Any) -> Optional[str]:
+    """Texto simples. A string vazia apaga a descrição."""
+    return visible_text(raw) if isinstance(raw, str) and len(raw) <= 160 else None
+
+
 def clean_name(raw: Any) -> Optional[str]:
     """O nome só com o que aparece, ou ``None`` se o que sobra não tem de 2 a 50 caracteres."""
     if not isinstance(raw, str) or len(raw) > 4 * NAME_MAX:
@@ -214,7 +221,13 @@ def from_doc(doc: Any) -> Optional[Playlist]:
     created = _instant(doc.get("created_at")) or 0
     name = fit_name(doc.get("name"), "Playlist")
     return Playlist(
-        doc["_id"], name, tuple(items.values()), doc["rev"], created, _instant(doc.get("updated_at")) or created
+        doc["_id"],
+        name,
+        tuple(items.values()),
+        doc["rev"],
+        created,
+        _instant(doc.get("updated_at")) or created,
+        clean_description(doc.get("description")) or "",
     )
 
 
@@ -242,6 +255,7 @@ def to_doc(playlist: Playlist, owner: str) -> dict[str, Any]:
         "_id": favorites_key(owner) if playlist.favorites else playlist.id,
         "owner": owner,
         "name": playlist.name,
+        "description": playlist.description,
         "items": items,
         "rev": playlist.rev,
         "created_at": playlist.created_at,
@@ -302,11 +316,14 @@ def apply_ops(playlist: Playlist, ops: Sequence[Op], limit: int) -> Changed:
     O limite vale para o resultado de cada ``Add``: quem já está acima dele (a configuração baixou) só não acrescenta. Nas favoritas, pôr
     a música que já está nelas não muda nada.
     """
+    description = playlist.description
     name, items, removed = playlist.name, list(playlist.items), []
     links = {item.item_id: song_link(item) for item in items} if playlist.favorites else {}
     for op in ops:
         if isinstance(op, Rename):
             name = op.name
+            if op.description is not None:
+                description = op.description
         elif isinstance(op, Add):
             link = song_link(op.item) if playlist.favorites else None
             if link is not None and link in links.values():
@@ -317,7 +334,7 @@ def apply_ops(playlist: Playlist, ops: Sequence[Op], limit: int) -> Changed:
             links.pop(op.item_id, None)
         else:
             _move(items, op)
-    return Changed(replace(playlist, name=name, items=tuple(items)), tuple(removed))
+    return Changed(replace(playlist, name=name, description=description, items=tuple(items)), tuple(removed))
 
 
 def star_ops(favorites: Playlist, item: Item, on: bool) -> list[Op]:

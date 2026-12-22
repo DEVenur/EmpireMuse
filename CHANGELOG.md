@@ -8,6 +8,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Adicionado
+- Playlists pessoais (T-1212): descrição opcional de até 160 caracteres na criação, edição, leitura, cópia e exportação.
 - API para painéis externos, silenciar (T-1211): a ação `volume` aceita `0`, que silencia o som na call, com a mesma regra de DJ do volume; de 1 a 4 e acima de 150 continuam recusados. O comando `/volume` segue de 5 a 150.
 - API para painéis externos: `GET /api/v1/player/recent` devolve as últimas músicas (até 10) que o player da call da pessoa tocou, sem quem pediu; só quem está na call vê. Só com `PLAYER_DISCOVER`.
 - Autoplay, o gosto da call (S15) ganha uma chave, `GROUP_TASTE`, desligada por padrão até a Política de Privacidade falar dele. Desligada, a memória do player não guarda quem pediu cada música e a próxima parte só das músicas que tocaram na call; ligada, é como antes.

@@ -15,6 +15,7 @@ from empiremuse.rules.user_playlists import (
     Move,
     Remove,
     Rename,
+    clean_description,
     clean_name,
     is_id,
     is_playlist_id,
@@ -78,7 +79,7 @@ def _is_name(value: Any) -> bool:
 
 
 def _rename(args: Mapping[str, Any]) -> Rename:
-    return Rename(clean_name(args["name"]) or "")
+    return Rename(clean_name(args["name"]) or "", clean_description(args.get("description")))
 
 
 def _is_place(value: Any) -> bool:
@@ -119,7 +120,7 @@ def _song(args: Mapping[str, Any]) -> Song:
     return BySaved(args["from"]["playlist_id"], args["from"]["item_id"])
 
 
-CREATE = Schema({"name": _is_name}, {})
+CREATE = Schema({"name": _is_name}, {"description": lambda value: clean_description(value) is not None})
 STAR = Schema({"on": lambda value: isinstance(value, bool)}, SONG)
 HAS_ITEM = Schema({}, SONG)
 CHECK = Schema({}, {"track_ids": _ids(is_ref, 0, MAX_TRACK_IDS), "refs": _ids(is_ref, 0, MAX_REFS)})
@@ -138,8 +139,8 @@ OPS: dict[str, tuple[Schema, Callable[[Mapping[str, Any]], Asked]]] = {
 }
 
 
-def parse_name(body: Mapping[str, Any]) -> str:
-    return clean_name(checked(body, CREATE)["name"]) or ""
+def parse_create(body: Mapping[str, Any]) -> Rename:
+    return _rename(checked(body, CREATE))
 
 
 def parse_rev(body: Mapping[str, Any]) -> int:
