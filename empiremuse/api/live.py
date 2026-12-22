@@ -243,8 +243,7 @@ class LiveLink:
             return
         session_id = session_hash(token) if is_session_token(token) else ""
         session = self._session(session_id)
-        if session is None:
-            self._used.add(sub)
+        if session is None:  # o id não é gasto: sem sessão não há de quem descontar, e nada abriu
             self._notice(sub, type="detached", reason="session_ended")
             return
         user_id = int(session.user.id)
@@ -263,9 +262,9 @@ class LiveLink:
             activity.recheck_soon(session_id, session)  # a aba já abre; quem saiu da instância é tirado em seguida
 
     def _notice(self, sub: str, **message: Any) -> None:
-        self._notices.append({"to": [sub], **message})
-        if len(self._notices) > MAX_SUBSCRIPTIONS:
-            self.stop()
+        """Aviso de recusa. Com a fila cheia ele é descartado: as recusas de um nunca derrubam a conexão de todos."""
+        if len(self._notices) < MAX_SUBSCRIPTIONS:
+            self._notices.append({"to": [sub], **message})
 
     # ------------------------------------------------------------------ conferências
 
@@ -352,7 +351,9 @@ class LiveLink:
             feed.failed = error is not None
 
     async def _housekeeping(self) -> None:
-        while self._notices:
+        for _ in range(
+            len(self._notices)
+        ):  # o que chegar durante os envios fica para a próxima: os players não esperam
             await self._deliver(dumps(self._notices.pop(0)))
         if self._pong_due:
             self._pong_due = False

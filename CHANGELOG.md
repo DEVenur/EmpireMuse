@@ -101,6 +101,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Painel ao vivo: pedidos de abertura recusados (sessão encerrada ou pessoa banida) não gastam mais os da conexão nem a derrubam para todos.
+- Parada ou reinício do bot (SIGTERM): as revogações de token do Discord em curso ganham o mesmo encerramento do Ctrl-C, e o que ficar sem revogar aparece no log.
 - Apagar meus dados: uma exclusão feita enquanto o bot muda as sessões do player de armazenamento também marca a cópia nova.
 - Apagar meus dados: um bot que não consegue retomar sessões ao subir não faz mais os pedidos de exclusão ficarem na memória até o reinício.
 - Sessões do player: uma falha de gravação depois de um cancelamento agora aparece no log, e a recarga do módulo não deixa duas gravações do mesmo servidor correrem juntas.
