@@ -464,6 +464,18 @@ class TestEntrance:
                 w.close()
         assert data == b"" and MAX_SOCKETS == 64
 
+    @pytest.mark.regression
+    @pytest.mark.asyncio
+    async def test_connections_that_never_send_the_request_do_not_lock_the_others_out(self):
+        async with relay(max_sockets=3) as r:
+            held = [await asyncio.open_connection("127.0.0.1", r.port) for _ in range(4)]
+
+            # com o teto cheio de conexões caladas, a mais antiga sai para a nova entrar (bem antes do prazo da linha de pedido)
+            assert await asyncio.wait_for(held[0][0].read(), 1) == b""
+
+            for _, writer in held:
+                writer.close()
+
     @pytest.mark.asyncio
     async def test_the_socket_cap_warns_once_a_minute_with_the_count(self, caplog):
         clock = FakeClock()

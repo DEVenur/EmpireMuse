@@ -1687,6 +1687,7 @@ class BotCore(commands.AutoShardedBot):
         self.appinfo: Optional[disnake.AppInfo] = None
         self.bot_ready = False
         self._shards_up: set[int] = set()  # lido por ``gateway_up``
+        self._shards_connecting: set[int] = set()  # caíram e ainda esperam o READY ou o RESUMED
         self.uptime = disnake.utils.utcnow()
         self.env_owner_ids = set()
         self.dm_cooldown = commands.CooldownMapping.from_cooldown(rate=2, per=30, type=commands.BucketType.member)
@@ -1727,18 +1728,27 @@ class BotCore(commands.AutoShardedBot):
             if (gid == only if only is not None else (gid >> 22) % shards == shard_id)
         )
 
+    async def on_shard_connect(self, shard_id: int):  # o READY, antes da espera dos servidores
+        self._shards_connecting.discard(shard_id)
+
     async def on_shard_ready(self, shard_id: int):
+        self._shards_connecting.discard(shard_id)
         await self._shard_is_up(shard_id)
 
     async def on_shard_resumed(self, shard_id: int):
+        self._shards_connecting.discard(shard_id)
         await self._shard_is_up(shard_id)
 
     async def on_shard_disconnect(self, shard_id: int):
         self._shards_up.discard(shard_id)
+        self._shards_connecting.add(shard_id)
 
     async def _guild_arrived(self, guild: disnake.Guild) -> None:
         # o disnake só avisa ``shard_ready`` dos shards com servidores recebidos na espera do READY: um que chega depois prova que o shard
-        # está de pé, se a conexão ainda está aberta (o aviso pode vir atrasado, depois de uma queda)
+        # está de pé, se a conexão ainda está aberta (o aviso pode vir atrasado, depois de uma queda). Depois de uma queda a conexão nova já
+        # está aberta antes do READY ou do RESUMED: até um deles, nada prova que o shard voltou
+        if guild.shard_id in self._shards_connecting:
+            return
         shard = self.get_shard(guild.shard_id)
         if shard is not None and not shard.is_closed():
             await self._shard_is_up(guild.shard_id, guild.id)

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from empiremuse.rules.radio_shuffle import Track
+from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.music import jukebox_ui
 from empiremuse.utils.music.models import playback_steps
 from empiremuse.utils.radio.custom_source import FAIL_STREAK_MAX
@@ -552,3 +553,39 @@ async def test_the_server_radios_entry_refuses_without_premium_and_redraws_the_s
     inter.followup.send.assert_awaited_once_with("radio.refused.no_premium", ephemeral=True)
     inter.edit_original_message.assert_awaited_once()  # o select fixo volta (sem a entrada, com o premium perdido)
     hub.stations.list_for_guild.assert_not_awaited()
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_station_does_not_use_an_existing_player_whose_bot_left_the_call(world):
+    player = station_player(world, creator=10)
+    player.channel_id = world.channel.id
+    world.guild.me.voice = None
+    with pytest.raises(Refused) as refused:
+        await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert refused.value.key == "player.control.bot_unavailable" and player.station is None
+
+
+@pytest.mark.critical
+@pytest.mark.asyncio
+async def test_going_from_the_live_radio_to_a_station_clears_the_votes_of_the_radio(world):
+    world.add(member(11, world.channel))
+    world.add(member(12, world.channel))
+    player = await on_air(world)
+    player.station = None
+    resolving_player(player)
+    player.process_next = AsyncMock()
+    world.clock.t += 10
+    player.player_creator = 10
+    with pytest.raises(Refused):  # um membro só abre o voto para parar a rádio
+        await world.radio.leave(world.members[11], player)
+    await settle()
+    vote = player.radio_vote
+    assert vote is not None
+    player.votes = SongVotes(track_id="ao-vivo", closed=True)
+    key, _ = await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert key == "jukebox.station.started_now" and player.station.ref == ROCK
+    assert player.radio_vote is None and player.radio_mode is None and player.votes == SongVotes()
+    await settle()
+    vote.message.edit.assert_awaited()  # a mensagem do voto fecha
