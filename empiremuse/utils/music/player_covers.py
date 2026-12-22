@@ -45,6 +45,7 @@ WAIT_S = 8.0
 _LENGTH_BYTES = 4
 
 SHARE = 8  # das ``FLIGHTS_MAX``, quantas uma pessoa pede ao mesmo tempo
+REFUSED_HOSTS_MAX = 64  # quantos hosts recusados avisar no máximo
 
 Images = tuple[bytes, ...]
 Convert = Callable[[str, bytes], Awaitable[Images]]
@@ -132,6 +133,7 @@ class PlayerCovers:
         self._cache: LRUCache[bytes, Images] = LRUCache(CACHE_BYTES, getsizeof=lambda images: sum(map(len, images)))
         self._misses: TTLCache[bytes, bool] = TTLCache(COVER_FAILURE_ENTRIES, COVER_FAILURE_TTL_S, timer=clock)
         self._flights: dict[bytes, asyncio.Task[Optional[Images]]] = {}
+        self._refused: set[str] = set()  # hosts já avisados
         self._share: Counter[int] = Counter()  # quantas em voo cada pessoa pediu
         self._turns, self._one_conversion = Turns(FETCHES), asyncio.Lock()
 
@@ -144,6 +146,7 @@ class PlayerCovers:
         pediu não conta na parte de ``user_id``."""
         url = cover_url(raw)
         if url is None or not host_allowed(self._hosts, url.raw_host or ""):
+            self._refused_host(url)
             return Cover()
         key, at = cover_key(str(url)), SIDES.index(side)
         if (images := self._cache.get(key)) is not None:
@@ -164,6 +167,13 @@ class PlayerCovers:
             return Cover(pending=True)
         images = None if flight.cancelled() else flight.result()
         return Cover(images[at]) if images is not None else Cover()
+
+    def _refused_host(self, url: Optional[yarl.URL]) -> None:
+        """Avisa uma vez por host recusado, só o nome do host (nunca caminho ou query), para saber o que falta em ``COVER_HOSTS``."""
+        host = (url.raw_host or "") if url is not None else ""
+        if host and host not in self._refused and len(self._refused) < REFUSED_HOSTS_MAX:
+            self._refused.add(host)
+            logger.warning("Capa do player recusada pelo host %s", host)
 
     def _landed(self, key: bytes, user_id: int) -> None:
         self._flights.pop(key, None)

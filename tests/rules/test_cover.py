@@ -12,7 +12,8 @@ DEFAULT = parse_cover_hosts(DEFAULT_COVER_HOSTS)
 @pytest.mark.parametrize(
     "host",
     ["i.ytimg.com", "img.youtube.com", "i1.sndcdn.com", "i.scdn.co", "e-cdns-images.dzcdn.net", "is1-ssl.mzstatic.com",
-     "f4.bcbits.com", "static-cdn.jtvnw.net", "i.vimeocdn.com", "I.SCDN.CO", "i.scdn.co."],
+     "f4.bcbits.com", "static-cdn.jtvnw.net", "i.vimeocdn.com", "I.SCDN.CO", "i.scdn.co.",
+     "lh3.googleusercontent.com", "yt3.ggpht.com", "image-cdn-ak.spotifycdn.com"],
 )  # fmt: skip
 def test_the_default_list_accepts_the_known_cdns(host):
     assert host_allowed(DEFAULT, host)
@@ -21,7 +22,7 @@ def test_the_default_list_accepts_the_known_cdns(host):
 @pytest.mark.parametrize(
     "host",
     ["evil.example", "sndcdn.com", "a.b.sndcdn.com", "i.scdn.co.evil.example", "xi.scdn.co", "127.0.0.1", "::1", "",
-     "ytimg.com"],
+     "ytimg.com", "spotifycdn.com", "a.b.spotifycdn.com", "evil-spotifycdn.com", "lh4.googleusercontent.com"],
 )  # fmt: skip
 def test_the_default_list_refuses_everything_else(host):
     assert not host_allowed(DEFAULT, host)
