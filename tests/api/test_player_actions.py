@@ -189,11 +189,12 @@ class ActionsTest(PlayerWriteCase):
         self.enter(dj_role={ME})
         self.world.player.paused = False
         asyncio.run(self.world.do.pause(Actor(ME)))
-        self.act("resume", expected_track="atual")
+        for op in ("resume", "pause", "resume"):
+            assert self.act(op, expected_track="atual").code == 200
 
         response = self.act("pause", expected_track="atual")
 
-        assert (response.code, error_code(response), response.headers["Retry-After"]) == (429, "cooldown", "7")
+        assert (response.code, error_code(response), response.headers["Retry-After"]) == (429, "cooldown", "8")
 
     def test_a_votacao_que_passa_e_o_desfazer(self):
         self.enter(people=(ME, OTHER))
@@ -332,7 +333,7 @@ class ActionsTest(PlayerWriteCase):
 
     def test_as_acoes_tem_balde_proprio_e_a_radio_tem_o_dela(self):
         self.enter()
-        codes = [self.act("volume", value=50).code for _ in range(11)]
+        codes = [self.act("volume", value=50).code for _ in range(21)]
         self.clock.advance(10)
         after = self.act("volume", value=50).code
         stations, uuid = [], "96062a7b-0601-11e8-ae97-52543be04c81"
@@ -340,7 +341,7 @@ class ActionsTest(PlayerWriteCase):
             self.clock.advance(1.5)
             stations.append(self.radio(uuid).code)
 
-        assert codes == [200] * 10 + [429]
+        assert codes == [200] * 20 + [429]
         assert after == 200
         assert stations == [200] * 10 + [429]
         assert self.api("GET", "/session", session=self.token()).code == 200

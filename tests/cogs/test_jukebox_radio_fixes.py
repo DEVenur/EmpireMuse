@@ -1621,3 +1621,86 @@ async def test_a_song_that_is_still_loading_counts_as_a_song_for_the_radio(world
     player.locked = True
     await world.radio.request_live(world.inter(world.members[10]), UUID)
     assert player.radio_mode is None and player.radio_vote is not None
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["FINISHED", "STOPPED"])
+async def test_the_end_of_the_live_track_while_stopping_the_radio_never_starts_a_song(reason):
+    """ "Parar a rádio": ``radio_mode`` já é ``None`` e o ``stop`` ainda espera; o fim do ao vivo que chega aí não puxa a próxima música."""
+    live = live_track()
+    node = NS(identifier="LOCAL")
+    player = NS(
+        node=node,
+        current=live,
+        last_track=live,
+        radio_mode=None,
+        station=None,
+        network_paused=False,
+        locked=False,
+        queue=deque(["música"]),
+        bot=NS(dispatch=Mock()),
+        process_next=AsyncMock(),
+        track_end=AsyncMock(),
+        set_command_log=Mock(),
+    )
+    event = wavelink.TrackEnd.__new__(wavelink.TrackEnd)
+    event.node, event.reason, event.track = node, reason, {"encoded": live.id}
+
+    await event_steps._he_track_end(player, event)
+
+    player.process_next.assert_not_awaited()
+    player.track_end.assert_not_awaited()
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_vote_message_sent_while_the_player_is_destroyed_is_closed(world):
+    world.members.clear()
+    world.channel.members.clear()
+    for i in range(3):
+        world.add(member(10 + i, world.channel))
+    player = world.player(creator=99)
+    await world.radio.request_live(world.inter(world.members[10]), UUID)
+    sent = player._sent
+
+    async def destroyed_while_sending(*args, **kwargs):
+        player.is_closing = True
+        await world.radio.forget(player)  # a call esvaziou durante o envio
+        for _ in range(3):
+            await asyncio.sleep(0)  # o Discord ainda não respondeu: o fechamento roda sem a mensagem
+        return await sent(*args, **kwargs)
+
+    player.text_channel.send.side_effect = destroyed_while_sending
+    with pytest.raises(Refused):
+        await world.radio.leave_for_music(world.members[10], player)
+    for _ in range(3):
+        await asyncio.sleep(0)  # a mensagem fecha numa tarefa própria
+
+    assert player.radio_vote is None
+    assert player.messages[0].edit.await_args.kwargs["components"] == []
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_closing_the_jukebox_cancels_its_pending_tasks(world):
+    pending = world.radio._spawn(asyncio.Event().wait())
+    await world.radio.close()
+    assert pending.cancelled() and not world.radio._tasks
+
+
+@pytest.mark.critical
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_station_start_cancelled_while_leaving_the_radio_never_leaves_the_live_playing(world):
+    player = world.player(creator=99)
+    await world.radio.request_live(world.inter(world.members[10]), UUID)
+    assert player.current is not None and player.radio_mode is not None
+    world.relay.revoke = AsyncMock(side_effect=asyncio.CancelledError)
+
+    with pytest.raises(asyncio.CancelledError):
+        await world.radio._start_station(player, NS(id="s"), NS(), name="S", starter_id=10)
+
+    assert player.radio_mode is None and player.station is None and player.current is None

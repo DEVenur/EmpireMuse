@@ -774,6 +774,10 @@ class BotPool:
                 logger.warning("Falha ao gravar as sessões do painel no encerramento (%s)", type(exc).__name__)
         radio = getattr(self, "radio", None)
         if radio is not None:  # ticker, health check, relay e tarefas das rádios param antes de os bots fecharem
+            try:
+                await radio.jukebox.close()
+            except Exception as exc:  # noqa: BLE001 - só o tipo
+                logger.warning("Falha ao encerrar as tarefas da Jukebox (%s)", type(exc).__name__)
             await close_radios(radio.manager)
         try:  # fila de busca, filas de criação e coletor do ícone de playlist, antes dos workers que eles usam
             if (playlist_covers := getattr(self, "playlist_covers", None)) is not None:

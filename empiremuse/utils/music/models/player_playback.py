@@ -164,6 +164,7 @@ class PlayerPlaybackMixin:
             return
 
         self.current = track
+        self.play_generation += 1
 
         self.current_encoded = kwargs.pop("temp_id", None) or track.id
         self.sent_from = int(start)

@@ -42,6 +42,9 @@ PANEL_CLEANUP_LIMIT = 50  # mensagens do canal que se olham atrás de painéis a
 
 JOIN_WAIT_S = 8.0  # quanto o ``connect`` espera o Discord confirmar que o bot entrou na call
 JOIN_POLL_S = 0.5
+NODE_WAIT_S = (
+    30.0  # na subida as rádios retomam antes de algum nó do Lavalink ficar pronto: o ``connect`` espera um, até aqui
+)
 # Prazos das duas etapas do ``turn_off`` que esperam alguém. Com o ``STOP_STREAM_DEADLINE_S`` do runner a soma fica abaixo dos
 # 10 s que o pool espera ao fechar.
 STORE_OFF_DEADLINE_S = 4.0
@@ -222,7 +225,18 @@ class DiscordRadioPorts:
         return player
 
     async def _pick_node(self, bot: BotCore) -> Any:
-        return await bot.get_cog("Music").get_best_node(bot)
+        from empiremuse.utils.music.errors import GenericError
+
+        music = bot.get_cog("Music")
+        try:
+            return await music.get_best_node(bot)
+        except GenericError:
+            # nenhum nó pronto ainda (a subida): espera o primeiro; se nem assim, a falha vai ao recuo do runner, que tenta de novo
+            try:
+                await bot.wait_for("wavelink_node_ready", timeout=NODE_WAIT_S)
+            except asyncio.TimeoutError:
+                pass
+            return await music.get_best_node(bot)
 
     def _configure_player(self, player: Any) -> None:
         player.loop = "queue"  # a playlist dá a volta; a ao vivo troca isto (``LiveRadioPorts``)
