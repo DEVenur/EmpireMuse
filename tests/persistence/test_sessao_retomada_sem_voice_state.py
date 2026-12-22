@@ -59,6 +59,9 @@ class JogadorRetomado:
     def setup_hints(self):
         self.chamadas.append("setup_hints")
 
+    async def end_session_resume(self):
+        self._session_resuming = False
+
     def process_hint(self):
         self.chamadas.append("process_hint")
 

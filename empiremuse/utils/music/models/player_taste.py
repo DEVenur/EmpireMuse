@@ -109,8 +109,10 @@ class PlayerTasteMixin:
             self.taste, self._request_tracks = replace(self.taste, asked=()), {}
             self.renew_suggestion()
 
-    def forget_person(self: Any, user_id: int) -> None:
-        """O apagamento de dados da pessoa: o que ela pediu deixa de contar, também na retomada (a marca vai com a faixa na sessão)."""
+    def forget_person(self: Any, user_id: int) -> bool:
+        """O apagamento de dados da pessoa: o que ela pediu deixa de contar, também na retomada (a marca vai com a faixa na sessão).
+        Verdadeiro se algo dela estava neste player (a sessão gravada precisa da marca já)."""
+        touched = False
         for track in (
             self.current,
             self.last_track,
@@ -121,10 +123,13 @@ class PlayerTasteMixin:
         ):
             if track is not None and track.requester == user_id:
                 track.info.setdefault("extra", {})[FORGOTTEN] = True
+                touched = True
         if user_id in self._suggested_for or any(entry.user_id == user_id for entry in self.taste.asked):
             self.taste = forget_person(self.taste, user_id)
             self._keep_asked()
             self.renew_suggestion()
+            touched = True
+        return touched
 
     def forget_taste(self: Any) -> None:
         self.drop_suggestion()

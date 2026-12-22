@@ -6,7 +6,8 @@ import logging
 import time
 from collections.abc import Coroutine
 from contextlib import suppress
-from typing import Any, Union
+from functools import partial
+from typing import Any, Optional, Union
 from weakref import WeakValueDictionary
 
 import disnake
@@ -21,6 +22,7 @@ from empiremuse.rules.voice_status import resolve_voice_status
 from empiremuse.serialization.schema import SchemaError
 from empiremuse.utils.client import BotCore
 from empiremuse.utils.db import DBModel
+from empiremuse.utils.erasure import settle_boot_erasures
 from empiremuse.utils.jukebox_panel import fetch_panel_message
 from empiremuse.utils.music.live_mark import is_live, without_live
 from empiremuse.utils.music.checks import can_connect, can_send_message
@@ -28,6 +30,7 @@ from empiremuse.utils.music.errors import PoolException
 from empiremuse.utils.music.filters import AudioFilter
 from empiremuse.utils.music import session_store
 from empiremuse.utils.music.models import LavalinkPlayer
+from empiremuse.utils.music.models.next_song import FORGOTTEN
 from empiremuse.utils.music.models.player_voice import schedule_permanent_voice_status
 from empiremuse.utils.others import send_idle_embed, CustomContext
 
@@ -39,6 +42,12 @@ SESSION_WAIT_S = (
 )
 _session_locks: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDictionary()  # (bot, servidor)
 _session_tasks: set[asyncio.Task] = set()
+
+
+def _resume_done(pool: Any, _task: asyncio.Future) -> None:
+    """A retomada de um player acabou (ou falhou, ou foi cancelada antes de começar): talvez a última da subida."""
+    pool.erasure_tombstones.resume_ended()
+    settle_boot_erasures(pool)
 
 
 def _custom_definition(session_data: object, saved: object, choice: object) -> dict:
@@ -311,78 +320,82 @@ class PlayerSession(commands.Cog):
         return False, False
 
     async def resume_players(self):
+        if self.bot.player_resuming:
+            return
         try:
-            if self.bot.player_resuming:
+            try:
+                self.bot.player_resuming = True
+
+                await self.bot.wait_until_ready()
+
+                while not self.bot.bot_ready:
+                    await asyncio.sleep(3)
+
+            except Exception:
+                logger.exception("Falha em resume_players")
+                self.bot.player_resuming = False
                 return
 
-            self.bot.player_resuming = True
+            try:
+                mongo_sessions = await self.get_player_sessions_mongo()
+                local_sessions = await self.get_player_sessions_local()
 
-            await self.bot.wait_until_ready()
+                data_list = {}
 
-            while not self.bot.bot_ready:
-                await asyncio.sleep(3)
+                if self.bot.config["PLAYER_SESSIONS_MONGODB"] and self.bot.config["MONGO"]:
+                    for d in local_sessions:
+                        data_list[d["_id"]] = d
+                        logger.debug(
+                            "Migrando dados de sessões do server: %s | DB Local -> Mongo",
+                            d["_id"],
+                            extra=guild_extra(d["_id"]),
+                        )
+                        await self.save_session_mongo(d["_id"], d)
+                        self.delete_data_local(d["_id"])
+                    for d in mongo_sessions:
+                        data_list[d["_id"]] = d
 
-        except Exception:
-            logger.exception("Falha em resume_players")
-            self.bot.player_resuming = False
-            return
+                else:
+                    for d in mongo_sessions:
+                        data_list[d["_id"]] = d
+                        logger.debug(
+                            "Migrando dados de sessões do server: %s | Mongo -> DB Local",
+                            d["_id"],
+                            extra=guild_extra(d["_id"]),
+                        )
+                        await self.save_session_local(d["_id"], d)
+                        if self.bot.config["MONGO"]:
+                            await self.delete_data_mongo(d["_id"])
+                    for d in local_sessions:
+                        data_list[d["_id"]] = d
 
-        try:
-            mongo_sessions = await self.get_player_sessions_mongo()
-            local_sessions = await self.get_player_sessions_local()
+                mongo_sessions.clear()
+                local_sessions.clear()
 
-            data_list = {}
+                hints = self.bot.config["EXTRA_HINTS"].split("||")
 
-            if self.bot.config["PLAYER_SESSIONS_MONGODB"] and self.bot.config["MONGO"]:
-                for d in local_sessions:
-                    data_list[d["_id"]] = d
-                    logger.debug(
-                        "Migrando dados de sessões do server: %s | DB Local -> Mongo",
-                        d["_id"],
-                        extra=guild_extra(d["_id"]),
-                    )
-                    await self.save_session_mongo(d["_id"], d)
-                    self.delete_data_local(d["_id"])
-                for d in mongo_sessions:
-                    data_list[d["_id"]] = d
+                for data in data_list.values():
+                    skip, forget = await self._radio_owns_session(data)
+                    if skip:
+                        if forget:
+                            await self.delete_data(int(data["_id"]))  # a sessão velha de uma rádio não volta nunca mais
+                        continue
+                    try:
+                        self.bot.players_resumed[data["_id"]]
+                    except KeyError:
+                        self.bot.pool.erasure_tombstones.resume_started()
+                        task = self.bot.loop.create_task(self.resume_player(data, hints=hints))
+                        task.add_done_callback(
+                            partial(_resume_done, self.bot.pool)
+                        )  # também na falha e no cancelamento
+                        self.bot.players_resumed[data["_id"]] = task
+                        await asyncio.sleep(1)
 
-            else:
-                for d in mongo_sessions:
-                    data_list[d["_id"]] = d
-                    logger.debug(
-                        "Migrando dados de sessões do server: %s | Mongo -> DB Local",
-                        d["_id"],
-                        extra=guild_extra(d["_id"]),
-                    )
-                    await self.save_session_local(d["_id"], d)
-                    if self.bot.config["MONGO"]:
-                        await self.delete_data_mongo(d["_id"])
-                for d in local_sessions:
-                    data_list[d["_id"]] = d
-
-            mongo_sessions.clear()
-            local_sessions.clear()
-
-            hints = self.bot.config["EXTRA_HINTS"].split("||")
-
-            for data in data_list.values():
-                skip, forget = await self._radio_owns_session(data)
-                if skip:
-                    if forget:
-                        await self.delete_data(int(data["_id"]))  # a sessão velha de uma rádio não volta nunca mais
-                    continue
-                try:
-                    self.bot.players_resumed[data["_id"]]
-                except KeyError:
-                    self.bot.players_resumed[data["_id"]] = self.bot.loop.create_task(
-                        self.resume_player(data, hints=hints)
-                    )
-                    await asyncio.sleep(1)
-
-        except Exception:
-            logger.exception("Falha ao retomar players")
-
-        self.bot.player_resumed = True
+            except Exception:
+                logger.exception("Falha ao retomar players")
+        finally:  # também na falha e no cancelamento: os ids apagados na subida só saem quando todo bot acabou
+            self.bot.player_resumed = True
+            settle_boot_erasures(self.bot.pool)
 
     async def update_player(
         self,
@@ -831,7 +844,7 @@ class PlayerSession(commands.Cog):
                         radio_session=radio_session,
                     )
 
-                    player._session_resuming = False
+                    await player.end_session_resume()
                 except Exception:
                     logger.exception("Falha na reprodução da música ao retomar o player", extra={"guild": guild.id})
                     return
@@ -852,6 +865,14 @@ class PlayerSession(commands.Cog):
         player.queue_autoplay.extend(queue_autoplay_tracks[:1])  # a versão anterior guardava a lista inteira
         failed_tracks, playlists = self.bot.pool.process_track_cls(data.get("failed_tracks", []), playlists)
         (player.failed_tracks if radio_session else player.queue).extend(failed_tracks)
+        # apagado desde a subida ou com sepultura viva: o que a sessão gravada trouxe dele sai marcado, e a sessão é gravada quando a
+        # retomada acaba (S-56, S-57)
+        tombstones = self.bot.pool.erasure_tombstones
+        restored = (*tracks, *played_tracks, *queue_autoplay_tracks, *failed_tracks)
+        for track in restored:  # só o que voltou da sessão: um pedido feito depois do apagamento continua contando
+            if isinstance(track.requester, int) and tombstones.erased_for_resume(track.requester):
+                track.info.setdefault("extra", {})[FORGOTTEN] = True
+                player._erasure_unsaved = True
         player.rebuild_taste(played_tracks)
 
     @staticmethod

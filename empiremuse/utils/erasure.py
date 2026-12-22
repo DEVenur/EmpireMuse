@@ -88,6 +88,9 @@ class ErasureTombstones:
         self._ended_ms: dict[
             int, int
         ] = {}  # a hora de parede do fim do apagamento, a que a passada 2 compara com ``created_at``
+        # S-56: quem foi apagado desde a subida, sem prazo, até a retomada das sessões de TODOS os bots acabar (``None`` depois)
+        self._boot_erased: Optional[set[int]] = set()
+        self._resumes = 0  # retomadas de player em andamento
 
     def now(self) -> float:
         return self._clock()
@@ -105,6 +108,32 @@ class ErasureTombstones:
     def mark(self, user_id: int) -> None:
         self.prune()
         self._erased_at[int(user_id)] = self._clock()
+        if self._boot_erased is not None:
+            self._boot_erased.add(int(user_id))
+
+    def erased_for_resume(self, user_id: int) -> bool:
+        """A retomada marca o que a sessão gravada trouxe desta pessoa: apagada desde a subida (enquanto há retomada por acabar) ou com
+        sepultura viva, seja qual for a hora da leitura (as sepulturas são do processo: toda sessão ainda não retomada é mais velha)."""
+        user_id = int(user_id)
+        if self._boot_erased is not None and user_id in self._boot_erased:
+            return True
+        erased_at = self._erased_at.get(user_id)
+        return erased_at is not None and self._clock() - erased_at < self._ttl
+
+    @property
+    def boot_erased(self) -> frozenset[int]:
+        return frozenset(self._boot_erased or ())
+
+    def resume_started(self) -> None:
+        self._resumes += 1
+
+    def resume_ended(self) -> None:
+        self._resumes = max(0, self._resumes - 1)
+
+    def end_boot(self) -> None:
+        """Toda retomada de todos os bots acabou: o conjunto da subida sai (sem efeito se ainda há uma em andamento)."""
+        if self._resumes == 0:
+            self._boot_erased = None
 
     def stale(self, user_id: int, read_at: Optional[float]) -> bool:
         """``read_is_stale``: houve apagamento depois da leitura OU a leitura tem ``ttl_s`` ou mais de idade (com ou sem sepultura).
@@ -125,6 +154,12 @@ class ErasureTombstones:
             del self._erased_at[user_id]
         for user_id in [uid for uid in self._ended_ms if uid not in self._erased_at]:
             del self._ended_ms[user_id]
+
+
+def settle_boot_erasures(pool: Any) -> None:
+    """Solta os ids apagados desde a subida quando todo bot do pool já retomou as sessões e nenhuma retomada de player está pendente."""
+    if all(getattr(bot, "player_resumed", False) for bot in pool.get_all_bots()):
+        pool.erasure_tombstones.end_boot()
 
 
 @dataclass(frozen=True)
@@ -164,6 +199,8 @@ class ErasureService:
             float
         ] = []  # execuções (OK e PARTIAL) de todos: o teto global conta execuções, não só sucessos
         self._tasks: set[asyncio.Task] = set()
+        # o ``created_at`` mais novo apagado nesta execução: piso do corte da passada 2
+        self._newest_ms: dict[int, int] = {}
 
     @property
     def tombstones(self) -> ErasureTombstones:
@@ -246,6 +283,7 @@ class ErasureService:
         snapshot = _Snapshot(secrets.token_bytes(16), {}, ok=False)
         try:
             self.tombstones.mark(user_id)  # passo 1: antes de qualquer outro
+            self._newest_ms.pop(user_id, None)
             snapshot = await self._snapshot(user_id)
             memory = await self._clear_memory(user_id)
             step3 = {store.key: await self._erase_store(store, user_id) for store in STORES}
@@ -355,11 +393,16 @@ class ErasureService:
             key = str(doc.get("_id", ""))
             if store.action is StoreAction.DELETE_OWNED and doc.get("owner") == str(user_id):
                 found.append(key)
+                self._note_created(user_id, doc.get("created_at"))
             if store.action is StoreAction.DELETE_MATCHING and custom_favorite_key_matches(key, user_id):
                 found.append(key)
             elif store.action is StoreAction.ANONYMIZE and doc.get("updated_by") == str(user_id):
                 found.append(key)
         return found
+
+    def _note_created(self, user_id: int, created: Any) -> None:
+        if isinstance(created, int) and not isinstance(created, bool):
+            self._newest_ms[user_id] = max(created, self._newest_ms.get(user_id, created))
 
     async def _apply(self, store: StoreRef, user_id: int, ids: list[str]) -> None:
         database = self._database(store)
@@ -483,7 +526,11 @@ class ErasureService:
     def _schedule_recheck(self, user_id: int, snapshot: _Snapshot) -> None:
         # ainda com o lock: nada novo do membro foi gravado antes disto. Depois do fim do apagamento anterior, mesmo com o relógio de
         # volta: senão uma playlist feita entre os dois, gravada de volta atrasada, passaria pela passada 2 deste
-        erased_ms = self.tombstones.not_before(user_id, int(self._wall_clock() * 1000))
+        # e nunca abaixo do ``created_at`` mais novo apagado: com o relógio de volta, o que voltar atrasado ainda fica abaixo do corte
+        erased_ms = max(
+            self.tombstones.not_before(user_id, int(self._wall_clock() * 1000)),
+            self._newest_ms.pop(user_id, 0),
+        )
         self.tombstones.ended(
             user_id, erased_ms
         )  # o que for gravado depois fica acima desta hora, mesmo com o relógio de volta

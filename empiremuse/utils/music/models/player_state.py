@@ -110,12 +110,22 @@ class PlayerStateMixin:
 
         self.bot.dispatch("player_destroy", player=self)
 
+    async def end_session_resume(self) -> None:
+        """A retomada da sessão acabou. Se uma marca de apagamento chegou durante ela, a sessão é gravada já: a marca não espera o
+        salvamento periódico (S-57)."""
+        self._session_resuming = False
+        if not self._erasure_unsaved:
+            return
+        self._erasure_unsaved = False
+        if (cog := self.bot.get_cog("PlayerSession")) is not None:
+            await cog.save_info(self)
+
     async def process_save_queue(self, create_task=True):
         if getattr(self, "radio_id", None) is not None:
             return  # rádio (item 8): fora da sessão de música (ver ``PlayerSession.save_info``)
         if self._session_resuming:
             await asyncio.sleep(10)
-            self._session_resuming = False
+            await self.end_session_resume()
             return
 
         if self._queue_updater_task and self.bot.config["PLAYER_SESSIONS_MONGODB"] and self.bot.config["MONGO"]:

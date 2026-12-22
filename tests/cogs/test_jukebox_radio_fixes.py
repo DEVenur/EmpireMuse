@@ -14,6 +14,7 @@ import disnake
 import pytest
 
 import empiremuse.wavelink as wavelink
+from empiremuse.utils.erasure import ErasureTombstones
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import jukebox_steps, radio_guard
 from empiremuse.music_cog.nodes import NodesMixin
@@ -1447,6 +1448,10 @@ async def test_resuming_a_radio_session_never_calls_the_autoplay(radio_session, 
     player.invoke_np.assert_awaited_once()
 
 
+class Song(str):
+    requester = 1
+
+
 def resumed_player(**kwargs):
     fields = dict(queue=deque(), played=deque(), queue_autoplay=deque(), failed_tracks=deque(), keep_connected=False)
     fields["rebuild_taste"] = lambda tracks: None
@@ -1460,7 +1465,14 @@ def test_a_radio_session_does_not_queue_the_tracks_that_failed_before_the_radio(
     """Crivo Minor 1 (revisão 4 do PR 270): ``failed_tracks`` sempre ia para a fila, e a sessão gravada em R voltava tocando a que falhou."""
     from empiremuse.cogs.player_resume import PlayerSession
 
-    cog = NS(bot=NS(pool=NS(process_track_cls=lambda items, playlists=None: (list(items), playlists))))
+    cog = NS(
+        bot=NS(
+            pool=NS(
+                process_track_cls=lambda items, playlists=None: ([Song(item) for item in items], playlists),
+                erasure_tombstones=ErasureTombstones(),
+            )
+        )
+    )
     player = resumed_player()
     data = {"queue": [], "played": ["tocada"], "queue_autoplay": [], "failed_tracks": ["falhou"]}
     PlayerSession._restore_tracks(cog, player, data, radio_session=radio_session)

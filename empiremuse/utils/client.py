@@ -67,7 +67,7 @@ from empiremuse.utils import branding, command_sync
 from empiremuse.version import image_version
 from empiremuse.utils.safe_error import HTTPStatusError, safe_error
 from empiremuse.utils.db import MongoDatabase, LocalDatabase, get_prefix, DBModel, global_db_models
-from empiremuse.utils.erasure import ErasureService, ErasureTombstones
+from empiremuse.utils.erasure import ErasureService, ErasureTombstones, settle_boot_erasures
 from empiremuse.utils.erasure_grants import OwnerGrants
 from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
@@ -738,6 +738,7 @@ class BotPool:
                 self.bots.remove(bot)
             except Exception:
                 pass
+            settle_boot_erasures(self)  # este bot não retoma sessões: talvez os outros já tenham acabado
             await self.check_pool_ready()  # o pool pode ter ficado saudável sem este bot
 
     async def run_bots(self, bots: List[BotCore]):

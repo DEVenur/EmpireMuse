@@ -6,6 +6,7 @@ Nenhuma promove a DJ. O desfazer (``Done.fields["undo"]``) existe só depois de 
 
 from __future__ import annotations
 
+import asyncio
 import random
 import secrets
 from collections.abc import Collection, Iterable, Sequence
@@ -108,6 +109,18 @@ def suggestions_room(suggestions: Any) -> int:
     """Quantas sugestões do autoplay ainda cabem: a lista tem o próprio teto, e a fila cheia não conta."""
     limit = MAX_QUEUE_TECHNICAL if suggestions.maxlen is None else suggestions.maxlen
     return limit - len(suggestions)
+
+
+_saves: set[asyncio.Task[Any]] = set()
+
+
+def _save_now(bot: Any, player: Any) -> None:
+    """Grava a sessão deste player agora, sem esperar o salvamento periódico (o próprio ``save_info`` pula a rádio)."""
+    if (cog := bot.get_cog("PlayerSession")) is None:
+        return
+    task = asyncio.get_running_loop().create_task(cog.save_info(player))
+    _saves.add(task)
+    task.add_done_callback(_saves.discard)
 
 
 class QueueOps:
@@ -302,4 +315,11 @@ class QueueOps:
                 undo = getattr(player, "queue_undo", None)
                 if undo is not None and (undo.user_id == user_id or any(t.requester == user_id for _, t in undo.taken)):
                     player.queue_undo = None
-                player.forget_person(user_id)
+                if not player.forget_person(user_id):
+                    continue
+                if getattr(player, "_session_resuming", False):
+                    player._erasure_unsaved = True  # gravada quando a retomada acaba (``end_session_resume``)
+                else:
+                    _save_now(
+                        bot, player
+                    )  # a marca vai à sessão já: uma queda antes do salvamento periódico não a perde

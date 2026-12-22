@@ -14,7 +14,8 @@ from empiremuse.rules.group_taste import Taste, seeds
 from empiremuse.rules.song_names import song_key
 from empiremuse.serialization import session
 from empiremuse.utils.music.models import playback_steps
-from empiremuse.utils.music.models.next_song import deezer_track, song_of
+from empiremuse.utils.erasure import ErasureTombstones
+from empiremuse.utils.music.models.next_song import FORGOTTEN, deezer_track, song_of
 from empiremuse.utils.music.models.player_taste import apply_group_taste
 from empiremuse.utils.music.models.player_autoqueue import PlayerAutoqueueMixin
 from empiremuse.utils.music.models.player_state import PlayerStateMixin
@@ -379,9 +380,69 @@ async def test_the_session_with_a_suggestion_is_read_by_the_schema_of_the_versio
     assert read["lastfm_artists"] == [] and [row["title"] for row in read["queue_autoplay"]] == ["7"]
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("before_read", "waited_s", "someone_else"),
+    [(False, 0, False), (True, 0, False), (True, 601, True)],
+    ids=["erased-after-the-read", "erased-at-boot-with-no-player", "erased-at-boot-tombstone-pruned"],
+)
+async def test_an_erasure_before_the_player_is_back_marks_what_the_session_brings_and_saves_it(
+    before_read, waited_s, someone_else
+):
+    """S-56/S-57: o apagamento na subida, antes da leitura das sessões (sem player na memória), ou cuja sepultura caiu enquanto a retomada
+    esperava um servidor de música, deixava as faixas da pessoa voltarem sem a marca; a marca de agora vai à sessão quando a retomada acaba."""
+    world = TasteWorld(similar=SIMILAR)
+    tombstones = ErasureTombstones(ttl_s=600, clock=lambda: world.now)
+    cog = NS(
+        bot=NS(
+            pool=NS(
+                process_track_cls=lambda items, playlists=None: (list(items), playlists),
+                erasure_tombstones=tombstones,
+            )
+        )
+    )
+    data = {
+        "queue": [track("Pedida", 2)],
+        "played": [track("Antes", 2), track("Outra", 3)],
+        "queue_autoplay": [],
+        "failed_tracks": [],
+    }
+    if before_read:
+        tombstones.mark(2)  # nenhum player na memória ainda: nada é marcado agora
+    world.now += 1  # a sessão é lida
+    if not before_read:
+        tombstones.mark(2)
+    world.now += waited_s  # a retomada esperou o servidor de música
+    if someone_else:
+        tombstones.mark(9)  # o apagamento de outra pessoa poda as sepulturas velhas
+    saved = AsyncMock()
+    world.bot.get_cog = lambda name: NS(save_info=saved) if name == "PlayerSession" else None
+    world.player._session_resuming = True
+    fresh = track("Nova", 2)  # pedida depois do apagamento, antes de a sessão antiga voltar
+    world.player.queue.append(fresh)
+
+    PlayerSession._restore_tracks(cog, world.player, data, radio_session=False)
+    saved.assert_not_awaited()  # ainda retomando: grava quando a retomada acaba
+    await PlayerStateMixin.end_session_resume(world.player)
+
+    assert all(t.info["extra"][FORGOTTEN] for t in (*data["queue"], world.player.played[0]))
+    assert FORGOTTEN not in fresh.info.get("extra", {})  # o pedido novo continua contando
+    assert "extra" not in world.player.played[1].info or FORGOTTEN not in world.player.played[1].info["extra"]
+    assert [e.user_id for e in world.player.taste.asked if e.user_id == 2] == []
+    assert world.player._session_resuming is False
+    saved.assert_awaited_once_with(world.player)
+
+
 async def test_a_session_of_the_version_before_brings_the_taste_and_one_suggestion():
     world = TasteWorld(similar=SIMILAR)
-    cog = NS(bot=NS(pool=NS(process_track_cls=lambda items, playlists=None: (list(items), playlists))))
+    cog = NS(
+        bot=NS(
+            pool=NS(
+                process_track_cls=lambda items, playlists=None: (list(items), playlists),
+                erasure_tombstones=ErasureTombstones(),
+            )
+        )
+    )
     data = {
         "queue": [],
         "played": [track("Antes", 2), track("Sorteada", BOT_ID)],
@@ -540,6 +601,9 @@ async def test_queued_requests_stay_playable_after_erasure_and_resume():
     restored = TasteWorld(current=None).player
     restored.autoplay = False
     cog.bot = NS(pool=BotPool.__new__(BotPool))
+    cog.bot.pool.erasure_tombstones = (
+        ErasureTombstones()
+    )  # outro processo: a sepultura não existe mais, a marca vem da sessão
     PlayerSession._restore_tracks(
         cog, restored, session.decode_session(session.encode_session(saved)), radio_session=False
     )

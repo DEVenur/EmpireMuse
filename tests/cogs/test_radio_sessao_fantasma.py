@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from empiremuse.utils.erasure import ErasureTombstones
 from empiremuse.cogs.player_resume import PlayerSession
 from empiremuse.rules.radio import check_radio, radio_id
 from empiremuse.utils.radio import RadioHub
@@ -30,7 +31,7 @@ def no_waiting(monkeypatch):
 
 def build(sessions, *, identifier="TOKEN_RESERVE_2"):
     db = FakeDb()
-    pool = SimpleNamespace(database=db)
+    pool = SimpleNamespace(database=db, erasure_tombstones=ErasureTombstones())
     hub = RadioHub(pool)
     pool.radio = hub
     bot = SimpleNamespace(
@@ -45,6 +46,7 @@ def build(sessions, *, identifier="TOKEN_RESERVE_2"):
         players_resumed={},
         loop=asyncio.get_event_loop(),
     )
+    pool.get_all_bots = lambda: [bot]
     cog = SimpleNamespace(
         bot=bot,
         get_player_sessions_mongo=AsyncMock(return_value=[]),
