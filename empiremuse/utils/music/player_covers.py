@@ -170,7 +170,7 @@ class PlayerCovers:
 
     def _refused_host(self, url: Optional[yarl.URL]) -> None:
         """Avisa uma vez por host recusado, só o nome do host (nunca caminho ou query), para saber o que falta em ``COVER_HOSTS``."""
-        host = (url.raw_host or "") if url is not None else ""
+        host = ((url.raw_host or "") if url is not None else "").lower().rstrip(".")
         if host and host not in self._refused and len(self._refused) < REFUSED_HOSTS_MAX:
             self._refused.add(host)
             logger.warning("Capa do player recusada pelo host %s", host)
