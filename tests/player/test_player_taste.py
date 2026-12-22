@@ -504,3 +504,46 @@ async def test_erased_request_cannot_seed_the_reserve_from_history():
     player.rebuild_taste(player.played)
     world.service.forget_user(2)
     assert _starts(player, None) == [first]
+
+
+@pytest.mark.regression
+async def test_queued_requests_stay_playable_after_erasure_and_resume():
+    from empiremuse.utils.client import BotPool
+    from tests.support.formatos_reais import faixa_deezer
+
+    world = TasteWorld(current=None)
+    player = world.player
+    player.autoplay = False
+    played, pending, retry = [faixa_deezer(index, requester=2) for index in range(3)]
+    other = faixa_deezer(3, requester=1)
+    player.played.append(played)
+    player.queue.extend([pending, other])
+    player.failed_tracks.append(retry)
+    player.rebuild_taste(player.played)
+    world.service.forget_user(2)
+
+    cog = PlayerSession.__new__(PlayerSession)
+    cog.bot = world.bot
+    saved = await gravar(
+        cog,
+        jogador_completo(
+            current=None,
+            queue=player.queue,
+            played=player.played,
+            failed_tracks=player.failed_tracks,
+            queue_autoplay=[],
+        ),
+    )
+    player.song_started(player.queue.popleft())
+    assert not player.taste.asked
+
+    restored = TasteWorld(current=None).player
+    restored.autoplay = False
+    cog.bot = NS(pool=BotPool.__new__(BotPool))
+    PlayerSession._restore_tracks(
+        cog, restored, session.decode_session(session.encode_session(saved)), radio_session=False
+    )
+    for item in restored.queue:
+        restored.song_started(item)
+    assert [entry.user_id for entry in restored.taste.asked] == [1]
+    assert [song.title for song in restored.taste.recent] == [item.title for item in (played, pending, other, retry)]

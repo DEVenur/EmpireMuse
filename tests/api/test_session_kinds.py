@@ -161,9 +161,12 @@ def test_o_total_tem_teto(store):
 
 def advance_confirmed(store, clock, seconds):
     """O tempo passa com o Discord dizendo que todos seguem na instância."""
-    clock.advance(seconds)
-    for _, session in store.sessions():
-        store.confirm(session)
+    while seconds > 0:
+        step = min(seconds, ACTIVITY_UNCONFIRMED_SECONDS)
+        clock.advance(step)
+        seconds -= step
+        for id_hash, session in store.sessions():
+            store.confirm(id_hash, session)
 
 
 def test_sem_conferencia_ha_mais_de_dez_minutos_a_sessao_acaba(store, clock):

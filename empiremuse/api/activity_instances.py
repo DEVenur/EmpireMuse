@@ -215,6 +215,8 @@ class ActivityInstances:
     async def _recheck(self, sessions: list[tuple[str, Session]]) -> None:
         """``sessions``: todas da mesma instância."""
         for id_hash, session in sessions:
+            if not self._store.active(id_hash, session):
+                continue
             place = session.place
             assert place is not None
             try:
@@ -222,7 +224,7 @@ class ActivityInstances:
             except InstanceUnavailable:
                 return
             if instance is not None and instance.guild_id == place.guild_id:
-                self._store.confirm(session)
+                self._store.confirm(id_hash, session)
             else:
                 self._store.discard(id_hash)
                 self._on_end()
