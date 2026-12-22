@@ -44,6 +44,50 @@ _session_locks: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDi
 _session_tasks: set[asyncio.Task] = set()
 
 
+SESSION_TRACK_LISTS = ("queue", "played", "queue_autoplay", "failed_tracks")  # as listas de faixas da sessão gravada
+
+
+def session_lock(bot_id: int, guild_id: int) -> asyncio.Lock:
+    """A vez de gravar, apagar ou marcar a sessão deste servidor: uma por vez, na ordem em que foram pedidas."""
+    return _session_locks.setdefault((bot_id, guild_id), asyncio.Lock())
+
+
+def _forget_requester(data: dict, user_id: int) -> bool:
+    """Marca ``FORGOTTEN`` nas faixas da sessão gravada pedidas por ``user_id``; verdadeiro se marcou alguma."""
+    changed = False
+    for key in SESSION_TRACK_LISTS:
+        for info in data.get(key) or ():
+            extra = info.get("extra")
+            if isinstance(extra, dict) and extra.get("requester") == user_id and not extra.get(FORGOTTEN):
+                extra[FORGOTTEN] = True
+                changed = True
+    return changed
+
+
+async def forget_in_stored_sessions(bot: Any, user_id: int) -> int:
+    """O apagamento nas sessões gravadas do bot (S-59): as faixas da pessoa ganham a marca no JSON, na ``.bak`` e na cópia do MongoDB,
+    também nas que a subida não retomou (a próxima subida é outro processo, sem sepultura). Cada servidor é marcado na vez da sessão,
+    relido ali: uma gravação em curso termina antes e nada dela se perde. Devolve quantas cópias marcou; falha levanta."""
+    bot_id = bot.user.id
+    mongo = bot.pool.mongo_database if bot.config.get("MONGO") else None
+    sessions = await asyncio.get_running_loop().run_in_executor(None, session_store.read_local_sessions, bot_id)
+    if mongo is not None:
+        sessions += await session_store.read_mongo_sessions(mongo, str(bot_id))
+    marked = 0
+    for guild_id in sorted({data["_id"] for data in sessions if _forget_requester(data, user_id)}):
+
+        def change(data: dict) -> bool:
+            return _forget_requester(data, user_id)
+
+        async with session_lock(bot_id, guild_id):
+            marked += await asyncio.get_running_loop().run_in_executor(
+                None, session_store.mark_local_session, bot_id, guild_id, change
+            )
+            if mongo is not None:
+                marked += await session_store.mark_mongo_session(mongo, str(bot_id), guild_id, change)
+    return marked
+
+
 def _resume_done(pool: Any, _task: asyncio.Future) -> None:
     """A retomada de um player acabou (ou falhou, ou foi cancelada antes de começar): talvez a última da subida."""
     pool.erasure_tombstones.resume_ended()
@@ -135,7 +179,7 @@ class PlayerSession(commands.Cog):
 
     def _session_lock(self, guild_id: int) -> asyncio.Lock:
         """A vez de gravar ou apagar a sessão deste servidor: uma por vez, na ordem em que foram pedidas."""
-        return _session_locks.setdefault((self.bot.user.id, guild_id), asyncio.Lock())
+        return session_lock(self.bot.user.id, guild_id)
 
     @staticmethod
     def _own_task(work: Coroutine[Any, Any, None]) -> asyncio.Future:
@@ -812,6 +856,7 @@ class PlayerSession(commands.Cog):
             if started:
                 player.set_command_log(text="Os dados do player foram restaurados com sucessos!", emoji="🔰")
                 player.update = True
+                await player.end_session_resume()  # a marca de apagamento da retomada vai à sessão já (S-61)
 
             else:
                 self._refill_kept_connected(player, radio_session=radio_session)

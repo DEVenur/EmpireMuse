@@ -18,6 +18,7 @@ import copy
 import logging
 import os
 import re
+from collections.abc import Callable
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
@@ -105,6 +106,28 @@ def read_local_sessions(bot_id: int | str) -> list[dict]:
     return sessions
 
 
+def mark_local_session(bot_id: int | str, guild_id: int | str, change: Callable[[dict], bool]) -> int:
+    """Aplica ``change`` ao JSON da sessão e à cópia ``.bak``, cada um lido de novo; grava (atômico) os que mudaram e devolve quantos.
+
+    Quem chama segura a vez da sessão. Arquivo ausente é pulado; arquivo que o esquema recusa também (a retomada não o lê), com aviso.
+    Falha de E/S levanta ``OSError`` e deixa o arquivo como estava."""
+    guild = int(guild_id)
+    path = sessions_dir(bot_id) / f"{guild}.json"
+    changed = 0
+    for target in (path, path.with_name(f"{path.name}.bak")):
+        try:
+            data = decode_session(read_capped(target, MAX_BYTES), expected_id=guild)
+        except FileNotFoundError:
+            continue
+        except SchemaError as error:
+            logger.warning("Sessão do player não marcada: servidor %s, motivo %s", guild, error.code)
+            continue
+        if change(data):
+            write_private_atomic(target, session_codec.encode_session(data))
+            changed += 1
+    return changed
+
+
 def delete_local_session(bot_id: int | str, guild_id: int | str) -> None:
     """Remove o JSON e a cópia do servidor; o que não existe é ignorado."""
     guild = int(guild_id)
@@ -162,6 +185,30 @@ async def read_mongo_sessions(database: Any, db_name: str) -> list[dict]:
             except SchemaError as error:
                 logger.warning("Sessão do player ignorada: servidor %s, motivo %s", _label(document), error.code)
     return sessions
+
+
+async def mark_mongo_session(database: Any, db_name: str, guild_id: int | str, change: Callable[[dict], bool]) -> int:
+    """Aplica ``change`` ao documento do servidor, lido de novo; grava se mudou e devolve 1 (0 sem documento ou sem mudança).
+
+    Quem chama segura a vez da sessão. Documento que o esquema recusa é pulado com aviso; falha do banco levanta."""
+    loop = asyncio.get_running_loop()
+    guild = str(int(guild_id))
+    async with aclosing(
+        database.iter_data(db_name=db_name, collection=NEW_COLLECTION, filter={"_id": guild})
+    ) as cursor:
+        documents = [document async for document in cursor]
+    changed = 0
+    for document in documents:
+        try:
+            data = await loop.run_in_executor(None, decode_document, document)
+        except SchemaError as error:
+            logger.warning("Sessão do player não marcada: servidor %s, motivo %s", guild, error.code)
+            continue
+        if change(data):
+            new = await loop.run_in_executor(None, encode_for_mongo, data)
+            await database.update_data(id_=guild, data=new, collection=NEW_COLLECTION, db_name=db_name)
+            changed += 1
+    return changed
 
 
 async def delete_mongo_session(database: Any, db_name: str, guild_id: int | str) -> None:

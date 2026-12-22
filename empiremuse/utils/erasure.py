@@ -22,6 +22,7 @@ from empiremuse.rules.erasure import (
     ERASE_TOMBSTONE_S,
     INTERNAL_KEY,
     MEMORY_KEY,
+    PLAYER_SESSIONS_KEY,
     RATE_WINDOW_S,
     SAVED_QUEUE_KEY,
     STORES,
@@ -290,6 +291,7 @@ class ErasureService:
             step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
             results = {store.key: await self._verify_store(store, user_id, step3[store.key]) for store in STORES}
             results[SAVED_QUEUE_KEY] = await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY])
+            results[PLAYER_SESSIONS_KEY] = await self._mark_stored_sessions(user_id)
             if not snapshot.ok:  # sem as impressões a passada 2 não confere ``users``: não dá para garantir o resultado
                 results[USERS.key] = StoreResult(results[USERS.key].count, ok=False)
             self.tombstones.mark(user_id)  # passo 5: ``erased_at`` passa a ser o FIM da exclusão
@@ -495,6 +497,23 @@ class ErasureService:
             logger.warning("Apagamento: falha em %s na passada 1 (%s)", SAVED_QUEUE_KEY, type(exc).__name__)
             return StoreResult(count, ok=False)
         return StoreResult(count)
+
+    # ------------------------------------------------------------------ sessões do player gravadas (S-59)
+
+    async def _mark_stored_sessions(self, user_id: int) -> StoreResult:
+        """As faixas dele nas sessões gravadas de cada bot ganham a marca (também as que a subida não retomou). Falha de um bot vira
+        ``ok=False``; os outros seguem."""
+        # importação tardia: o cog importa o cliente do bot
+        from empiremuse.cogs.player_resume import forget_in_stored_sessions
+
+        count, ok = 0, True
+        for bot in self.pool.get_all_bots():
+            try:
+                count += await forget_in_stored_sessions(bot, user_id)
+            except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
+                logger.warning("Apagamento: falha em %s no passo 3 (%s)", PLAYER_SESSIONS_KEY, type(exc).__name__)
+                ok = False
+        return StoreResult(count, ok)
 
     # ------------------------------------------------------------------ auditoria
 

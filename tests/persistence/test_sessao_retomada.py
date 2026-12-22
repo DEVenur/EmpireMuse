@@ -277,3 +277,35 @@ def funcao(nome: str, no_arquivo="cogs/player_resume.py") -> ast.AsyncFunctionDe
                 if isinstance(no, (ast.AsyncFunctionDef, ast.FunctionDef)) and no.name == nome:
                     return no
     raise AssertionError(nome)
+
+
+class JogadorExistente(JogadorRetomado):
+    """Player que já existe quando a retomada chega: marca as faixas da pessoa apagada e anota se a sessão foi gravada no fim."""
+
+    _session_resuming, _erasure_unsaved, gravou = False, False, False
+
+    def forget_person(self, user_id):
+        faixas = [*self.queue, *self.played, *self.queue_autoplay, *self.failed_tracks]
+        return any(faixa.requester == user_id for faixa in faixas)
+
+    async def end_session_resume(self):
+        self._session_resuming = False
+        self.gravou, self._erasure_unsaved = self._erasure_unsaved, False
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_resume_into_an_existing_player_saves_the_erasure_mark_at_once():
+    """S-61: a retomada num player que já existe grava a marca já, sem esperar o salvamento periódico."""
+    dados = await sessao()
+    cog, servidor, criados = montar(
+        canais={CANAL_DE_VOZ: proprio(CANAL_DE_VOZ), CANAL_DE_TEXTO: proprio(CANAL_DE_TEXTO)}
+    )
+    existente = JogadorExistente(No(4), guild=servidor, guild_id=SERVIDOR)
+    cog.bot.music.players[SERVIDOR] = existente
+    requester = next(faixa["extra"]["requester"] for faixa in dados["queue"] + dados["played"])
+    cog.bot.pool.erasure_tombstones.mark(requester)
+
+    await retomar(cog, dados)
+
+    assert criados == [] and existente.gravou and not existente._erasure_unsaved

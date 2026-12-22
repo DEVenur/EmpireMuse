@@ -56,6 +56,7 @@ def montar_mundo(tmp_path, *, passada2_livre: bool = False) -> Mundo:
         database=database,
         local_database=local,
         panel_sessions=None,
+        get_all_bots=list,  # sem bots: nenhuma sessão do player gravada
     )
     gate = asyncio.Event()
     if passada2_livre:
