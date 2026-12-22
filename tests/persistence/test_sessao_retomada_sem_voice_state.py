@@ -80,6 +80,10 @@ class JogadorRetomado:
     async def update_filters(self):
         self.chamadas.append("update_filters")
 
+    async def set_volume(self, vol):
+        self.volume = vol
+        self.chamadas.append(("set_volume", vol))
+
     def set_command_log(self, **kwargs):
         self.chamadas.append("set_command_log")
 
