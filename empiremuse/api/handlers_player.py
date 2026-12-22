@@ -271,6 +271,7 @@ class PlayerCoverHandler(PlayerWriteHandler):
                 track = await self.ctx.pool.player_control.requested_track(self.actor(), ident)
                 link = cover_link(track) if track is not None else None
         if link is None:
+            self.ctx.player_covers.not_found(kind)
             raise not_found()
         cover = await self.ctx.player_covers.webp(link, COVER_SIZES[sizes[0]], int(self.session.user.id))
         if not self.session_alive():
