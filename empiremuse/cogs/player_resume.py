@@ -30,6 +30,7 @@ from empiremuse.utils.music.errors import PoolException
 from empiremuse.utils.music.filters import AudioFilter
 from empiremuse.utils.music import session_store
 from empiremuse.utils.music.models import LavalinkPlayer
+from empiremuse.utils.music.models.next_song import FORGOTTEN
 from empiremuse.utils.music.models.player_voice import schedule_permanent_voice_status
 from empiremuse.utils.others import send_idle_embed, CustomContext
 
@@ -868,8 +869,9 @@ class PlayerSession(commands.Cog):
         # retomada acaba (S-56, S-57)
         tombstones = self.bot.pool.erasure_tombstones
         restored = (*tracks, *played_tracks, *queue_autoplay_tracks, *failed_tracks)
-        for user_id in {track.requester for track in restored}:
-            if isinstance(user_id, int) and tombstones.erased_for_resume(user_id) and player.forget_person(user_id):
+        for track in restored:  # só o que voltou da sessão: um pedido feito depois do apagamento continua contando
+            if isinstance(track.requester, int) and tombstones.erased_for_resume(track.requester):
+                track.info.setdefault("extra", {})[FORGOTTEN] = True
                 player._erasure_unsaved = True
         player.rebuild_taste(played_tracks)
 

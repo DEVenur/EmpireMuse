@@ -418,12 +418,15 @@ async def test_an_erasure_before_the_player_is_back_marks_what_the_session_bring
     saved = AsyncMock()
     world.bot.get_cog = lambda name: NS(save_info=saved) if name == "PlayerSession" else None
     world.player._session_resuming = True
+    fresh = track("Nova", 2)  # pedida depois do apagamento, antes de a sessão antiga voltar
+    world.player.queue.append(fresh)
 
     PlayerSession._restore_tracks(cog, world.player, data, radio_session=False)
     saved.assert_not_awaited()  # ainda retomando: grava quando a retomada acaba
     await PlayerStateMixin.end_session_resume(world.player)
 
-    assert all(t.info["extra"][FORGOTTEN] for t in (*world.player.queue, world.player.played[0]))
+    assert all(t.info["extra"][FORGOTTEN] for t in (*data["queue"], world.player.played[0]))
+    assert FORGOTTEN not in fresh.info.get("extra", {})  # o pedido novo continua contando
     assert "extra" not in world.player.played[1].info or FORGOTTEN not in world.player.played[1].info["extra"]
     assert [e.user_id for e in world.player.taste.asked if e.user_id == 2] == []
     assert world.player._session_resuming is False
