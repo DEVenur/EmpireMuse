@@ -262,7 +262,7 @@ async def _sync_scope(bot: BotCore, scope: Scope, desired: Sequence[ApplicationC
         "Bot %s: comandos atualizados no Discord (%s): %s",
         bot.identifier,
         "globais" if scope is None else f"servidor {scope}",
-        ", ".join(changed),
+        _listed([plain_snippet(name, MAX_NAME_CHARS) for name in changed]),
     )
 
 

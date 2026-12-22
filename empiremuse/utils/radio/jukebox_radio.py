@@ -308,6 +308,7 @@ class JukeboxRadio(JukeboxStationMixin):
             await self.check_dj(member, bot, guild_id)
             player = await self._create_player(inter, bot, voice)
         else:
+            self._still_in_call(player, voice.id)
             self.pool.player_control.preparing.mark(player, request_of(inter))
         return await self.play_live(member, player, uuid, place_node=place_node)
 
@@ -382,6 +383,12 @@ class JukeboxRadio(JukeboxStationMixin):
             return channel.id
         channel_id = getattr(player, "channel_id", None)
         return int(channel_id) if channel_id else None
+
+    def _still_in_call(self, player: Any, channel_id: int) -> None:
+        """Um player que já existia e cujo bot saiu da call não recebe a rádio: quem o reconecta é o próprio player. Não vale para o que
+        o pedido acabou de criar, que pode ainda não aparecer na call no cache. Noutra call, quem recusa é o ``_requester_channel``."""
+        if bot_channel(player.bot, player.guild_id) is None and self._player_channel_id(player) == channel_id:
+            raise Refused("player.control.bot_unavailable")
 
     def _requester_channel(self, member: Any, player: Any) -> int:
         """A call do player, se quem pediu está nela agora (lido do bot que toca); senão ``Refused`` (dois pedidos de calls diferentes no

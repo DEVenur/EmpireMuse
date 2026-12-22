@@ -116,6 +116,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Reconexão à call que falha agora é avisada a quem pediu a entrada, em vez de parecer que o bot entrou.
 - Busca no player: uma pessoa não ocupa mais as duas vagas de busca da call.
 - Pedido recusado: o player passa para o pedido mais recente que ainda conta com ele.
+- Depois de uma queda da conexão com o Discord, um servidor que chega antes de a conexão voltar de vez não libera mais as ações do player.
+- Rádio ao vivo e estação: se o bot saiu da call e o player ficou, o pedido é recusado com "estou me reconectando", em vez de tocar sem estar na call.
+- Rádio ao vivo: conexões paradas no relay local não impedem mais as outras de entrar quando o limite está cheio.
+- Log da atualização dos comandos: os nomes saem sem formatação nem quebra de linha e com um limite de itens.
 - Jukebox, rádio ao vivo: parar a rádio não começa outra música quando o fim do ao vivo chega durante a parada; a votação enviada enquanto o player é destruído fecha a mensagem; começar uma estação cancelado no meio da saída da rádio não deixa o ao vivo tocando sozinho; as tarefas da Jukebox param no encerramento do bot; a mensagem de votação que não pôde ser atualizada vai ao log.
 - Player: uma nova tentativa do `stop` não para a mesma música quando ela volta a tocar durante a espera; a fila trocada volta inteira quando o bot não entra na call, também se outra pessoa tirou uma música nesse meio (o que ela tirou fica fora).
 - Player: limites por pessoa menos apertados para o uso normal (pausar e voltar duas vezes seguidas, pular algumas músicas, arrastar o volume): pausar 4 em 8 s, pular e voltar 6 em 12 s, avançar 4 em 10 s, e na API 20 ações em 10 s.

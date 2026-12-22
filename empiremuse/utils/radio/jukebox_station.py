@@ -221,6 +221,7 @@ class JukeboxStationMixin:
             await self.check_dj(member, bot, guild_id)
             player = await self._create_player(inter, bot, voice, local=False)
         else:
+            self._still_in_call(player, voice.id)
             self.pool.player_control.preparing.mark(player, request_of(inter))
         guild = bot.get_guild(guild_id)
         member = (guild.get_member(member.id) if guild is not None else None) or member

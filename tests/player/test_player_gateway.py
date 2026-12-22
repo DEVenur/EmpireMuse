@@ -195,6 +195,8 @@ async def test_votes_wait_for_the_shard_and_are_counted_when_it_returns(back):
     bot = pool.add()
     guild_id, player = await one_vote_of_four(pool, bot)
     pool.ready(bot, guild_id, [1, 2])  # quem ficou: um voto de dois basta
+    if back.startswith("guild_"):
+        await event(bot, "shard_connect", 0)  # o READY novo; só o servidor que chega depois dele conta
     await pool.service.settle(player)
     assert call_listeners(player) is None and player.done == []
     # qualquer servidor que prova que o shard voltou vale para todos os players dele
@@ -270,3 +272,21 @@ async def test_the_panel_click_with_two_bots_out_of_the_call_picks_the_last_call
     found = away_player(pool, shard_guild(0), 1)
     assert (found.bot.user.id if found else None) == chosen
     assert away_player(pool, shard_guild(0), 2) is None  # fora de qualquer call do servidor
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("arrival", ["guild_available", "guild_join"])
+@pytest.mark.parametrize("back", ["shard_connect", "shard_resumed", "shard_ready"])
+async def test_a_server_that_arrives_while_the_shard_reconnects_does_not_bring_it_up(arrival, back):
+    """Depois da queda a conexão nova já está aberta antes do READY ou do RESUMED: um servidor que chega nesse meio não prova nada."""
+    pool = Pool()
+    bot = pool.add()
+    guild = pool.ready(bot, shard_guild(0), [1])
+    connection(bot, closed=False)
+    await event(bot, "shard_ready", 0)
+    await event(bot, "shard_disconnect", 0)
+    await event(bot, arrival, guild)
+    assert not bot.gateway_up(guild.id)
+    await event(bot, back, 0)
+    await event(bot, arrival, guild)
+    assert bot.gateway_up(guild.id)
