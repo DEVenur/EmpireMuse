@@ -53,7 +53,7 @@ class DeezerClient:
     base_url = "https://api.deezer.com"
 
     def __init__(self, cache: Optional[TTLCache] = None):
-        self.cache = cache or TTLCache(maxsize=700, ttl=86400)
+        self.cache = cache if cache is not None else TTLCache(maxsize=700, ttl=86400)  # vazio também é falso
 
     async def request(self, path: str, params: dict = None):
         async with ClientSession() as session:

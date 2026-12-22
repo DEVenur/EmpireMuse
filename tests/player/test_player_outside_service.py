@@ -16,6 +16,7 @@ from empiremuse.cogs.music import Music
 from empiremuse.music_cog import radio_guard
 from empiremuse.music_cog.player_control import Reply, actor_of, refusal
 from empiremuse.player.results import Refused
+from empiremuse.serialization.session import MAX_DJ
 from empiremuse.utils.music import checks
 from empiremuse.utils.music.errors import GenericError, NotDJorStaff, NoVoice
 from empiremuse.utils.music.interactions.player_views import QueueInteraction
@@ -408,3 +409,37 @@ async def test_the_command_reaches_the_bot_that_answered_it():
     inter = click(second, 1)
     await Music.pause.callback(cog, inter)
     assert (first.player.done, second.player.done) == ([], [("pause", True)])
+
+
+@pytest.mark.regression
+async def test_a_command_promotion_with_a_full_dj_list_drops_who_left():
+    world = rule_world("nobody", restricted=False)
+    world.player.dj.update(range(1000, 1000 + MAX_DJ))
+    inter = click(world, 1)
+    await ask(world, inter)
+    await checks.accept_dj(inter)
+    assert world.player.dj == {1}
+
+
+async def test_a_dropped_request_promotes_nobody_and_leaves_the_others_waiting():
+    world = rule_world("nobody", restricted=False)
+    dropped, kept = click(world, 1), click(world, 2)
+    await ask(world, dropped)
+    await ask(world, kept)
+    checks.drop_dj(dropped)
+    await checks.accept_dj(dropped)
+    assert world.player.dj == set()
+    await checks.accept_dj(kept)
+    assert world.player.dj == {2}
+
+
+async def test_accepting_promotes_and_tells_the_call(monkeypatch):
+    told = AsyncMock()
+    monkeypatch.setattr(checks, "post_dj_added", told)
+    world = rule_world("nobody", restricted=False)
+    inter = click(world, 1)
+    await ask(world, inter)
+    await checks.accept_dj(inter)
+    assert world.player.dj == {1}
+    player, _, user, voice_id = told.await_args.args
+    assert (player, user.id, voice_id) == (world.player, 1, world.channel.id)

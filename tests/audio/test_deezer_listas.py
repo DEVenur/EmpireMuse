@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from cachetools import TTLCache
 
 from empiremuse.utils.music.audio_sources.deezer import DeezerClient
 from empiremuse.utils.music.errors import GenericError
@@ -80,3 +81,8 @@ def test_as_faixas_de_um_album_usam_os_dados_dele(numbers):
     assert facts(songs) == expected(*numbers)
     assert songs[0].info["artworkUrl"] == ALBUM["cover_big"]
     assert songs[0].info["extra"]["album"] == {"name": "Disco", "url": "https://deezer.com/album/9/tracks"}
+
+
+def test_o_cache_compartilhado_ainda_vazio_e_usado():
+    shared = TTLCache(maxsize=10, ttl=60)
+    assert DeezerClient(shared).cache is shared

@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 from empiremuse.utils.music.models.helpers import (
     emoji_pattern,
     logger,
+    rejoin,
 )
 
 
@@ -650,7 +651,7 @@ class PlayerVoiceMixin:
     async def update_stage_topic(self, reconnect=True, clear=False, force=False):
         if not self.guild.me.voice:
             if reconnect:
-                await self.connect(self.last_channel.id)
+                await rejoin(self, self.last_channel.id)
             return
 
         if not self.stage_title_event:
@@ -755,7 +756,7 @@ class PlayerVoiceMixin:
                         )
                         await self.destroy()
                         return
-                    await self.connect(self.last_channel.id)
+                    await rejoin(self, self.last_channel.id)
 
                 self.locked = False
 

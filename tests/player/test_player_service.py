@@ -8,6 +8,7 @@ import pytest
 from empiremuse.player import service as service_module
 from empiremuse.player.call import resolve_call
 from empiremuse.player.results import Actor, Done, Refused, Voted
+from empiremuse.serialization.session import MAX_DJ
 from tests.support.player_world import BOT_ID, World, song
 
 pytestmark = pytest.mark.asyncio
@@ -269,3 +270,27 @@ async def test_pausing_and_resuming_twice_in_a_row_is_normal_use():
     world = World(people=1, requester=1)
     results = [await action(ME) for action in (world.do.pause, world.do.resume) * 2]
     assert all(isinstance(r, Done) for r in results), [kind(r) for r in results]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("loop", "loops"), [("current", 0), (False, 3)])
+async def test_a_skip_that_lost_the_quorum_during_the_answer_keeps_the_repeat(loop, loops):
+    world = World(people=3, requester=9)
+    world.player.loop, world.player.current.info["extra"]["track_loops"] = loop, loops
+    await world.do.vote_skip(ME)
+
+    async def joins(_):
+        world.join(4)
+        world.join(5)
+
+    result = await world.do.vote_skip(Actor(2, guild_id=1), announce=joins)
+    assert isinstance(result, Voted) and not result.passed and world.player.done == []
+    assert (world.player.loop, world.player.current.info["extra"]["track_loops"]) == (loop, loops)
+
+
+@pytest.mark.regression
+async def test_promoting_with_a_full_dj_list_drops_who_left_and_stays_within_the_session_limit():
+    world = World(people=1, requester=9)
+    world.player.dj.update(range(1000, 1000 + MAX_DJ))
+    assert (await world.do.pause(ME)).dj_granted
+    assert world.player.dj == {1}

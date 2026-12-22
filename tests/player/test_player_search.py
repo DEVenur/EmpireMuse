@@ -97,9 +97,29 @@ def test_um_pedido_novo_cancela_o_anterior_da_mesma_pessoa():
         room.node.answers = {VIDEO: [tune("a", 0)]}
         room.node.gate.set()
         old, new = await asyncio.gather(first, second)
-        assert flying == 2  # o nó não sabe que ninguém espera o primeiro
+        assert flying == 1  # o nó não sabe que ninguém espera o primeiro, que segura a única vaga da pessoa
         assert old == Refused("busy", {"reason": "replaced"})
         assert new["kind"] == "track"
+
+    asyncio.run(run())
+
+
+@pytest.mark.regression
+def test_uma_pessoa_nao_toma_as_duas_vagas_da_call():
+    async def run():
+        room = Room()
+        room.node.gate = asyncio.Event()
+        first = asyncio.create_task(room.do.search(Actor(1), "um", ["youtube"]))
+        await settle()
+        again = asyncio.create_task(room.do.search(Actor(1), "dois", ["youtube"]))
+        await settle()
+        other = asyncio.create_task(room.do.search(Actor(2), "outra", ["youtube"]))
+        await settle()
+        asked = list(room.node.asked)
+        room.node.gate.set()
+        await asyncio.gather(first, again, other)
+        assert asked == ["ytsearch:um", "ytsearch:outra"]
+        assert room.do._seats.busy == 0
 
     asyncio.run(run())
 
@@ -123,7 +143,7 @@ def test_quinze_buscas_seguidas_nao_passam_das_vagas_e_a_troca_responde_logo():
         flying = room.node.flying
         room.node.gate.set()
         last = await tasks[-1]
-        assert (replaced, flying, room.node.most) == (["busy"] * 14, 2, 2)
+        assert (replaced, flying, room.node.most) == (["busy"] * 14, 1, 1)
         assert last["results"][0]["status"] == "ok"
         assert room.do._seats.busy == 0
 

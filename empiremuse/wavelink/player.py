@@ -123,7 +123,9 @@ class Track:
         self.id = id_
         self.info = info
         self.query = query
-        self.info["pluginInfo"] = kwargs.get("pluginInfo", {})
+        self.info["pluginInfo"] = dict(
+            kwargs.get("pluginInfo") or {}
+        )  # cópia: as faixas de um álbum recebem o mesmo dict
         self.info["id"] = id_
 
         self.title = info.get("title", "")[:97]
@@ -378,6 +380,7 @@ class Player:
                 await channel.connect(cls=WavelinkVoiceClient, reconnect=False)
             except Exception:
                 __log__.exception("Falha em connect")
+                raise
 
         elif guild.voice_client.channel.id != channel_id:
             await guild.voice_client.move_to(channel)

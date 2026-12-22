@@ -9,6 +9,7 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 PREPARING_S = 15 * 60  # a vida de uma interação: a marca de um comando que nunca disse que terminou deixa de contar
+
 # o painel desiste de um pedido que passa 5 s sem resposta: os dois prazos, juntos, cabem nele
 CLOSING_WAIT_S = 3  # quanto a vaga de criação espera o player desfeito sair do servidor
 ANSWER_WAIT_S = 1  # quanto a resposta da recusa espera a remoção, que segue sozinha
@@ -83,7 +84,7 @@ class Preparing:
         try:
             async with self.creating(player.guild_id):
                 if others := self._others(player, request):
-                    self._made[player] = next(iter(others))  # o último recusado é quem o desfaz
+                    self._made[player] = next(reversed(others))  # a marca viva mais nova; o último recusado o desfaz
                 elif _idle(player):
                     await player.destroy()
                     await asyncio.wait({player.closing}, timeout=CLOSING_WAIT_S)
