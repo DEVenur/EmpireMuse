@@ -201,6 +201,8 @@ class Player:
         The channel the player is connected to. Could be None if the player is not connected.
     """
 
+    play_generation: int = 0  # sobe a cada ``play``: a mesma instância tocada de novo é outra reprodução
+
     def __init__(self, bot: Union[commands.Bot, commands.AutoShardedBot], guild_id: int, node, **kwargs):
         self.bot = bot
         self.guild_id = guild_id
@@ -430,6 +432,7 @@ class Player:
             return
 
         self.current = track
+        self.play_generation += 1
 
         self.current_encoded = kwargs.pop("temp_id", None) or track.id
         self.sent_from = int(start)
@@ -482,7 +485,11 @@ class Player:
 
         Stop the Player's currently playing song.
         """
-        stopped = self.current
+        stopped, generation = self.current, self.play_generation
+
+        def same_play() -> bool:
+            return self.current is stopped and self.play_generation == generation
+
         if self.node.version == 3:
             await self.node._send(op="stop", guildId=str(self.guild_id))
         else:
@@ -491,11 +498,11 @@ class Player:
                 self.guild_id,
                 {"encodedTrack": None},
                 replace=True,
-                retry_if=lambda: self.current is stopped or self.current_encoded is None,
+                retry_if=lambda: same_play() or self.current_encoded is None,
             )
         __log__.debug(f"PLAYER | Current track stopped:: {str(self.current)} ({self.channel_id})")
-        if self.current is not stopped:
-            return  # outra música começou enquanto o nó respondia: ela continua
+        if not same_play():
+            return  # outra música (ou a mesma, de novo) começou enquanto o nó respondia: ela continua
         self.current = None
         self.current_encoded = None
 

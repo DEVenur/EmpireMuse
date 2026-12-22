@@ -44,6 +44,8 @@ def song(uid: str, requester: int = 1, *, duration: int = 200_000, autoplay: boo
 
 
 class Player(PlayerTasteMixin):
+    play_generation = 0  # como o ``wavelink.Player``, cujo ``stop`` alguns testes usam
+
     def __init__(self, world: "World", current, queue, **state):
         self.world, self.bot, self.guild_id, self.last_channel = world, world.bot, 1, world.channel
         self._last_guild, self.current, self.last_track = world.guild, current, current

@@ -192,6 +192,13 @@ class JukeboxRadio(JukeboxStationMixin):
         task.add_done_callback(self._tasks.discard)
         return task
 
+    async def close(self) -> None:
+        """Encerramento do pool: prazos de voto, voltas e fechamentos de mensagem não sobrevivem aos bots."""
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     def vote_cap(self) -> int:
         config = getattr(self.pool, "config", None)
         value = config.get("VOTE_SKIP_AMOUNT") if isinstance(config, dict) else None
@@ -846,6 +853,10 @@ class JukeboxRadio(JukeboxStationMixin):
             if player.radio_vote is vote:
                 player.radio_vote = None  # sem mensagem nem prazo, o voto não pode bloquear os próximos pedidos
             raise
+        if player.radio_vote is not vote:
+            # anulado durante o envio (player destruído, transição): o fechamento já rodou sem a mensagem, então ela fecha aqui
+            self._spawn(self._close_vote_message(vote, jukebox_ui.vote_expired(self._tr(player))))
+            raise Refused("jukebox.radio.player_closed" if player.is_closing else "jukebox.radio.vote.expired")
         vote.task = self._spawn(self._expire_later(player, vote.nonce))
         _changed(player)
         return "jukebox.radio.vote.opened", {"channel": f"<#{channel.id}>", "seconds": VOTE_TTL_S}
@@ -906,10 +917,12 @@ class JukeboxRadio(JukeboxStationMixin):
             if self._passes(player, vote):
                 await self._pass(player)
                 return "jukebox.radio.vote.counted", {}
-            with suppress(Exception):
+            try:
                 await vote.message.edit(
                     **self._vote_payload(player, vote), allowed_mentions=disnake.AllowedMentions.none()
                 )
+            except Exception as error:  # noqa: BLE001 - o voto contou mesmo assim; só o tipo vai ao log
+                logger.warning("Mensagem da votação do modo rádio não atualizada (%s)", type(error).__name__)
             _changed(player)
             return "jukebox.radio.vote.counted", {}
 

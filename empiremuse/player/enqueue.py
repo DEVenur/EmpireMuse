@@ -367,15 +367,23 @@ class EnqueueOps:
             def take_back() -> None:
                 """Só o que ainda é deste pedido: a fila pode ter mudado enquanto o bot entrava."""
                 undo = player.queue_undo
-                swapped = order.replace and undo is not None and undo.id == ctx.fields["undo"]["id"]
+                ours = order.replace and undo is not None and undo.id == ctx.fields["undo"]["id"]
+                # sem volta, alguém desfez a troca (a fila de antes já voltou); a volta de outra troca, a fila é a dela. A de uma remoção
+                # depois desta troca não impede a fila de antes de voltar: só o que essa remoção tirou fica fora
+                swapped = ours or (order.replace and undo is not None and not undo.added)
                 old = waiting | {track.unique_id for _, track in taken}
                 asked, queued = {track.unique_id for track in tracks}, {track.unique_id for track in player.queue}
                 mine = asked - (set() if swapped else old)
                 left = queued & mine
                 rest = [track for track in player.queue if track.unique_id not in mine]
-                refill(player.queue, [*(track for _, track in taken), *rest] if swapped else rest)
-                back_to_history(gone, left)
                 if swapped:
+                    out = {track.unique_id for track in rest} | (
+                        set() if ours or undo is None else {track.unique_id for _, track in undo.taken}
+                    )
+                    rest = [*(track for _, track in taken if track.unique_id not in out), *rest]
+                refill(player.queue, rest)
+                back_to_history(gone, left)
+                if ours:
                     player.queue_undo = None
                 # uma que já tocou, ou que outra ação tirou e pode devolver, ainda é efeito do pedido
                 if order.on_write is not None and asked <= queued and swapped is order.replace:

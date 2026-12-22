@@ -212,6 +212,21 @@ class TestConnect:
         assert w.ports.in_channel() is True and await w.ports.connect() is True
 
     @pytest.mark.asyncio
+    @pytest.mark.regression
+    async def test_at_boot_the_connect_waits_for_a_music_node_instead_of_failing(self):
+        """Achado ao vivo: "Rádio não conectou (GenericError)" uma vez por subida; a rádio retomava antes de algum nó do Lavalink ficar pronto."""
+        from empiremuse.utils.music.errors import GenericError
+
+        w = build()
+        node = SimpleNamespace(identifier="LOCAL")
+        w.music.get_best_node.side_effect = [GenericError("sem nós"), node]
+        w.bot.wait_for = AsyncMock(return_value=node)
+
+        assert await w.ports.connect() is True
+        w.bot.wait_for.assert_awaited_once()
+        assert w.bot.wait_for.await_args.args == ("wavelink_node_ready",)
+
+    @pytest.mark.asyncio
     async def test_a_gone_bot_or_channel_cannot_connect(self):
         assert await build(has_channel=False).ports.connect() is False
 

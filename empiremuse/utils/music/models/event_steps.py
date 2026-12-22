@@ -15,6 +15,7 @@ from empiremuse.rules.error_code import safe_error_code
 from empiremuse.rules.text import plain_snippet
 from empiremuse.utils.music.converters import time_format, md_link, md_code
 from empiremuse.utils.music.errors import code_suffix
+from empiremuse.utils.music.live_mark import is_live
 from empiremuse.utils.music.models.helpers import (
     LAVALINK_LOG_LIMIT,
     get_start_pos,
@@ -288,9 +289,22 @@ def _he_spawn_new_node_task(self, **kwargs) -> None:
     self._new_node_task = self.bot.loop.create_task(self._wait_for_new_node(**kwargs))
 
 
+def _he_live_track_ended(self, event) -> bool:
+    """O fim é da faixa ao vivo da Jukebox (marcada), mesmo com ``radio_mode`` já limpo: parar a rádio sai de R antes de o ``stop`` voltar."""
+    sent = _he_event_encoded(event)
+    return any(
+        is_live(track) and (sent is None or sent == getattr(track, "id", None))
+        for track in (self.current, self.last_track)
+        if track is not None
+    )
+
+
 async def _he_track_end(self, event) -> None:
     if event.node.identifier != self.node.identifier:
         return
+
+    if _he_live_track_ended(self, event):
+        return  # quem sai de R para ou toca o próximo por conta própria: este fim nunca começa outra música
 
     self.bot.dispatch("wavelink_track_end", player=self, track=self.last_track, reason=event.reason)
 

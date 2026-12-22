@@ -101,6 +101,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Jukebox, rádio ao vivo: parar a rádio não começa outra música quando o fim do ao vivo chega durante a parada; a votação enviada enquanto o player é destruído fecha a mensagem; começar uma estação cancelado no meio da saída da rádio não deixa o ao vivo tocando sozinho; as tarefas da Jukebox param no encerramento do bot; a mensagem de votação que não pôde ser atualizada vai ao log.
+- Player: uma nova tentativa do `stop` não para a mesma música quando ela volta a tocar durante a espera; a fila trocada volta inteira quando o bot não entra na call, também se outra pessoa tirou uma música nesse meio (o que ela tirou fica fora).
+- Player: limites por pessoa menos apertados para o uso normal (pausar e voltar duas vezes seguidas, pular algumas músicas, arrastar o volume): pausar 4 em 8 s, pular e voltar 6 em 12 s, avançar 4 em 10 s, e na API 20 ações em 10 s.
+- Rádios 24 h: na subida, a rádio espera um servidor de música ficar pronto antes de entrar na call, em vez de falhar uma vez com "Rádio não conectou".
 - Activity: a reconferência respeita o prazo da sessão. Player: o apagamento do gosto inclui a fila e a retomada, e o log de capas conta recusas por host sem guardar endereços.
 - Autoplay: quando a busca por músicas relacionadas trava, ainda sobra tempo para buscar pelo artista da mesma faixa.
 - Autoplay e rádios: apagar os dados de uma pessoa preserva o pedido de quem também pediu a música. A reserva tenta outros artistas dentro do prazo, as buscas respeitam os limites de espera e de envio, e as leituras das rádios terminam no encerramento.
