@@ -93,6 +93,11 @@ class Mundo:
         return await self.mundo.service.erase_user(ALVO, source="slash")
 
 
+@pytest.fixture(autouse=True)
+def travas_novas(monkeypatch):
+    monkeypatch.setattr(player_resume, "_session_locks", {})  # cada teste tem o seu loop
+
+
 @pytest.fixture(params=["file", "mongo"])
 def kind(request):
     return request.param
@@ -126,9 +131,16 @@ async def test_a_save_in_progress_finishes_first_and_loses_nothing(kind, monkeyp
     await mundo.gravar(sessao())
 
     async with player_resume.session_lock(BOT_ID, SERVIDOR):  # uma gravação na vez da sessão
+        vez = player_resume.session_lock(BOT_ID, SERVIDOR)
+        chegou, espera = asyncio.Event(), vez.acquire
+
+        async def avisa_e_espera():
+            chegou.set()
+            return await espera()
+
+        monkeypatch.setattr(vez, "acquire", avisa_e_espera)
         apagamento = asyncio.create_task(mundo.apagar())
-        for _ in range(50):
-            await asyncio.sleep(0)
+        await asyncio.wait_for(chegou.wait(), 5)  # o apagamento chegou à vez e espera a gravação
         assert not apagamento.done()
         await mundo.gravar(sessao(extra_queue=[info(6, OUTRO), info(7, ALVO)]))
     relatorio = await apagamento
@@ -217,6 +229,32 @@ async def test_a_stored_session_of_a_bot_outside_the_pool_is_marked_or_reported(
         assert relatorio.status is ErasureStatus.PARTIAL and KEY in relatorio.failed
     else:
         assert relatorio.status is ErasureStatus.OK and relatorio.counts[KEY] == 2
+
+
+async def test_a_cancelled_migration_keeps_its_turn_until_the_write_ends(monkeypatch, tmp_path):
+    """O cog descarregado cancela a subida, mas a escrita segue na thread: a vez só passa quando ela termina."""
+    mundo = Mundo("file", monkeypatch, tmp_path)
+    gravando, pode_terminar, apagou = asyncio.Event(), asyncio.Event(), []
+
+    async def save(_guild_id, _dados):
+        gravando.set()
+        await pode_terminar.wait()
+        return True
+
+    async def delete(guild_id):
+        apagou.append(guild_id)
+
+    subida = asyncio.create_task(mundo.cog._migrate(sessao(), save, delete))
+    await asyncio.wait_for(gravando.wait(), 5)
+    subida.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await subida
+
+    vez = player_resume.session_lock(BOT_ID, SERVIDOR)
+    assert vez.locked()
+    pode_terminar.set()
+    async with asyncio.timeout(5), vez:
+        assert apagou == [SERVIDOR]
 
 
 async def test_a_bak_that_alone_holds_the_tracks_is_marked(monkeypatch, tmp_path):

@@ -366,7 +366,7 @@ class MemberRisk(MemberApiCase):
 
         def has(token: object, line: str) -> bool:
             """O id inteiro: a ref hexadecimal de uma linha pode conter os dígitos."""
-            return re.search(rf"\b{token}\b", line) is not None
+            return re.search(rf"(?<![0-9A-Za-z]){token}(?![0-9A-Za-z])", line) is not None
 
         for line in logs.output:
             assert not (has(MEMBER, line) and has(ALFA, line)), line

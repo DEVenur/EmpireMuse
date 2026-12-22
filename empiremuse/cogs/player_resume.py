@@ -460,6 +460,10 @@ class PlayerSession(commands.Cog):
             settle_boot_erasures(self.bot.pool)
 
     async def _migrate(self, data: dict, save, delete) -> None:
+        """A migração de uma sessão, numa tarefa própria: cancelar a subida não solta a vez antes de a escrita terminar."""
+        await self._own_task(self._migrate_in_turn(data, save, delete))
+
+    async def _migrate_in_turn(self, data: dict, save, delete) -> None:
         """Copia a sessão lida para o outro armazenamento e apaga a origem, na vez da sessão (S-62). A cópia em memória pode ser de antes
         de um apagamento: as faixas de quem foi apagado ganham a marca antes de gravar. Gravação que falhou não apaga a origem."""
         guild_id = data["_id"]
