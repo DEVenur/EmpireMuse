@@ -159,6 +159,7 @@ class World:
             guilds=[self.guild],
             get_channel=lambda cid: self.guild.get_channel(cid),
             get_color=lambda *_: 0,
+            get_cog=lambda name: None,
             dispatch=Mock(),
         )
         for uid in range(1, people + 1):

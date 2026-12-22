@@ -102,6 +102,11 @@ class ErasureTombstones:
         ended = self._ended_ms.get(int(user_id))
         return wall_ms if ended is None else max(wall_ms, ended + 1)
 
+    def erased_after(self, user_id: int, read_at: float) -> bool:
+        """Houve apagamento desta pessoa depois de ``read_at`` (sem a regra da idade de ``stale``)."""
+        erased_at = self._erased_at.get(int(user_id))
+        return erased_at is not None and erased_at >= read_at
+
     def mark(self, user_id: int) -> None:
         self.prune()
         self._erased_at[int(user_id)] = self._clock()

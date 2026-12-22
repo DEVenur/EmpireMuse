@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import disnake
 import pytest
 
+from empiremuse.utils.erasure import ErasureTombstones
 from empiremuse.cogs import player_resume
 from empiremuse.cogs.player_resume import PlayerSession
 from empiremuse.logs.setup import configure_logging
@@ -71,6 +72,7 @@ def cog_de_sessoes(*, mongo=(), local=(), para_mongo=False):
         loop=SimpleNamespace(create_task=lambda coro: (coro.close(), MagicMock())[1]),
         get_guild=lambda _id: None,
         music=SimpleNamespace(players={}),
+        pool=SimpleNamespace(erasure_tombstones=ErasureTombstones()),
     )
     cog.get_player_sessions_mongo = AsyncMock(return_value=list(mongo))
     cog.get_player_sessions_local = AsyncMock(return_value=list(local))

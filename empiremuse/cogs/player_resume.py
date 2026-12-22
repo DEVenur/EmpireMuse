@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Coroutine
 from contextlib import suppress
-from typing import Any, Union
+from typing import Any, Optional, Union
 from weakref import WeakValueDictionary
 
 import disnake
@@ -328,6 +328,8 @@ class PlayerSession(commands.Cog):
             return
 
         try:
+            # antes da leitura: um apagamento depois dela ainda marca as faixas
+            read_at = self.bot.pool.erasure_tombstones.now()
             mongo_sessions = await self.get_player_sessions_mongo()
             local_sessions = await self.get_player_sessions_local()
 
@@ -375,7 +377,7 @@ class PlayerSession(commands.Cog):
                     self.bot.players_resumed[data["_id"]]
                 except KeyError:
                     self.bot.players_resumed[data["_id"]] = self.bot.loop.create_task(
-                        self.resume_player(data, hints=hints)
+                        self.resume_player(data, hints=hints, read_at=read_at)
                     )
                     await asyncio.sleep(1)
 
@@ -495,7 +497,7 @@ class PlayerSession(commands.Cog):
         except TypeError, ValueError:
             return None
 
-    async def resume_player(self, data: dict, hints: list = None):
+    async def resume_player(self, data: dict, hints: list = None, read_at: Optional[float] = None):
         if hints is None:
             hints = []
 
@@ -787,7 +789,7 @@ class PlayerSession(commands.Cog):
                     await self.voice_check(voice_channel)
 
             radio_session = bool(data.get("radio_session"))
-            self._restore_tracks(player, data, radio_session=radio_session)
+            self._restore_tracks(player, data, radio_session=radio_session, read_at=read_at)
 
             if player.controller_mode is False:
                 try:
@@ -841,7 +843,7 @@ class PlayerSession(commands.Cog):
         except Exception:
             logger.exception("Falha crítica ao retomar players")
 
-    def _restore_tracks(self, player, data: dict, *, radio_session: bool) -> None:
+    def _restore_tracks(self, player, data: dict, *, radio_session: bool, read_at: Optional[float] = None) -> None:
         """Fila, histórico, fila do autoplay e faixas que falharam da sessão gravada. Na sessão gravada no modo rádio da Jukebox as que falharam
         voltam para ``failed_tracks``, não para a fila: elas são de antes da rádio, e a retomada fica ociosa (Crivo, revisão 4 do PR 270)."""
         tracks, playlists = self.bot.pool.process_track_cls(data["queue"])
@@ -852,6 +854,12 @@ class PlayerSession(commands.Cog):
         player.queue_autoplay.extend(queue_autoplay_tracks[:1])  # a versão anterior guardava a lista inteira
         failed_tracks, playlists = self.bot.pool.process_track_cls(data.get("failed_tracks", []), playlists)
         (player.failed_tracks if radio_session else player.queue).extend(failed_tracks)
+        if read_at is not None:  # apagado enquanto a retomada corria: o que a sessão lida trouxe dele sai marcado
+            tombstones = self.bot.pool.erasure_tombstones
+            restored = (*tracks, *played_tracks, *queue_autoplay_tracks, *failed_tracks)
+            for user_id in {track.requester for track in restored}:
+                if isinstance(user_id, int) and tombstones.erased_after(user_id, read_at):
+                    player.forget_person(user_id)
         player.rebuild_taste(played_tracks)
 
     @staticmethod
