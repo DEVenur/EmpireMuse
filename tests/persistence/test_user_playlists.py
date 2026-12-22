@@ -305,6 +305,19 @@ async def test_a_playlist_made_between_two_erasures_written_back_late_leaves_eve
     assert await saved(world) == set()
 
 
+async def test_a_playlist_written_back_late_leaves_when_the_clock_went_back_before_the_first_erasure(world):
+    old = await world.store.create(writer(world), "Antiga")
+    doc = await world.database.find_doc(old.id, db_name=PLAYLISTS_DB, collection="global")
+    world.parede.avancar(-30)  # o relógio de parede voltou antes do primeiro apagamento
+    await world.service.erase_user(ALVO, source="slash")
+
+    await gravar(world, "global", PLAYLISTS_DB, old.id, dict(doc))  # outro processo gravou de volta o que tinha lido
+    world.gate.set()
+    await world.service.wait_rechecks()
+
+    assert await saved(world) == set()
+
+
 # ---------------------------------------------------------------------- favoritas
 
 

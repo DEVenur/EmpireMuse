@@ -164,6 +164,8 @@ class ErasureService:
             float
         ] = []  # execuções (OK e PARTIAL) de todos: o teto global conta execuções, não só sucessos
         self._tasks: set[asyncio.Task] = set()
+        # o ``created_at`` mais novo apagado nesta execução: piso do corte da passada 2
+        self._newest_ms: dict[int, int] = {}
 
     @property
     def tombstones(self) -> ErasureTombstones:
@@ -246,6 +248,7 @@ class ErasureService:
         snapshot = _Snapshot(secrets.token_bytes(16), {}, ok=False)
         try:
             self.tombstones.mark(user_id)  # passo 1: antes de qualquer outro
+            self._newest_ms.pop(user_id, None)
             snapshot = await self._snapshot(user_id)
             memory = await self._clear_memory(user_id)
             step3 = {store.key: await self._erase_store(store, user_id) for store in STORES}
@@ -355,11 +358,16 @@ class ErasureService:
             key = str(doc.get("_id", ""))
             if store.action is StoreAction.DELETE_OWNED and doc.get("owner") == str(user_id):
                 found.append(key)
+                self._note_created(user_id, doc.get("created_at"))
             if store.action is StoreAction.DELETE_MATCHING and custom_favorite_key_matches(key, user_id):
                 found.append(key)
             elif store.action is StoreAction.ANONYMIZE and doc.get("updated_by") == str(user_id):
                 found.append(key)
         return found
+
+    def _note_created(self, user_id: int, created: Any) -> None:
+        if isinstance(created, int) and not isinstance(created, bool):
+            self._newest_ms[user_id] = max(created, self._newest_ms.get(user_id, created))
 
     async def _apply(self, store: StoreRef, user_id: int, ids: list[str]) -> None:
         database = self._database(store)
@@ -483,7 +491,11 @@ class ErasureService:
     def _schedule_recheck(self, user_id: int, snapshot: _Snapshot) -> None:
         # ainda com o lock: nada novo do membro foi gravado antes disto. Depois do fim do apagamento anterior, mesmo com o relógio de
         # volta: senão uma playlist feita entre os dois, gravada de volta atrasada, passaria pela passada 2 deste
-        erased_ms = self.tombstones.not_before(user_id, int(self._wall_clock() * 1000))
+        # e nunca abaixo do ``created_at`` mais novo apagado: com o relógio de volta, o que voltar atrasado ainda fica abaixo do corte
+        erased_ms = max(
+            self.tombstones.not_before(user_id, int(self._wall_clock() * 1000)),
+            self._newest_ms.pop(user_id, 0),
+        )
         self.tombstones.ended(
             user_id, erased_ms
         )  # o que for gravado depois fica acima desta hora, mesmo com o relógio de volta
