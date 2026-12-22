@@ -890,9 +890,6 @@ class PlayerSession(commands.Cog):
 
                 player.volume = int(data["volume"])
 
-                if player.volume != 100 and player.node.version == 3:
-                    player.filters["volume"] = max(min(player.volume, 1000), 0)
-
                 player.nightcore = data.get("nightcore")
 
                 if player.nightcore:
@@ -903,6 +900,10 @@ class PlayerSession(commands.Cog):
                         await player.update_filters()
 
                     await player.connect(voice_channel.id)
+                    if player.volume != 100:
+                        # o volume volta como volume do player, nunca como filtro: um filtro ficaria multiplicando o próximo
+                        # ``set_volume`` e, com 0 (silenciar), deixaria a call muda para sempre
+                        await player.set_volume(player.volume)
 
                     await self.voice_check(voice_channel)
 

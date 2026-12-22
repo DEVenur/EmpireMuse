@@ -768,7 +768,7 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
 
     async def volume(self, actor: Actor, value: int, *, announce: Announce = None, on_wait: OnWait = None) -> Result:
         async def body(ctx: Ctx) -> Result:
-            if not 4 < value < 151:
+            if value != 0 and not 4 < value < 151:  # 0 silencia a call
                 return Refused("out_of_range")
             return await self._dj_rule(ctx, announce, lambda: ctx.player.set_volume(value))
 
