@@ -105,6 +105,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Testes (T-1223): a inicialização do pool no teste de comandos do dono não interfere mais nos testes de logs.
 - Player (T-1220): se a criação por comando falhar, o bot desfaz apenas o player que o pedido criou e que ninguém mais está usando.
 - API do painel (T-1220): o encerramento espera também pelas revogações dos logins em andamento, dentro do mesmo prazo.
 - Rádio ao vivo (T-1220): a reconexão preserva o volume escolhido na call, inclusive o silêncio.
