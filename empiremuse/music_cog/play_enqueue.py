@@ -27,6 +27,7 @@ from empiremuse.utils.music.checks import (
 )
 from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.converters import time_format, fix_characters, URL_REG, music_source_image, md_link, md_code
+from empiremuse.utils.music.models import SilentYTDLLogger
 from empiremuse.utils.music.errors import (
     GenericError,
     NoVoice,
@@ -42,6 +43,31 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from empiremuse.music_cog.play_state import PlayState
+
+PLAYLIST_LOOKUP_TIMEOUT_S = 5.0  # a consulta inteira da playlist no yt-dlp, antes de as músicas entrarem na fila
+
+
+def _extract_playlist(url: str) -> Any:
+    """Os dados da playlist, sem as faixas, com prazo por conexão e sem repetir. Roda numa thread."""
+    options = {
+        "extract_flat": True,
+        "quiet": True,
+        "no_warnings": True,
+        "lazy_playlist": True,
+        "simulate": True,
+        "playlistend": 0,
+        "cachedir": str(paths.RUNTIME_DIR / ".ytdl_cache"),
+        "allowed_extractors": [
+            r".*youtube.*",
+        ],
+        "extractor_args": {"youtubetab": {"skip": ["webpage"]}},
+        "socket_timeout": PLAYLIST_LOOKUP_TIMEOUT_S,
+        "extractor_retries": 0,
+        "logger": SilentYTDLLogger(),
+    }
+    with YoutubeDL(options) as ydl:
+        return ydl.extract_info(url, download=False)
+
 
 # O corpo da classe usa estes nomes, então eles precisam existir neste módulo.
 
@@ -533,24 +559,10 @@ class PlayEnqueueMixin:
 
             else:
                 try:
-                    with YoutubeDL(
-                        {
-                            "extract_flat": True,
-                            "quiet": True,
-                            "no_warnings": True,
-                            "lazy_playlist": True,
-                            "simulate": True,
-                            "playlistend": 0,
-                            "cachedir": str(paths.RUNTIME_DIR / ".ytdl_cache"),
-                            "allowed_extractors": [
-                                r".*youtube.*",
-                            ],
-                            "extractor_args": {"youtubetab": {"skip": ["webpage"]}},
-                        }
-                    ) as ydl:
-                        playlist_data = await bot.loop.run_in_executor(
-                            None, lambda: ydl.extract_info(q, download=False)
-                        )
+                    # a espera pela thread também conta no prazo; ela não para no meio, e o yt-dlp abre e fecha dentro dela
+                    playlist_data = await asyncio.wait_for(
+                        bot.loop.run_in_executor(None, _extract_playlist, q), PLAYLIST_LOOKUP_TIMEOUT_S
+                    )
 
                     thumb = playlist_data["thumbnails"][0]["url"]
                     url = cover_url(thumb)

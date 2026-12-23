@@ -16,6 +16,7 @@ from empiremuse.utils.music.models.helpers import (
     native_sources as native_sources,
     get_start_pos as get_start_pos,
     CustomYTDL as CustomYTDL,
+    SilentYTDLLogger as SilentYTDLLogger,
     music_mode as music_mode,
 )
 from empiremuse.utils.music.models.tracks import (

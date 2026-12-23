@@ -11,16 +11,20 @@
 Dublês de ``test_playlist_cover_service``; relógio injetado, sem ``sleep`` real.
 """
 
+import asyncio
 import json
 import logging
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from yt_dlp import YoutubeDL
 
 from empiremuse.rules.playlist_cover import GC_GRACE_S, CoverState, plc_name, state_id, url_hash
 from empiremuse.rules.playlists import Playlist
 from empiremuse.utils.bounded_json import MAX_BODY
+from empiremuse.utils.music.cover_fetch import CoverError
 from empiremuse.utils.music.playlist_cover_emojis import registry
 from empiremuse.utils.music.playlist_cover_service import WARN_EVERY_S, playlist_emoji
 from empiremuse.utils.music.playlist_cover_store import COVERS_DB, REFS, STATES, RefRecord
@@ -319,3 +323,63 @@ async def test_a_bad_oembed_answer_only_skips_the_play_artwork(monkeypatch, capl
 
     assert info == {}
     assert error in caplog.text and "PLabc" not in caplog.text
+
+
+LISTED = {"id": "PLabc", "thumbnails": [{"url": "https://i.ytimg.com/vi/x/hqdefault.jpg"}]}
+
+
+async def owner_artwork(monkeypatch, extract_info) -> tuple[dict, object]:
+    """A etapa da arte do ``/play`` para o dono, com ``extract_info`` no lugar da rede: ``playlistInfo`` e o arquivo da capa."""
+    from empiremuse.music_cog import play_enqueue as module
+
+    class Ytdl(YoutubeDL):
+        def extract_info(self, _url, download=True):
+            return extract_info(self)
+
+    monkeypatch.setattr(module, "YoutubeDL", Ytdl)
+    bot = SimpleNamespace(is_owner=AsyncMock(return_value=True), loop=asyncio.get_running_loop())
+    tracks = SimpleNamespace(tracks=[SimpleNamespace(info={"sourceName": "youtube"})], data={"playlistInfo": {}})
+    query = "https://www.youtube.com/watch?v=a&list=PLabc"
+    req = SimpleNamespace(bot=bot, image_file=None, inter=SimpleNamespace(author=1), query=query, tracks=tracks)
+    await module.PlayEnqueueMixin._play_playlist_artwork(None, req)
+    return tracks.data["playlistInfo"], req.image_file
+
+
+@pytest.mark.asyncio
+async def test_an_owner_lookup_past_the_deadline_only_skips_the_play_artwork(monkeypatch, caplog):
+    loop, answered = asyncio.get_running_loop(), threading.Event()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    monkeypatch.setattr("empiremuse.music_cog.play_enqueue.CoverFetcher", lambda _hosts: AsyncMock(return_value=b"jpg"))
+
+    def five_seconds_pass():
+        nonlocal now
+        now += 5
+        loop.call_soon(loop.call_soon, answered.set)  # a resposta só chega depois de o prazo vencer
+
+    def late(_ytdl):
+        loop.call_soon_threadsafe(five_seconds_pass)
+        answered.wait()
+        return LISTED
+
+    with caplog.at_level(logging.WARNING):
+        assert await owner_artwork(monkeypatch, late) == ({}, None)
+
+    assert "TimeoutError" in caplog.text and "PLabc" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failing_image_only_skips_the_owner_artwork_and_ytdlp_stays_silent(monkeypatch, caplog, capsys):
+    fetch = AsyncMock(side_effect=CoverError("status"))
+    monkeypatch.setattr("empiremuse.music_cog.play_enqueue.CoverFetcher", lambda _hosts: fetch)
+
+    def noisy(ytdl):
+        ytdl.to_stderr("ERROR: PLabc")
+        return LISTED
+
+    with caplog.at_level(logging.WARNING):
+        assert await owner_artwork(monkeypatch, noisy) == ({}, None)
+
+    fetch.assert_awaited_once()
+    assert "CoverError" in caplog.text
+    assert "PLabc" not in capsys.readouterr().err + caplog.text
