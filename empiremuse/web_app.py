@@ -936,7 +936,7 @@ def start(pool: BotPool, config: dict = None):
         _shutdown_external_api(pool, panel_app)
         if pool.terminating:
             try:
-                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=10)
+                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=16)
             except Exception as exc:
                 logging.getLogger(__name__).warning("Falha ao encerrar o bot (%s)", type(exc).__name__)
             # Mesmo com shutdown(wait=False), o Python espera pelas threads ao sair.

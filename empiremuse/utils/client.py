@@ -749,6 +749,26 @@ class BotPool:
     async def shutdown(self, exit_code: int = 1):
         self.exit_code = exit_code
         self.killing_state = True
+        try:
+            # O run_sync do SIGTERM reserva mais 6 s para as gravações após fechar os serviços.
+            async with asyncio.timeout(10 if getattr(self, "terminating", False) else None):
+                await BotPool._close_services(self)
+        finally:
+            # Mesmo se o prazo de um serviço vencer, dê às duas gravações uma janela própria.
+            writes = []
+            if self.usage is not None:
+                writes.append(self.usage.close())
+            if (counts := getattr(self, "track_counts", None)) is not None:
+                writes.append(counts.aclose())
+            try:
+                results = await asyncio.gather(*writes, return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        logger.warning("Falha ao gravar dados no encerramento (%s)", type(result).__name__)
+            finally:
+                flush_logging()
+
+    async def _close_services(self):
         if self.user_bans:
             self.user_bans.stop()
         if self.heartbeat_task:  # encerrando: o container não deve mais parecer saudável
@@ -825,13 +845,6 @@ class BotPool:
                     "Falha ao finalizar o processo do Lavalink local durante o encerramento",
                     exc_info=True,
                 )
-
-        if self.usage is not None:
-            await self.usage.close()  # grava o que sobrou no buffer do registro de uso
-        if (counts := getattr(self, "track_counts", None)) is not None:
-            await counts.aclose()
-
-        flush_logging()  # por último: sai a contagem dos repetidos que ainda estava pendente
 
     async def connect_node(self, bot: BotCore, data: dict):
         while not bot.bot_ready:
