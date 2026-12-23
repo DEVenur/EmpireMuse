@@ -2,12 +2,13 @@
 # Instalação (produção: só com o OK do dono, ver README.md): copie este arquivo para /etc/systemd/system/, os .nft para /etc/empiremuse/egress/
 # e check-egress-filter.py para /usr/local/sbin/ (root, 0755). O bot (unit transient empiremuse-host) declara Requires= e After= deste serviço
 # e um ExecStartPre=+ com o check-egress-filter.py: sem a tabela, ele não sobe (falha fechada, nunca aberta).
+# A ordem vem do After= do bot. NÃO declare aqui Before=empiremuse-host.service: a referência mantém a unit transient carregada depois do stop, e o
+# próximo systemd-run falha com "Unit empiremuse-host.service was already loaded or has a fragment file" (o bot fica fora do ar).
 # ATENÇÃO: com o Requires= do bot, `stop` deste serviço PARA o bot e `restart` o REINICIA. Para trocar as regras ou acrescentar uma porta use
 # `systemctl reload empiremuse-egress-filter` (atômico, não reinicia o bot). Ordem do rollback: README.md.
 [Unit]
 Description=Filtro de saída do EmpireMuse (nftables, tabela inet empiremuse_egress)
 Documentation=file:///etc/empiremuse/egress/README.md
-Before=empiremuse-host.service
 DefaultDependencies=yes
 # O nftables.service do Debian começa o /etc/nftables.conf com `flush ruleset` e apagaria as tabelas do Docker e esta. Os dois não convivem:
 # pare e mascare o nftables.service como no README.md (a parada normal dele também apaga tudo) e mantenha este Conflicts= como segunda barreira.
