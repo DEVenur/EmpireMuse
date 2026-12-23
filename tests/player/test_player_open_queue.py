@@ -178,3 +178,13 @@ async def test_an_undo_does_not_take_a_member_past_the_cap(who):
 
     expected = (1, 1) if who is ME else (2, 0)
     assert (undone.fields["added"], undone.fields["skipped"]) == expected
+
+
+@pytest.mark.regression
+async def test_restricted_mode_puts_the_requesters_stop_to_a_vote():
+    world = call(requester=1, restrict_mode=True)
+    scene = read_scene(resolve_call(world.pool, 1), {"djroles": ["777"]})
+
+    assert me_section(scene, world.people[1], others_in_queue=False)["can"]["stop"] == "vote"
+    assert isinstance(await world.do.stop(ME), Voted) and world.player.done == []
+    assert isinstance(await world.do.skip(ME), Done)  # pular a própria música continua direto
