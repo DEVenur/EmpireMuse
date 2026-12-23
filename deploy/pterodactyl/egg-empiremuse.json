@@ -895,7 +895,7 @@
         },
         {
             "name": "Época das sessões do painel",
-            "description": "Subir o número desloga todo mundo no próximo início. Restaurou um backup do banco? Suba antes de ligar o bot.",
+            "description": "Subir o número desloga todo mundo no próximo início. Nunca o diminua: uma sessão já encerrada pode voltar a valer. Restaurou um backup do banco? Suba antes de ligar o bot.",
             "env_variable": "PANEL_SESSION_EPOCH",
             "default_value": "1",
             "user_viewable": true,
