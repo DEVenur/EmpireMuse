@@ -110,6 +110,14 @@ class CustomYTDL(YoutubeDL):
         pass
 
 
+class SilentYTDLLogger:
+    """O yt-dlp escreve o erro na saída de erros mesmo com ``quiet``, e ele traz o id do canal ou da playlist."""
+
+    def debug(self, _message: str) -> None: ...
+
+    info = warning = error = debug
+
+
 def music_mode(bot: BotCore):
     return wavelink.Client(bot=bot)
 

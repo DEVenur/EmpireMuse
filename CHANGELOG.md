@@ -35,6 +35,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Encerramento: o bot espera os apagamentos em andamento e salva as sessões de reprodução antes de desconectar.
 - Player ao vivo: avisos de abas com sessão inválida e de abas com identificador repetido têm filas separadas, com um aviso por aba.
 - Player: se a preparação da mensagem ou da conversa falhar, o pedido libera o player ocioso que criou.
+- `/play`: a busca da capa de uma playlist do YouTube tem tamanho e prazo limitados; se falhar, a playlist entra na fila sem a capa.
 
 ### Adicionado
 - Tela Início, "Rádios ao vivo" (T-1229): `GET /api/v1/player/radios`, no painel e na Activity, também fora de uma call, traz as favoritas do servidor, as estrelas da pessoa e as estações em alta do país do servidor, com o que ela pode fazer agora (`play` e `reason`). `radio_play` aceita também `rb:<uuid>` (as em alta), e `/player/covers/s/<uuid>` serve o logo.

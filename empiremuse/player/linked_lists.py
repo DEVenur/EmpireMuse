@@ -23,7 +23,7 @@ from empiremuse.rules.text import clean_track_name
 from empiremuse.rules.user_connections import NAME_MAX, TYPES, YOUTUBE, Connection
 from empiremuse.utils.expiring import ExpiringCache
 from empiremuse.utils.music.audio_sources.spotify_profile import SpotifyProfileReader, Status
-from empiremuse.utils.music.models import CustomYTDL
+from empiremuse.utils.music.models import CustomYTDL, SilentYTDLLogger
 
 logger = logging.getLogger(__name__)
 
@@ -54,14 +54,6 @@ EMPTY = Listing(Status.EMPTY)
 Extract = Callable[[str], Any]
 
 
-class _Silent:
-    """O yt-dlp escreve o erro na saída de erros mesmo com ``quiet``, e ele traz o id do canal."""
-
-    def debug(self, _message: str) -> None: ...
-
-    info = warning = error = debug
-
-
 def channel_extractor(pool: Any) -> Extract:
     """O yt-dlp do bot (``pool.ytdl``) com prazo por conexão, sem repetir e só com o que a tela mostra. Roda numa thread."""
 
@@ -70,7 +62,7 @@ def channel_extractor(pool: Any) -> Extract:
             "socket_timeout": SOCKET_TIMEOUT_S,
             "extractor_retries": 0,
             "playlist_items": f"1-{MAX_PLAYLISTS}",
-            "logger": _Silent(),
+            "logger": SilentYTDLLogger(),
         }
         with CustomYTDL({**pool.ytdl.params, **options}) as ytdl:
             return ytdl.extract_info(url, download=False)

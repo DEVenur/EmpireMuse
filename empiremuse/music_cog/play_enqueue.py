@@ -7,12 +7,12 @@ from io import BytesIO
 from random import shuffle
 from typing import TYPE_CHECKING, Any, Union
 
-import aiohttp
 import disnake
-import yarl
 from yt_dlp import YoutubeDL
 
 from empiremuse import paths
+from empiremuse.rules.cover import COVER_TOTAL_TIMEOUT_S, parse_cover_hosts
+from empiremuse.utils.bounded_json import read_json
 from empiremuse.utils.branding import asset_url
 from empiremuse.utils.db import DBModel
 from empiremuse.music_cog.player_control import control_of, placement_note
@@ -25,7 +25,9 @@ from empiremuse.utils.music.checks import (
     check_player_perm,
     drop_dj,
 )
+from empiremuse.utils.music.cover_fetch import CoverError, CoverFetcher, cover_url
 from empiremuse.utils.music.converters import time_format, fix_characters, URL_REG, music_source_image, md_link, md_code
+from empiremuse.utils.music.models import SilentYTDLLogger
 from empiremuse.utils.music.errors import (
     GenericError,
     NoVoice,
@@ -41,6 +43,31 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from empiremuse.music_cog.play_state import PlayState
+
+PLAYLIST_LOOKUP_TIMEOUT_S = 5.0  # a consulta inteira da playlist no yt-dlp, antes de as músicas entrarem na fila
+
+
+def _extract_playlist(url: str) -> Any:
+    """Os dados da playlist, sem as faixas, com prazo por conexão e sem repetir. Roda numa thread."""
+    options = {
+        "extract_flat": True,
+        "quiet": True,
+        "no_warnings": True,
+        "lazy_playlist": True,
+        "simulate": True,
+        "playlistend": 0,
+        "cachedir": str(paths.RUNTIME_DIR / ".ytdl_cache"),
+        "allowed_extractors": [
+            r".*youtube.*",
+        ],
+        "extractor_args": {"youtubetab": {"skip": ["webpage"]}},
+        "socket_timeout": PLAYLIST_LOOKUP_TIMEOUT_S,
+        "extractor_retries": 0,
+        "logger": SilentYTDLLogger(),
+    }
+    with YoutubeDL(options) as ydl:
+        return ydl.extract_info(url, download=False)
+
 
 # O corpo da classe usa estes nomes, então eles precisam existir neste módulo.
 
@@ -524,51 +551,27 @@ class PlayEnqueueMixin:
 
             if not await bot.is_owner(inter.author):
                 try:
-                    # o yarl codifica a URL do usuário num único parâmetro; sem seguir redirect (só o host do YouTube responde)
-                    oembed_url = yarl.URL.build(
-                        scheme="https", host="www.youtube.com", path="/oembed", query={"url": q}
-                    )
-                    async with bot.session.get(oembed_url, allow_redirects=False) as r:
-                        try:
-                            playlist_data = await r.json()
-                        except Exception:
-                            raise Exception(f"{r.status} | {await r.text()}")
-                        else:
-                            tracks.data["playlistInfo"]["thumb"] = playlist_data["thumbnail_url"]
+                    # a URL do usuário vai codificada num único parâmetro; corpo e prazo limitados, sem seguir redirect
+                    playlist_data = await read_json("https://www.youtube.com/oembed", {"url": q}, COVER_TOTAL_TIMEOUT_S)
+                    tracks.data["playlistInfo"]["thumb"] = playlist_data["thumbnail_url"]
                 except Exception as e:
                     logger.warning("Falha ao obter artwork da playlist (oembed): %s", type(e).__name__)
 
             else:
                 try:
-                    with YoutubeDL(
-                        {
-                            "extract_flat": True,
-                            "quiet": True,
-                            "no_warnings": True,
-                            "lazy_playlist": True,
-                            "simulate": True,
-                            "playlistend": 0,
-                            "cachedir": str(paths.RUNTIME_DIR / ".ytdl_cache"),
-                            "allowed_extractors": [
-                                r".*youtube.*",
-                            ],
-                            "extractor_args": {"youtubetab": {"skip": ["webpage"]}},
-                        }
-                    ) as ydl:
-                        playlist_data = await bot.loop.run_in_executor(
-                            None, lambda: ydl.extract_info(q, download=False)
-                        )
+                    # a espera pela thread também conta no prazo; ela não para no meio, e o yt-dlp abre e fecha dentro dela
+                    playlist_data = await asyncio.wait_for(
+                        bot.loop.run_in_executor(None, _extract_playlist, q), PLAYLIST_LOOKUP_TIMEOUT_S
+                    )
 
-                    async with aiohttp.ClientSession() as session:
-                        async with session.get(playlist_data["thumbnails"][0]["url"]) as response:
-                            if response.status != 200:
-                                response.raise_for_status()
-
-                            image_file = disnake.File(
-                                fp=BytesIO(await response.read()), filename=f"{playlist_data['id']}.jpg"
-                            )
-
-                    tracks.data["playlistInfo"]["thumb"] = playlist_data["thumbnails"][0]["url"]
+                    thumb = playlist_data["thumbnails"][0]["url"]
+                    url = cover_url(thumb)
+                    if url is None:
+                        raise CoverError("url")
+                    # corpo e prazo limitados, sem seguir redirect; qualquer host público, como o YouTube devolver
+                    image = await CoverFetcher(parse_cover_hosts("*"))(url)
+                    image_file = disnake.File(fp=BytesIO(image), filename=f"{playlist_data['id']}.jpg")
+                    tracks.data["playlistInfo"]["thumb"] = thumb
                 except Exception as e:
                     logger.warning("Falha ao obter artwork da playlist: %s", type(e).__name__)
 
