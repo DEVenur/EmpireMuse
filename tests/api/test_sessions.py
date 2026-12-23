@@ -486,3 +486,33 @@ async def test_login_finishing_during_shutdown_does_not_leave_a_revocation(caplo
     finally:
         blocked.set()
         await discord_token.close_revocations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("expired", [False, True])
+async def test_shutdown_waits_for_login_even_without_pending_revocations(expired, caplog):
+    from unittest.mock import AsyncMock
+
+    reading, release = asyncio.Event(), asyncio.Event()
+    oauth = SimpleNamespace(exchange_code=AsyncMock(return_value=ACCESS_TOKEN), revoke=AsyncMock())
+
+    async def read(_):
+        reading.set()
+        await release.wait()
+
+    login = asyncio.create_task(discord_token.read_with_code(oauth, CODE, VERIFIER, read))
+    await reading.wait()
+    asyncio.get_running_loop().call_soon(release.set)
+    try:
+        if expired:
+            await discord_token.close_revocations(wait_s=0)
+            await login
+            assert "sem revogar" in caplog.text and ACCESS_TOKEN not in caplog.text
+        else:
+            await discord_token.close_revocations()
+            oauth.revoke.assert_awaited_once()
+        assert not discord_token.pending_revocations()
+    finally:
+        await login
+        await discord_token.close_revocations()
