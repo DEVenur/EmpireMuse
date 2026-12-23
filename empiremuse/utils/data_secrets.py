@@ -120,9 +120,22 @@ async def _has_ciphertext(store: SecretStore) -> bool:
     return any(is_encrypted(value) for _, _, value in _values(YOUTUBE_SCOPE, await store.youtube_doc()))
 
 
-async def plan_store(store: SecretStore, cipher: DataCipher, *, primary: bool) -> StorePlan:
+async def plan_store(
+    store: SecretStore, cipher: DataCipher, *, primary: bool, legacy_plaintext: str = "auto"
+) -> StorePlan:
+    """``legacy_plaintext="off"`` (``EMPIREMUSE_DATA_LEGACY_PLAINTEXT``): texto puro nunca vale, diga a marca o que disser. Com ``"auto"``,
+    quem escreve no banco ainda pode repor uma marca "migrando" antiga, ou apagar a marca quando não há nada cifrado: risco residual."""
     try:
         phase, _current = read_marker(cipher, await store.marker_doc())
+        if phase == "invalid":
+            # Chave errada, recuperação ligada ou ``_OLD`` retirada antes de recifrá-la: regravar a marca com esta chave prenderia o
+            # legado restante. Nada é confiado e a passada não roda até a chave certa voltar.
+            logger.warning(
+                "Tokens cifrados: marca de migração inválida ou ilegível com esta chave; migração não roda nesta subida."
+            )
+            return StorePlan(store, None, primary)
+        if legacy_plaintext == "off":
+            return StorePlan(store, False, primary)
         if phase != "absent":
             return StorePlan(store, phase == "migrating", primary)
         if await _has_ciphertext(store):

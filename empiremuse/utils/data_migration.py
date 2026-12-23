@@ -126,9 +126,14 @@ async def migrate(
 
 
 async def _mark(store: SecretStore, cipher: DataCipher, phase: str) -> bool:
-    """Grava a marca ``phase`` (ou a recifra com a chave atual, na troca de chave). ``False`` se não deu: só o tipo vai ao log."""
+    """Grava a marca ``phase`` (ou a recifra com a chave atual, na troca de chave). Nunca sobre uma marca que esta chave não lê (ela
+    pode ser da chave certa). ``False`` se não gravou: só o tipo vai ao log."""
     try:
-        if read_marker(cipher, await store.marker_doc()) != (phase, True):
+        current = read_marker(cipher, await store.marker_doc())
+        if current[0] == "invalid":
+            logger.warning("Tokens cifrados: marca de migração ilegível com esta chave; não sobrescrita.")
+            return False
+        if current != (phase, True):
             await store.put_marker(seal_marker(cipher, phase))
     except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
         logger.error("Tokens cifrados: a marca de migração não foi gravada (%s).", type(exc).__name__)

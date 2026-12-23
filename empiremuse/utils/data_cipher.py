@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 KEY_ENV = "EMPIREMUSE_DATA_KEY"
 OLD_KEY_ENV = "EMPIREMUSE_DATA_KEY_OLD"  # só para decifrar, durante a troca de chave
 ALLOW_UNREADABLE_ENV = "EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE"  # recuperação: sobe com valores ilegíveis, preservados
+LEGACY_PLAINTEXT_ENV = "EMPIREMUSE_DATA_LEGACY_PLAINTEXT"  # "auto" (a marca decide) ou "off" (texto puro nunca vale)
+LEGACY_PLAINTEXT_MODES = ("auto", "off")
 
 ENCRYPTED_PREFIX = "enc:"
 FORMAT_VERSION = "v1"

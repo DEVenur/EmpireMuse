@@ -72,7 +72,7 @@ from empiremuse.utils.erasure_grants import OwnerGrants
 from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
 from empiremuse.utils.user_connections import UserConnections, expire_forever
-from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, DataCipher, InvalidDataKey
+from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, LEGACY_PLAINTEXT_ENV, DataCipher, InvalidDataKey
 from empiremuse.utils.data_migration import run_migration
 from empiremuse.utils.data_secrets import boot_check, plan_store, plans_trust
 from empiremuse.utils.secret_fields import SecretCodec
@@ -1232,8 +1232,12 @@ class BotPool:
         if decision.start and cipher.available:
             # Com o Mongo, o TinyMongo local também é migrado: um ``global.users`` de antes do Mongo não fica em texto puro no disco.
             databases = [db for db in dict.fromkeys((self.database, self.local_database)) if db is not None]
+            mode = str(self.config.get(LEGACY_PLAINTEXT_ENV) or "auto")
+            logger.info("Tokens em texto puro legado (%s): %s", LEGACY_PLAINTEXT_ENV, mode)
             plans = [
-                self.loop.run_until_complete(plan_store(secret_store(db), cipher, primary=db is self.database))
+                self.loop.run_until_complete(
+                    plan_store(secret_store(db), cipher, primary=db is self.database, legacy_plaintext=mode)
+                )
                 for db in databases
             ]
             codec.trust_plaintext = plans_trust(plans)  # antes de qualquer leitura: texto puro só vale num banco legado

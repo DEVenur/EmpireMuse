@@ -44,8 +44,16 @@ texto puro, e o cache guarda o texto puro, nunca o cifrado.
   valor cifrado e vira "migrado" quando a passada termina sem teto; na troca de chave ela é recifrada com a chave atual. Com a marca
   "migrado", uma marca inválida (forjada, de outra chave, adulterada) ou sem marca e com valor cifrado, texto puro num campo de token
   **nunca** vale, de uma subida para outra: vale vazio, nunca é cifrado, fica no banco como está e a passada o conta como "recusado".
-  Sem resposta do banco ao ler a marca, nada é confiado e a passada fica para a próxima subida. Motivo: quem só escreve no banco, com o bot
-  rodando ou parado, não consegue plantar um token que o bot passaria a usar e a cifrar como se fosse da pessoa.
+  Sem resposta do banco ao ler a marca, nada é confiado e a passada fica para a próxima subida. Uma marca que esta chave não lê (forjada,
+  de outra chave, `_OLD` retirada antes de recifrá-la) gera um WARNING sem valores, nunca é sobrescrita e a passada não roda (nada é
+  confiado) até o operador configurar a chave certa. A marca impede forjar uma prova nova, mas **não** impede repor: quem escreve no banco
+  pode repor uma marca "migrando" antiga e válida (guardada antes), ou apagar a marca quando não há nada cifrado, e a subida seguinte volta
+  a confiar no texto puro plantado. Esse risco residual existe enquanto o modo for `auto`.
+- **Modo do texto puro legado** (`EMPIREMUSE_DATA_LEGACY_PLAINTEXT`, lido só pelo `config_loader`, logado na subida): `auto` (padrão) é a
+  regra da marca acima; `off` faz o texto puro num campo de token **nunca** valer, diga a marca o que disser, e a passada da subida nunca o
+  cifra (só recifra o da chave antiga). Com `off`, quem só escreve no banco, com o bot rodando ou parado, não consegue plantar um token que
+  o bot passaria a usar e a cifrar como se fosse da pessoa. Roteiro de implantação: suba com `auto` até o log da migração terminar sem
+  "parou no teto" (a marca vira "migrado"), depois configure `off` e suba de novo.
 - **Apagamento de dados**: a passada 2 do apagamento (`_recheck_users`) remove de propósito um token ilegível que voltou (um token ilegível
   nunca é uso novo: o membro só grava na chave atual), em vez de ele sumir calado numa cópia JSON.
 
@@ -74,8 +82,9 @@ errada destruiria vínculos. Para recuperar:
 | Vazamento da chave | Troca: nova chave em `EMPIREMUSE_DATA_KEY` e a antiga em `EMPIREMUSE_DATA_KEY_OLD`; a migração recifra tudo e depois a antiga sai. |
 | Adulteração ou troca de valores entre pessoas | A tag do GCM e o AAD falham: o valor vale vazio (e é preservado), nunca o de outra pessoa. |
 | Chave errada configurada | A subida confere kids e uma amostra e não sobe; nada é sobrescrito. A recuperação explícita (`EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE=1`) sobe preservando os valores. |
-| Token plantado em texto puro | Fora de um banco legado (marca "migrado", marca inválida, ou sem marca e com cifrado), texto puro vale vazio e nunca é cifrado, de uma subida para outra. Forjar a marca exige a chave. |
-| Marca de migração apagada | Com algum valor cifrado no banco, sem marca não é legado: texto puro continua sem valer. |
+| Token plantado em texto puro | Com `EMPIREMUSE_DATA_LEGACY_PLAINTEXT=off`, texto puro vale vazio e nunca é cifrado, sempre. Com `auto`, o mesmo fora de um banco legado (marca "migrado", marca ilegível, ou sem marca e com cifrado); forjar uma marca nova exige a chave. |
+| Marca "migrando" antiga reposta, ou marca apagada sem nada cifrado (modo `auto`) | Risco residual: a subida seguinte volta a confiar no texto puro. Fecha com `EMPIREMUSE_DATA_LEGACY_PLAINTEXT=off` depois da migração. |
+| Marca que a chave não lê | WARNING; nunca sobrescrita e a passada não roda, para não deixar legado preso sob a chave errada. |
 | Rebaixamento para texto puro | Sem chave, nada é gravado; com qualquer token no banco e sem chave, o bot não sobe. |
 
 Fora do escopo: quem lê a memória ou o ambiente do processo (já tem a chave e o token do bot), e quem tem escrita no banco e apaga valores.

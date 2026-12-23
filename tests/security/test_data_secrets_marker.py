@@ -9,7 +9,14 @@ import logging
 import pytest
 
 from empiremuse import config_loader
-from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, KEY_ENV, DataCipher, associated_data, is_encrypted
+from empiremuse.utils.data_cipher import (
+    ALLOW_UNREADABLE_ENV,
+    KEY_ENV,
+    LEGACY_PLAINTEXT_ENV,
+    DataCipher,
+    associated_data,
+    is_encrypted,
+)
 from empiremuse.utils.data_migration import run_migration
 from empiremuse.utils.data_secrets import DONE, MIGRATING, boot_check, plan_store, plans_trust, read_marker, seal_marker
 from empiremuse.utils.secret_fields import SecretCodec
@@ -86,7 +93,7 @@ def _forged_markers() -> list[dict]:
     marker_aad = associated_data("global.global", "data_secrets_migrated", "proof")
     return [
         {"proof": "migrating"},  # texto puro
-        seal_marker(DataCipher(KEY_B), MIGRATING),  # chave que este processo não tem
+        seal_marker(DataCipher(bytes(range(64, 96))), MIGRATING),  # chave que este processo não tem
         {
             "proof": DataCipher(KEY_A).encrypt(  # AAD de outro documento
                 "empiremuse/data-secrets/migrating/v1", associated_data("global.global", "youtube_data", "proof")
@@ -101,14 +108,46 @@ def _forged_markers() -> list[dict]:
 @pytest.mark.parametrize(
     "marker", _forged_markers(), ids=["texto-puro", "outra-chave", "outro-aad", "outro-rotulo", "sem-prova"]
 )
-async def test_a_forged_marker_never_makes_plaintext_trusted(marker):
-    store = FakeStore({"1": _user()})
+async def test_an_unreadable_marker_is_never_trusted_never_overwritten_and_skips_the_migration(marker, caplog):
+    """Forjada, de outra chave ou ``_OLD`` retirada antes de recifrá-la: regravá-la com esta chave prenderia o legado restante."""
+    old_sealed = _seal_user(DataCipher(KEY_B), "2")
+    store = FakeStore({"1": _user(), "2": dict(old_sealed)})
     store.marker = {"_id": "data_secrets_migrated", **marker}
+    before = dict(store.marker)
 
-    plan = await plan_store(store, DataCipher(KEY_A), primary=True)
+    with caplog.at_level(logging.DEBUG):
+        plan = await plan_store(store, DataCipher(KEY_A, KEY_B), primary=True)
+        await run_migration([plan], SecretCodec(DataCipher(KEY_A, KEY_B)), sleep=_no_sleep)
+
+    assert plan.trust is None and plans_trust([plan]) is False
+    assert store.marker == before  # nunca sobrescrita
+    assert store.users["1"]["token"] == RPC_TOKEN and store.users["2"] == old_sealed  # a passada não rodou
+    assert "marca de migração inválida ou ilegível" in caplog.text
+    _assert_no_secret_in(caplog.text, *(v for v in marker.values()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", [None, "migrating"], ids=["sem-marca", "marca-migrando-valida"])
+async def test_legacy_plaintext_off_never_trusts_plaintext_whatever_the_marker_says(marker):
+    store = FakeStore({"1": _user()})
+    if marker:
+        store.marker = {"_id": "data_secrets_migrated", **seal_marker(DataCipher(KEY_A), MIGRATING)}
+
+    plan = await plan_store(store, DataCipher(KEY_A), primary=True, legacy_plaintext="off")
     await run_migration([plan], SecretCodec(DataCipher(KEY_A)), sleep=_no_sleep)
 
-    assert plan.trust is False and store.users["1"]["token"] == RPC_TOKEN  # não cifrou o texto puro
+    assert plan.trust is False and store.users["1"]["token"] == RPC_TOKEN  # nunca cifrou o texto puro
+    assert read_marker(DataCipher(KEY_A), store.marker) == (DONE, True)
+
+
+@pytest.mark.asyncio
+async def test_legacy_plaintext_auto_keeps_trusting_a_valid_migrating_marker():
+    store = FakeStore({"1": _user()})
+    store.marker = {"_id": "data_secrets_migrated", **seal_marker(DataCipher(KEY_A), MIGRATING)}
+
+    plan = await plan_store(store, DataCipher(KEY_A), primary=True, legacy_plaintext="auto")
+
+    assert plan.trust is True
 
 
 @pytest.mark.asyncio
@@ -210,14 +249,27 @@ def test_the_override_boots_with_a_corrupted_value_and_it_stays_intact_after_a_s
     _assert_no_secret_in(detail + caplog.text, stored, RPC_TOKEN, SESSION_KEY, KEY_A_B64)
 
 
-@pytest.mark.parametrize(("value", "expected"), [("1", True), ("true", True), ("0", False), ("", False)])
-def test_the_override_is_read_by_the_config_module(monkeypatch, tmp_path, value, expected):
+def _load_with(monkeypatch, tmp_path, name: str, value: str):
     home, cwd = tmp_path / "home", tmp_path / "cwd"
     home.mkdir()
     cwd.mkdir()
     monkeypatch.setenv("EMPIREMUSE_HOME", str(home))
     monkeypatch.chdir(cwd)
-    monkeypatch.delenv(ALLOW_UNREADABLE_ENV, raising=False)
-    (home / "config.json").write_text(json.dumps({ALLOW_UNREADABLE_ENV: value}), encoding="utf-8")
+    monkeypatch.delenv(name, raising=False)
+    (home / "config.json").write_text(json.dumps({name: value}), encoding="utf-8")
+    return config_loader.load_config()[name]
 
-    assert config_loader.load_config()[ALLOW_UNREADABLE_ENV] is expected
+
+@pytest.mark.parametrize(("value", "expected"), [("1", True), ("true", True), ("0", False), ("", False)])
+def test_the_override_is_read_by_the_config_module(monkeypatch, tmp_path, value, expected):
+    assert _load_with(monkeypatch, tmp_path, ALLOW_UNREADABLE_ENV, value) is expected
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", "auto"), ("auto", "auto"), (" OFF ", "off")])
+def test_the_legacy_plaintext_mode_is_read_by_the_config_module(monkeypatch, tmp_path, value, expected):
+    assert _load_with(monkeypatch, tmp_path, LEGACY_PLAINTEXT_ENV, value) == expected
+
+
+def test_an_unknown_legacy_plaintext_mode_refuses_to_load(monkeypatch, tmp_path):
+    with pytest.raises(Exception, match=LEGACY_PLAINTEXT_ENV):
+        _load_with(monkeypatch, tmp_path, LEGACY_PLAINTEXT_ENV, "talvez")

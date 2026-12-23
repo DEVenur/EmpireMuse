@@ -90,6 +90,8 @@ DEFAULT_CONFIG = {
     "EMPIREMUSE_DATA_KEY_OLD": "",
     # Recuperação (ADR-0009): sobe mesmo com tokens que nenhuma chave lê; eles ficam preservados e valem como ausentes.
     "EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE": False,
+    # ADR-0009: "auto" (a marca de migração decide se texto puro ainda é legado) ou "off" (nunca vale; o padrão depois da migração).
+    "EMPIREMUSE_DATA_LEGACY_PLAINTEXT": "auto",
     "SENSITIVE_INFO_WARN": True,
     #########################
     ### Sistema de música ###
@@ -332,6 +334,12 @@ def load_config():
 
     CONFIG["EMBED_COLOR"] = parse_embed_color(CONFIG["EMBED_COLOR"])
     # A recuperação da ADR-0009 aceita também 1/0 (o documentado é EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE=1).
+    legacy_plaintext = str(CONFIG["EMPIREMUSE_DATA_LEGACY_PLAINTEXT"] or "").strip().lower() or "auto"
+    if legacy_plaintext not in ("auto", "off"):
+        raise Exception(
+            f"Você usou uma configuração inválida! EMPIREMUSE_DATA_LEGACY_PLAINTEXT: {legacy_plaintext!r} (use auto ou off)"
+        )
+    CONFIG["EMPIREMUSE_DATA_LEGACY_PLAINTEXT"] = legacy_plaintext
     if str(CONFIG["EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE"]).strip() in ("1", "0"):
         CONFIG["EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE"] = (
             str(CONFIG["EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE"]).strip() == "1"
