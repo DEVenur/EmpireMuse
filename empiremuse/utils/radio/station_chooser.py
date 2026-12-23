@@ -98,14 +98,13 @@ class StationChooser(disnake.ui.View):
         options = [
             disnake.SelectOption(label=fit(self.tr("jukebox.station.picker.back"), 100), value=BACK_VALUE, emoji="◀️")
         ]
+        empty_hint = fit(self.tr("jukebox.station.picker.empty"), 100)
         for genre in self.groups.get(self.level or "", [])[:24]:
             options.append(
                 disnake.SelectOption(
                     label=fit(self.tr(f"radio.genre.{genre}"), 100),
                     value=genre_ref(genre),
-                    description=fit(self.tr("jukebox.station.picker.empty"), 100)
-                    if genre_ref(genre) in self.empty_refs
-                    else None,
+                    description=empty_hint if genre_ref(genre) in self.empty_refs else None,
                 )
             )
         return options
