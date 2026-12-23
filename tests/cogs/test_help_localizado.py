@@ -184,3 +184,22 @@ class TestTheOverviewListsEveryCommandWithItsAliases:
         assert "zzsecret" not in embed.description
         assert "`?help [command or alias]`" in embed.description
         assert "(1 command)" in embed.description and embed.author.name == "Help menu - Command list (prefix)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("path", [["grupo", "inexistente"], ["grupo", "item", "extra"]])
+async def test_help_rejects_an_unknown_subcommand_instead_of_showing_its_parent(path):
+    @commands.group()
+    async def grupo(ctx):
+        pass
+
+    @grupo.command()
+    async def item(ctx):
+        pass
+
+    bot = SimpleNamespace(get_command={"grupo": grupo}.get, pool=SimpleNamespace(i18n=get_i18n()))
+    ctx = SimpleNamespace(bot=bot, guild=None)
+    with pytest.raises(help_cog.GenericError) as error:
+        await help_cog.HelpCog.parse_direct(SimpleNamespace(bot=bot), ctx, path)
+    assert path[-1] in error.value.text

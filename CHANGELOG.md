@@ -105,6 +105,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Ajuda por prefixo (T-1223): um subcomando inválido gera um aviso em vez de exibir a ajuda do último comando válido.
 - Jukebox (T-1223): o bot confere as faixas da estação antes de entrar na call.
 - Jukebox (T-1223): a lista indica estações sem faixas assim que identifica uma fonte vazia.
 - Rádio (T-1223): a retomada preserva alterações no autoplay feitas durante a conexão.
