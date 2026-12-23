@@ -98,9 +98,9 @@ def test_router_avisa_uma_vez_por_processo_do_proxy_privado_fora_da_lista(caplog
 
 
 def test_router_nao_avisa_com_par_confiavel_nem_sem_proxy_ligado(caplog) -> None:
-    padrao = parse_trusted_proxy_cidrs("")[0]
-    confiavel = web_app.ClientIpRouter(MagicMock(), True, padrao)
-    desligado = web_app.ClientIpRouter(MagicMock(), False, padrao)
+    redes = parse_trusted_proxy_cidrs("172.16.0.0/12")[0]
+    confiavel = web_app.ClientIpRouter(MagicMock(), True, redes)
+    desligado = web_app.ClientIpRouter(MagicMock(), False, redes)
 
     with caplog.at_level("WARNING", logger=web_app.logger.name):
         confiavel.find_handler(_requisicao("172.18.0.2", {"CF-Connecting-IP": "203.0.113.7"}))

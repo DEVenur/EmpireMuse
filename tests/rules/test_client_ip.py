@@ -60,6 +60,7 @@ from empiremuse.rules.client_ip import (  # noqa: E402
 )
 
 PADRAO = parse_trusted_proxy_cidrs("")[0]
+COM_COMPOSE = parse_trusted_proxy_cidrs("127.0.0.0/8, ::1/128, 172.16.0.0/12")[0]  # o operador listou a rede do Docker
 SO_A_REDE_X = parse_trusted_proxy_cidrs("198.51.100.0/24, 2001:db8:abcd::/48")[0]
 
 
@@ -90,10 +91,16 @@ SO_A_REDE_X = parse_trusted_proxy_cidrs("198.51.100.0/24, 2001:db8:abcd::/48")[0
         ("", "198.51.100.1", UNKNOWN_PEER),
     ],
 )
-def test_cf_connecting_ip_so_vale_com_o_par_na_lista_padrao(par, cabecalho, esperado) -> None:
+def test_cf_connecting_ip_so_vale_com_o_par_na_lista(par, cabecalho, esperado) -> None:
     cabecalhos = {} if cabecalho is None else {"CF-Connecting-IP": cabecalho}
 
-    assert resolve_client_ip(cabecalhos, par, BORDA, PADRAO) == esperado
+    assert resolve_client_ip(cabecalhos, par, BORDA, COM_COMPOSE) == esperado
+
+
+@pytest.mark.regression
+def test_sem_a_variavel_so_o_loopback_e_confiavel() -> None:
+    assert [str(rede) for rede in PADRAO] == ["127.0.0.0/8", "::1/128"]
+    assert not peer_is_trusted("172.18.0.2", PADRAO) and peer_is_trusted("127.0.0.1", PADRAO)
 
 
 def test_fallback_com_o_valor_do_cabecalho_nunca_vaza_para_par_nao_confiavel() -> None:
@@ -122,9 +129,9 @@ def test_lista_configurada_substitui_o_padrao(par, confiavel) -> None:
 @pytest.mark.parametrize(
     ("bruto", "redes", "avisos"),
     [
-        (None, 3, 0),
-        ("", 3, 0),
-        (" , ,", 3, 0),
+        (None, 2, 0),
+        ("", 2, 0),
+        (" , ,", 2, 0),
         ("198.51.100.0/24, 10.0.0.0/8", 2, 0),
         ("198.51.100.0/24, lixo, 300.1.1.1/8", 1, 1),  # inválida ignorada, com aviso
         ("10.0.0.5/8", 1, 1),  # bits de host: vale a rede, com aviso
@@ -190,7 +197,7 @@ def test_painel_le_as_redes_confiaveis_e_repassa_os_avisos_sem_citar_o_valor(cap
     ],
 )
 def test_aviso_so_para_par_privado_nao_confiavel_que_manda_cabecalho_de_proxy(par, cabecalhos, avisa) -> None:
-    redes = SO_A_REDE_X if par == "::1" else PADRAO
+    redes = SO_A_REDE_X if par == "::1" else COM_COMPOSE
 
     assert proxy_header_ignored_from_private_peer(cabecalhos, par, redes) is avisa
 
