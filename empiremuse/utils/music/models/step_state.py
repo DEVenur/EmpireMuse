@@ -42,11 +42,13 @@ class ProcessNextState:
         "error_code",
         "force_np",
         "inter",
+        "skip_autoplay",
         "start_position",
         "track",
     )
 
-    def __init__(self, *, start_position, inter, force_np):
+    def __init__(self, *, start_position, inter, force_np, skip_autoplay=False):
+        self.skip_autoplay = skip_autoplay
         self.start_position = start_position
         self.inter = inter
         self.force_np = force_np

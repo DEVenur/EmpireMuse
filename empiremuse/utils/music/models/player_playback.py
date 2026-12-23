@@ -68,7 +68,12 @@ class PlayerPlaybackMixin:
         self.auto_skip_track_task = self.bot.loop.create_task(self.auto_skip_track())
 
     async def process_next(
-        self, start_position: Union[int, float] = 0, inter: disnake.MessageInteraction = None, force_np=False
+        self,
+        start_position: Union[int, float] = 0,
+        inter: disnake.MessageInteraction = None,
+        force_np=False,
+        *,
+        skip_autoplay=False,
     ):
         try:
             self.lyric_task.cancel()
@@ -95,13 +100,22 @@ class PlayerPlaybackMixin:
         except Exception:
             pass
         self.track_load_task = self.bot.loop.create_task(
-            self._process_next(start_position=start_position, inter=inter, force_np=force_np)
+            self._process_next(
+                start_position=start_position, inter=inter, force_np=force_np, skip_autoplay=skip_autoplay
+            )
         )
 
     async def _process_next(
-        self, start_position: Union[int, float] = 0, inter: disnake.MessageInteraction = None, force_np=False
+        self,
+        start_position: Union[int, float] = 0,
+        inter: disnake.MessageInteraction = None,
+        force_np=False,
+        *,
+        skip_autoplay=False,
     ):
-        req = ProcessNextState(start_position=start_position, inter=inter, force_np=force_np)
+        req = ProcessNextState(
+            start_position=start_position, inter=inter, force_np=force_np, skip_autoplay=skip_autoplay
+        )
         try:
             if await _pn_pre_checks(self, req):
                 return

@@ -1434,18 +1434,36 @@ async def test_a_session_saved_in_radio_mode_is_marked_and_the_mark_survives_the
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("radio_session", "while_starting"), [(True, (False, False)), (False, (True, True))])
-async def test_resuming_a_radio_session_never_calls_the_autoplay(radio_session, while_starting):
-    """A retomada de uma sessão gravada em R fica ociosa (como no fim da rádio): nem o autoplay nem o ``keep_connected`` buscam faixa (Crivo Minor 1,
-    revisão 4: ``_pn_next_track`` chama o autoqueue com ``keep_connected``). As duas preferências voltam intactas."""
+@pytest.mark.parametrize("version", [3, 4])
+async def test_resuming_a_radio_session_never_calls_the_autoplay(monkeypatch, version):
     from empiremuse.cogs.player_resume import PlayerSession
 
-    seen = []
-    player = NS(autoplay=True, keep_connected=True, node=NS(version=4), invoke_np=AsyncMock())
-    cog = NS(update_player=AsyncMock(side_effect=lambda **kw: seen.append((player.autoplay, player.keep_connected))))
-    await PlayerSession._start_resumed(cog, player, NS(), False, 0, True, radio_session=radio_session)
-    assert seen == [while_starting] and (player.autoplay, player.keep_connected) == (True, True)
-    player.invoke_np.assert_awaited_once()
+    idle = AsyncMock()
+    monkeypatch.setattr(playback_steps, "go_idle", idle)
+    player = NS(
+        autoplay=True,
+        keep_connected=True,
+        node=NS(version=version, update_player=AsyncMock()),
+        invoke_np=AsyncMock(),
+        current=None,
+        queue=deque(),
+        volume=100,
+        filters={},
+        guild=NS(id=1),
+        connect=AsyncMock(),
+        get_autoqueue_tracks=AsyncMock(),
+    )
+
+    async def next_track(**kwargs):
+        await playback_steps._pn_next_track(player, NS(**kwargs))
+
+    player.process_next = next_track
+    cog = PlayerSession.__new__(PlayerSession)
+    cog.voice_check = AsyncMock()
+    await cog._start_resumed(player, NS(id=2), False, 0, True, radio_session=True)
+    idle.assert_awaited_once_with(player)
+    player.get_autoqueue_tracks.assert_not_awaited()
+    assert player.autoplay and player.keep_connected
 
 
 class Song(str):
@@ -1716,3 +1734,18 @@ async def test_a_station_start_cancelled_while_leaving_the_radio_never_leaves_th
         await world.radio._start_station(player, NS(id="s"), NS(), name="S", starter_id=10)
 
     assert player.radio_mode is None and player.station is None and player.current is None
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [False, True])
+async def test_radio_resume_preserves_a_concurrent_autoplay_toggle(initial):
+    from empiremuse.cogs.player_resume import PlayerSession
+
+    player = NS(autoplay=initial, keep_connected=True, node=NS(version=4), invoke_np=AsyncMock())
+
+    async def toggle(**kwargs):
+        player.autoplay = not player.autoplay
+
+    await PlayerSession._start_resumed(NS(update_player=toggle), player, NS(), False, 0, True, radio_session=True)
+    assert player.autoplay is not initial

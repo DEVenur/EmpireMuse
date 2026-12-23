@@ -157,7 +157,7 @@ async def _pn_next_track(self, req):
             try:
                 track = None
 
-                if self.autoplay or self.keep_connected:
+                if (self.autoplay or self.keep_connected) and not getattr(req, "skip_autoplay", False):
                     try:
                         track = await self.get_autoqueue_tracks()
                     except Exception:
