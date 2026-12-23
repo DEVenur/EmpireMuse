@@ -1,6 +1,7 @@
 """O servidor público limita o trabalho de uma conexão com requisições já enfileiradas."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -60,6 +61,10 @@ async def test_o_upgrade_de_websocket_segue_aberto(monkeypatch):
     try:
         client = await websocket_connect(f"ws://127.0.0.1:{port}/ws")
         assert client.headers["Connection"].lower() == "upgrade"
+        # a conexão segue usável: uma mensagem sem ids recebe a resposta do relé (fechada no ``open``, a leitura daria None)
+        await client.write_message("{}")
+        reply = await asyncio.wait_for(client.read_message(), timeout=5)
+        assert reply is not None and json.loads(reply)["op"] == "disconnect"
         client.close()
     finally:
         server.stop()

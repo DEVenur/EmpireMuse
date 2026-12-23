@@ -22,9 +22,9 @@ async def test_erasure_waits_for_an_inflight_radio_save(mundo, kind, table):
         await release.wait()
         return await save(*args, **kwargs)
 
-    async def observed_run(user):
+    async def observed_run(user, *args, **kwargs):
         erasing.set()
-        return await original_run(user)
+        return await original_run(user, *args, **kwargs)
 
     database.save_doc_cas = paused_save
     mundo.service._run = observed_run
@@ -88,12 +88,12 @@ async def test_global_budget_reserves_inflight_erasure_and_audits_duration(mundo
     run = mundo.service._run
     mundo.service._global_runs = [mundo.relogio()] * (ERASE_GLOBAL_PER_HOUR - 1)
 
-    async def paused_run(user):
+    async def paused_run(user, *args, **kwargs):
         if user == ALVO:
             entered.set()
             await release.wait()
             mundo.relogio.avancar(0.125)
-        return await run(user)
+        return await run(user, *args, **kwargs)
 
     mundo.service._run = paused_run
     first = asyncio.create_task(mundo.service.erase_user(ALVO, source="slash"))
@@ -117,9 +117,9 @@ async def test_controller_favorite_cannot_land_after_erasure(mundo, monkeypatch)
     erasing = asyncio.Event()
     original_run = mundo.service._run
 
-    async def observed_run(user):
+    async def observed_run(user, *args, **kwargs):
         erasing.set()
-        return await original_run(user)
+        return await original_run(user, *args, **kwargs)
 
     mundo.service._run = observed_run
     bot = SimpleNamespace(pool=mundo.pool, get_color=lambda *args: 0, dispatch=Mock(), default_prefix="padrao!")

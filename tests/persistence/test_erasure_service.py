@@ -928,7 +928,7 @@ async def test_erasing_a_banned_user_keeps_the_ban_record_and_the_block(mundo):
 async def test_shutdown_waits_for_active_erasure(mundo, monkeypatch):
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def blocked(uid):
+    async def blocked(uid, **_kwargs):
         entered.set()
         await release.wait()
         raise ErasureBusy

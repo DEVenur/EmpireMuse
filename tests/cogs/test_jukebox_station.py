@@ -475,7 +475,10 @@ async def test_a_ref_the_chooser_never_offered_is_ignored_and_another_member_can
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("key", "left"), [("jukebox.station.empty", 2), ("jukebox.station.not_found", 1)])
+@pytest.mark.parametrize(
+    ("key", "left"),
+    [("jukebox.station.empty", 2), ("jukebox.station.not_found", 1), ("jukebox.radio.switch_wait", 2)],
+)
 async def test_a_station_that_cannot_play_becomes_a_note_and_the_chooser_stays_open(key, left):
     """Bússola (T-J2B-TEXTS, desvio 1): a recusa de UMA estação não fecha o seletor; a que sumiu do servidor sai da lista."""
     view, jukebox = chooser()

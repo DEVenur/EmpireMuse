@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from empiremuse.rules.erasure import ERASURE_STEPS, PLAYER_SESSIONS_KEY, pending_steps
+from empiremuse.rules.erasure import ERASURE_STEPS, MEMORY_KEY, PLAYER_SESSIONS_KEY, pending_steps
 from empiremuse.utils.erasure import ErasureBusy, _Snapshot
 from empiremuse.utils.erasure_pending import RESUME_LOGIN_MAX_S, RESUME_LOGIN_POLL_S, RESUME_MAX_BOOTS
 from tests.support.erasure_world import ALVO, BOT, existe, gravar, gravar_usuario, montar_mundo
@@ -372,7 +372,7 @@ async def test_a_partial_whose_marker_update_fails_keeps_the_wider_full_marker(m
     with caplog.at_level(logging.ERROR, logger=LOGGER):
         await mundo.service.erase_user(ALVO, source="slash")
 
-    assert len(gravacoes) == 3  # a pendência inteira, depois a estreita e uma nova tentativa
+    assert len(gravacoes) > 1  # a pendência inteira gravou; as estreitas que vieram depois, não
     assert pending_steps(await pendencia(mundo)) == ERASURE_STEPS
     assert "fica a anterior" in caplog.text
 
@@ -419,6 +419,40 @@ async def test_a_finished_erasure_whose_marker_cannot_be_removed_is_never_rerun(
     assert await existe(seguinte, "global", "users", ALVO)
     assert await existe(seguinte, "global", "radio_user", ALVO)
     assert not seguinte.pool.erasure_tombstones.erased_for_resume(ALVO)
+    assert await pendencia(seguinte) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("modo", ["live", "resume"])
+async def test_a_run_cut_after_users_is_verified_never_reruns_users_on_the_next_boot(mundos, monkeypatch, modo):
+    mundo = mundos()
+    await semear(mundo)
+    marcando = asyncio.Event()
+
+    async def preso(_bot, _user_id):
+        if marcando.is_set():  # a subida seguinte marca normalmente
+            return 1
+        marcando.set()  # a espera seguinte: as sessões do bot no MongoDB
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("empiremuse.cogs.player_resume.forget_in_mongo_sessions", preso)
+    if modo == "live":
+        tarefa = asyncio.create_task(mundo.service.erase_user(ALVO, source="slash"))
+    else:
+        await mundo.service.pending.save(ALVO, dict(FULL))
+        tarefa = asyncio.create_task(mundo.service.resume_pending())
+    await marcando.wait()
+    tarefa.cancel()  # a queda no meio
+    await asyncio.gather(tarefa, return_exceptions=True)
+    assert (await pendencia(mundo))["steps"] == [MEMORY_KEY, PLAYER_SESSIONS_KEY]
+
+    seguinte = mundos()
+    await semear(seguinte)  # o perfil recriado antes da retomada
+    await retomar(seguinte)
+
+    assert await existe(seguinte, "global", "users", ALVO)
+    assert await existe(seguinte, "global", "radio_user", ALVO)
     assert await pendencia(seguinte) is None
 
 

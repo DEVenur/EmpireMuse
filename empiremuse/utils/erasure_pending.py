@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from functools import partial
 from typing import Any, Optional
 
 from empiremuse.rules.erasure import ERASURE_STEPS, PLAYER_SESSIONS_KEY, pending_steps
@@ -62,6 +63,10 @@ class PendingErasures:
                 user_id, dict(entry), db_name=PENDING_COLLECTION, collection=PENDING_DB, cached=False
             ),
         )
+
+    async def progress(self, user_id: int, origin: Mapping[str, Any], missing: frozenset[str], *, boots: int) -> None:
+        """Os passos que ainda faltam no meio de uma execução; se a gravação falha, fica a anterior, mais larga."""
+        await self.save(user_id, {**origin, "steps": sorted(missing), "boots": boots})
 
     async def drop(self, user_id: int) -> bool:
         return await self._attempt(
@@ -202,7 +207,8 @@ class ResumesPending:
         full = steps == ERASURE_STEPS
         origin = origin_of(doc)
         started = self._clock()
-        snapshot, report, missing = await self._run(user_id, None if full else steps)
+        progress = partial(self.pending.progress, user_id, origin, boots=boots_of(doc))
+        snapshot, report, missing = await self._run(user_id, None if full else steps, progress)
         # a subida conta com os bots prontos ou quando falta mais que as sessões: um token quebrado de vez ainda chega ao ERROR
         counts = not self._closing and (not self._bots_unready() or bool(missing - {PLAYER_SESSIONS_KEY}))
         await self.pending.settle(user_id, origin, missing, boots=boots_of(doc) + int(counts))

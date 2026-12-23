@@ -315,7 +315,8 @@ class ErasureService(ResumesPending):
                     self._global_runs.remove(started)
                     raise ErasureBusy
                 self._mark_quietly(user_id)  # a sepultura vem antes de qualquer outra espera
-                snapshot, report, missing = await self._run(user_id)
+                progress = partial(self.pending.progress, user_id, origin, boots=0)
+                snapshot, report, missing = await self._run(user_id, progress=progress)
                 await self.pending.settle(user_id, origin, missing, boots=0)
             finally:
                 self._running -= 1
@@ -353,14 +354,25 @@ class ErasureService(ResumesPending):
     # ------------------------------------------------------------------ passos 1 a 6
 
     async def _run(
-        self, user_id: int, steps: Optional[frozenset[str]] = None
+        self,
+        user_id: int,
+        steps: Optional[frozenset[str]] = None,
+        progress: Optional[Callable[[frozenset[str]], Awaitable[Any]]] = None,
     ) -> tuple[_Snapshot, ErasureReport, frozenset[str]]:
         """Os passos 1 a 6; ``steps`` limita aos que uma pendência ainda pede (``None``: todos, com as impressões da passada 2).
 
-        Devolve também os passos que faltam: os que falharam e os que um erro inesperado deixou sem rodar."""
+        Devolve também os passos que faltam: os que falharam e os que um erro inesperado deixou sem rodar. ``progress`` recebe os que
+        faltam a cada passo conferido, antes da próxima espera: um corte (queda ou cancelamento) não deixa na pendência um passo já
+        feito, que a próxima subida refaria sobre o que a pessoa criou depois."""
         wanted = ERASURE_STEPS if steps is None else steps
         snapshot = _Snapshot(secrets.token_bytes(16), {}, ok=False)
         results: dict[str, StoreResult] = {}
+
+        async def done(key: str, result: StoreResult) -> None:
+            results[key] = result
+            if result.ok and progress is not None:
+                await progress(missing_steps(wanted, results))
+
         try:
             self.tombstones.mark(user_id)  # passo 1: antes de qualquer outro
             self._newest_ms.pop(user_id, None)
@@ -372,11 +384,11 @@ class ErasureService(ResumesPending):
             if SAVED_QUEUE_KEY in wanted:
                 step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
             for store in stores:
-                results[store.key] = await self._verify_store(store, user_id, step3[store.key])
+                await done(store.key, await self._verify_store(store, user_id, step3[store.key]))
             if SAVED_QUEUE_KEY in wanted:
-                results[SAVED_QUEUE_KEY] = await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY])
+                await done(SAVED_QUEUE_KEY, await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY]))
             if PLAYER_SESSIONS_KEY in wanted:
-                results[PLAYER_SESSIONS_KEY] = await self._mark_stored_sessions(user_id)
+                await done(PLAYER_SESSIONS_KEY, await self._mark_stored_sessions(user_id))
             self.tombstones.mark(user_id)  # passo 5: ``erased_at`` passa a ser o FIM da exclusão
             self._clear_caches(user_id)
             if MEMORY_KEY in wanted:

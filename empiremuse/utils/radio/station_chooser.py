@@ -32,7 +32,8 @@ BACK_VALUE = "f:back"
 GROUP_EMOJI = {"international": "🌎", "brazilian": "🇧🇷"}
 NAME_LIMIT = 80
 # recusas de UMA estação (sumiu do servidor ou está sem faixas): viram nota no mesmo seletor, que segue aberto para escolher outra
-STAY_OPEN = frozenset({"jukebox.station.not_found", "jukebox.station.empty"})
+# a espera depois de uma estação vazia também: o membro tenta de novo no mesmo seletor quando ela passar
+STAY_OPEN = frozenset({"jukebox.station.not_found", "jukebox.station.empty", "jukebox.radio.switch_wait"})
 
 Preview = Callable[
     [disnake.MessageInteraction], Awaitable[tuple[bool, bool, Optional[str]]]
