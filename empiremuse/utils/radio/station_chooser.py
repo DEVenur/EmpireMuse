@@ -103,7 +103,7 @@ class StationChooser(disnake.ui.View):
                 disnake.SelectOption(
                     label=fit(self.tr(f"radio.genre.{genre}"), 100),
                     value=genre_ref(genre),
-                    description=self.tr("jukebox.station.picker.empty")
+                    description=fit(self.tr("jukebox.station.picker.empty"), 100)
                     if genre_ref(genre) in self.empty_refs
                     else None,
                 )

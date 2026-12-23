@@ -128,7 +128,8 @@ async def test_a_refused_radio_removes_the_player_it_created(monkeypatch, door):
         assert await RADIOS[door][0](world, 1) == "refused:radio_unavailable:not_found"
     except RadioRefused:
         assert door != "service"
-    assert world.player.done == [("connect", 50), "destroy"] and world.bot.music.players == {}
+    expected = [] if door == "station" else [("connect", 50), "destroy"]
+    assert world.player.done == expected and world.bot.music.players == {}
 
 
 @pytest.mark.parametrize("arrives", ["before_the_removal", "during_the_removal"])
