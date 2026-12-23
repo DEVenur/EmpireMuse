@@ -377,6 +377,51 @@ async def test_a_partial_whose_marker_update_fails_keeps_the_wider_full_marker(m
     assert "fica a anterior" in caplog.text
 
 
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_refused_erasure_leaves_no_tombstone_and_gives_back_the_global_slot(mundos, monkeypatch, caplog):
+    mundo = mundos()
+    await semear(mundo)
+
+    async def fora(*_args, **_kwargs):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(mundo.local, "update_data", fora)
+    with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(ErasureBusy):
+        await mundo.service.erase_user(ALVO, source="slash")
+
+    sepulturas = mundo.pool.erasure_tombstones
+    assert not sepulturas.erased_for_resume(ALVO) and not sepulturas.stale(ALVO, mundo.relogio())
+    assert mundo.service._global_runs == []
+    assert [r.levelno for r in caplog.records if "pendência não gravada" in r.getMessage()] == [
+        logging.WARNING,
+        logging.ERROR,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_finished_erasure_whose_marker_cannot_be_removed_is_never_rerun(mundos, monkeypatch):
+    mundo = mundos()
+    await semear(mundo)
+
+    async def fora(*_args, **_kwargs):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(mundo.local, "delete_data", fora)
+    relatorio = await mundo.service.erase_user(ALVO, source="slash")
+    assert relatorio.failed == () and (await pendencia(mundo))["steps"] == []
+
+    seguinte = mundos()
+    await semear(seguinte)  # o que a pessoa criou depois
+    await retomar(seguinte)
+
+    assert await existe(seguinte, "global", "users", ALVO)
+    assert await existe(seguinte, "global", "radio_user", ALVO)
+    assert not seguinte.pool.erasure_tombstones.erased_for_resume(ALVO)
+    assert await pendencia(seguinte) is None
+
+
 # ------------------------------------------------------------------------------------------------ leitura da pendência
 
 
@@ -389,7 +434,7 @@ async def test_a_partial_whose_marker_update_fails_keeps_the_wider_full_marker(m
         ({"steps": ["radio_user", "player_sessions"]}, frozenset({"radio_user", PLAYER_SESSIONS_KEY})),
         ({"steps": ["desconhecido"]}, ERASURE_STEPS),
         ({"steps": "users"}, ERASURE_STEPS),
-        ({"steps": []}, ERASURE_STEPS),
+        ({"steps": []}, frozenset()),  # terminada, com a remoção que falhou
     ],
 )
 def test_pending_steps_reads_new_legacy_and_malformed_markers(marca, passos):

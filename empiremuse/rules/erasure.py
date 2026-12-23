@@ -317,14 +317,17 @@ ERASURE_STEPS: frozenset[str] = frozenset(
 def pending_steps(marker: Mapping[str, Any]) -> frozenset[str]:
     """Os passos que uma pendência guardada ainda pede.
 
-    ``steps`` nulo pede tudo (um pedido novo). A marca antiga, sem ``steps``, pede só as sessões com ``sessions_only`` e tudo sem ele.
-    Uma lista fora do formato, vazia ou só com passos desconhecidos também pede tudo: na dúvida, apaga.
+    ``steps`` nulo pede tudo (um pedido novo); a lista vazia é uma pendência terminada cuja remoção falhou e não pede nada. A marca
+    antiga, sem ``steps``, pede só as sessões com ``sessions_only`` e tudo sem ele. Uma lista fora do formato ou só com passos
+    desconhecidos também pede tudo: na dúvida, apaga.
     """
     if "steps" not in marker:
         return frozenset({PLAYER_SESSIONS_KEY}) if marker.get("sessions_only") is True else ERASURE_STEPS
     steps = marker["steps"]
     if not isinstance(steps, list) or not all(isinstance(step, str) for step in steps):
         return ERASURE_STEPS
+    if not steps:
+        return frozenset()
     return frozenset(steps) & ERASURE_STEPS or ERASURE_STEPS
 
 

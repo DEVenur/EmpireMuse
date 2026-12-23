@@ -307,12 +307,14 @@ class ErasureService(ResumesPending):
             started = self._clock()
             self._global_runs.append(started)  # reserva antes do primeiro await, inclusive em cancelamento
             try:
-                self._mark_quietly(user_id)  # a sepultura vem antes de qualquer espera
                 origin = {"source": source, "owner_id": owner_id, "grant_id": grant_id}
                 # cortado pelo desligamento antes do fim, fica a pendência inteira e a próxima subida refaz tudo. Sem ela gravada nada
-                # é apagado: uma pendência anterior, mais estreita, ficaria no lugar se este apagamento terminasse parcial
+                # é apagado (uma pendência anterior, mais estreita, ficaria no lugar se este apagamento terminasse parcial): nem a
+                # sepultura sai, e a vaga do teto global volta
                 if not await self.pending.reset(user_id, origin):
+                    self._global_runs.remove(started)
                     raise ErasureBusy
+                self._mark_quietly(user_id)  # a sepultura vem antes de qualquer outra espera
                 snapshot, report, missing = await self._run(user_id)
                 await self.pending.settle(user_id, origin, missing, boots=0)
             finally:

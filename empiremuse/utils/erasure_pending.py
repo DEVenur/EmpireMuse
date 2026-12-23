@@ -39,12 +39,13 @@ class PendingErasures:
     def __init__(self, database: Callable[[], Any]) -> None:
         self._database = database
 
-    async def ids(self) -> list[int]:
-        """Os ids com pendência. Levanta se o banco não pôde ser lido."""
-        return [
-            int(doc["_id"])
-            async for doc in self._database().iter_data(db_name=PENDING_COLLECTION, collection=PENDING_DB)
-        ]
+    async def scan(self) -> tuple[list[int], list[int]]:
+        """Os ids com passos pendentes e os das pendências já terminadas (a remoção falhou). Levanta se o banco não pôde ser lido."""
+        open_ids: list[int] = []
+        done_ids: list[int] = []
+        async for doc in self._database().iter_data(db_name=PENDING_COLLECTION, collection=PENDING_DB):
+            (open_ids if pending_steps(doc) else done_ids).append(int(doc["_id"]))
+        return open_ids, done_ids
 
     async def read(self, user_id: int) -> Optional[dict]:
         return await self._database().find_doc(user_id, db_name=PENDING_COLLECTION, collection=PENDING_DB)
@@ -70,12 +71,13 @@ class PendingErasures:
 
     @staticmethod
     async def _attempt(what: str, write: Callable[[], Any]) -> bool:
-        for _ in range(WRITE_ATTEMPTS):
+        for attempt in range(1, WRITE_ATTEMPTS + 1):
             try:
                 await write()
                 return True
             except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
-                logger.warning("Apagamento: pendência não %s (%s)", what, type(exc).__name__)
+                level = logging.ERROR if attempt == WRITE_ATTEMPTS else logging.WARNING
+                logger.log(level, "Apagamento: pendência não %s (%s)", what, type(exc).__name__)
         return False
 
     async def settle(self, user_id: int, origin: Mapping[str, Any], missing: frozenset[str], *, boots: int) -> None:
@@ -84,7 +86,8 @@ class PendingErasures:
         Se a gravação falha, fica a pendência anterior, que pede ao menos estes passos: a inteira do pedido novo ou a que a retomada leu.
         """
         if not missing:
-            if not await self.drop(user_id):
+            # sem remover, a marca de terminada: a próxima subida só a tira, nunca refaz o apagamento
+            if not await self.drop(user_id) and not await self.save(user_id, {**origin, "steps": [], "boots": boots}):
                 logger.error(
                     "Apagamento: pendência terminada não removida; a próxima subida repete os passos dela, user=%s",
                     user_id,
@@ -122,10 +125,12 @@ class ResumesPending:
         A sepultura sai já. Com sessões do player no MongoDB a marcação delas precisa do id do bot, que só existe depois do login:
         aí a retomada roda em segundo plano, quando os bots tiverem entrado ou depois de ``RESUME_LOGIN_MAX_S``."""
         try:
-            pending = await self.pending.ids()
+            pending, done = await self.pending.scan()
         except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
             logger.warning("Apagamento: pendências não lidas (%s)", type(exc).__name__)
             return
+        for user_id in done:  # terminadas: só saem, sem sepultura nem nova execução
+            await self.pending.drop(user_id)
         if not pending:
             return
         for user_id in pending:
@@ -191,6 +196,9 @@ class ResumesPending:
         if doc is None or self._closing:  # desligamento durante a leitura: a pendência fica como está
             return
         steps = pending_steps(doc)
+        if not steps:  # terminada enquanto se esperava (a remoção tinha falhado): só sai
+            await self.pending.drop(user_id)
+            return
         full = steps == ERASURE_STEPS
         origin = origin_of(doc)
         started = self._clock()
