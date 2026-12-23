@@ -71,6 +71,9 @@ errada destruiria vínculos. Para recuperar:
      (o token novo substitui o ilegível). Desligue a variável quando o ERROR não contar mais nada.
    - Ou esvaziar de propósito só o campo contado, no banco (por exemplo `token` ou `lastfm.sessionkey` com valor `""` nos documentos cujo
      valor começa por `enc:` e não pelo `kid` atual), e subir sem a variável.
+4. Depois de recuperar de uma chave perdida (com uma chave nova), apague o documento `data_secrets_migrated` de `global.global`: a marca
+   antiga, da chave perdida, é ilegível e nunca é sobrescrita (a passada da subida não roda enquanto ela existir). Sem marca e com valor
+   cifrado no banco, texto puro continua sem valer, e a próxima subida grava a marca de novo com a chave nova.
 
 ## Modelo de ameaças
 
