@@ -149,6 +149,13 @@ def reason_of(error: "DirectoryError") -> str:
     return REASON_LIMITED if error.reason == "throttled" else REASON_UNAVAILABLE
 
 
+def _passing_dns_failure(cause: BaseException | None) -> bool:
+    """O DNS não respondeu agora (prazo, servidor fora). "Nome não existe" é da estação."""
+    if isinstance(cause, socket.gaierror):
+        return cause.errno == socket.EAI_AGAIN
+    return isinstance(cause, OSError)
+
+
 class DirectoryError(Exception):
     """Uma falha do diretório (rede, TLS, tamanho, JSON); ``reason`` é um código estável, nunca o texto vindo de fora."""
 
@@ -639,7 +646,7 @@ class Directory:
         """A estação para TOCAR agora: ``/json/url/{uuid}`` (registra o clique) e o resultado passa de novo por ``check_station``.
 
         ``None`` = o diretório respondeu e a estação não existe ou não passa nas regras. ``DirectoryError`` = o diretório não respondeu (rede, espelhos,
-        fichas): quem chama NÃO deve culpar a estação."""
+        fichas) ou o DNS falhou de passagem: quem chama NÃO deve culpar a estação. Faz rede e DNS: nunca sob o ``radio_lock``."""
         if not valid_uuid(uuid):
             return None
         found = self._stations(await self._get_strict("/json/stations/byuuid", {"uuids": str(uuid)}))
@@ -659,12 +666,24 @@ class Directory:
                 "country": base.country,
             }
         )
-        if isinstance(checked, RuleError):
+        if isinstance(checked, RuleError) or not await self._public_stream(checked.url_resolved):
             return None
-        if self.stream_guard is not None:
-            try:
-                await self.stream_guard(checked.url_resolved)
-            except UnsafeUrl as error:
-                log_refusal(error)
-                return None
         return checked
+
+    async def playable(self, uuid: object) -> Station | None:
+        """``by_uuid_strict`` (sem registrar clique) e o mesmo filtro de IP do ``fresh_for_play``: o que se confere antes de criar um player ou de
+        abrir uma votação. ``None`` e ``DirectoryError`` como no ``fresh_for_play``."""
+        station = await self.by_uuid_strict(uuid)
+        return station if station is not None and await self._public_stream(station.url_resolved) else None
+
+    async def _public_stream(self, url: str) -> bool:
+        if self.stream_guard is None:
+            return True
+        try:
+            await self.stream_guard(url)
+        except UnsafeUrl as error:
+            if _passing_dns_failure(error.__cause__):
+                raise DirectoryError("dns") from error
+            log_refusal(error)
+            return False
+        return True
