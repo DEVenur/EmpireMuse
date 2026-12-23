@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, Optional, Union
 
 import disnake
@@ -55,13 +56,14 @@ async def bring_player(
     guild_id: int,
     *,
     checked: bool,
+    voice_only: bool = False,
     now: float,
     mark: Callable[..., None],
     ready: Optional[Callable[[Any, Any], Awaitable[Any]]] = None,
 ) -> Union[Call, Refused]:
     """O player que vai entrar na call de ``actor``: o do bot que ele já escolheu ou o do primeiro livre, criado aqui se não existe.
     Chamado com a vaga de criação do servidor. ``checked``: quem chama confere sozinho se o bot pode entrar.
-    ``mark(player)``: este pedido conta com o player, dito antes de qualquer espera; ``made``: criado por ele. ``ready(bot, call)``: o que falta conferir antes de criar o player; devolve o nó dele (sem isso, o melhor nó).
+    ``mark(player)``: este pedido conta com o player, dito antes de qualquer espera; ``made``: criado por ele, dito já no registro. ``ready(bot, call)``: o que falta conferir antes de criar o player; devolve o nó dele (sem isso, o melhor nó).
     Um player que perdeu a call não recebe pedido (núcleo 2): só conta como entrando o que acabou de conectar na mesma call."""
     from empiremuse.utils.music.checks import is_radio_only, pick_request_bot
 
@@ -75,6 +77,8 @@ async def bring_player(
     voice = voice_channel(bot, guild_id, actor.user_id) if bot is not None else None
     if voice is None:
         return Refused("no_free_bot")
+    if voice_only and not isinstance(voice, disnake.VoiceChannel):
+        return Refused("not_in_voice")
     if not bot.gateway_up(guild_id):
         return Refused("bot_unavailable")
     guild, player = bot.get_guild(guild_id), bot.music.players.get(guild_id)
@@ -111,8 +115,9 @@ async def bring_player(
                 return Refused("node_unavailable")
             if (member := guild.get_member(actor.user_id)) is None or member.voice is None:
                 return Refused("not_in_voice")  # saiu durante as leituras
-            player = await cog.build_player(member, bot, guild, text, guild_data=guild_data, node=node)
-            mark(player, made=True)
+            made = partial(mark, made=True)
+            player = await cog.build_player(member, bot, guild, text, guild_data=guild_data, node=node, on_created=made)
+            mark(player)
     if player is None:
         return Refused("no_player")
     return Call(bot, guild_id, player, voice.id, joining=True)

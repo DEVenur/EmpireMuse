@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 import logging
 import asyncio
-from typing import Union
+from collections.abc import Callable
+from typing import Optional, Union
 
 import aiohttp
 import disnake
@@ -189,8 +190,10 @@ class PlayerLifecycleMixin:
         *,
         guild_data: dict = None,
         node: wavelink.Node = None,
+        on_created: Optional[Callable[[LavalinkPlayer], None]] = None,
     ) -> LavalinkPlayer:
-        """Cria o player de ``bot`` para a call de ``member``, sem conectar. ``channel``: onde ele escreve se não há canal da Jukebox."""
+        """Cria o player de ``bot`` para a call de ``member``, sem conectar. ``channel``: onde ele escreve se não há canal da Jukebox.
+        ``on_created``: chamado assim que o player é registrado, só se esta chamada o criou (não se outra o criou nas leituras)."""
         if not guild_data:
             guild_data = await bot.get_data(guild.id, db_name=DBModel.guilds)
 
@@ -302,6 +305,7 @@ class PlayerLifecycleMixin:
 
             channel = allowed_channel
 
+        created = guild_id not in bot.music.players  # sem espera até o ``get_player``, que devolve o que já existe
         player: LavalinkPlayer = bot.music.get_player(
             guild_id=guild_id,
             cls=LavalinkPlayer,
@@ -322,6 +326,8 @@ class PlayerLifecycleMixin:
             prefix=global_data["prefix"] or bot.default_prefix,
             stage_title_template=voice_status.template,
         )
+        if created and on_created is not None:
+            on_created(player)  # antes do que ainda pode falhar: quem pediu já sabe o que desfazer
         player.tr = await bot.pool.i18n.for_guild(guild)
         player.setup_hints()
         player.process_hint()

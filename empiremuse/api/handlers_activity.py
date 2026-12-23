@@ -90,6 +90,9 @@ class ActivitySessionsHandler(ApiHandler):
             {"token": token, "expires_at": self.ctx.iso_at(store.expires_at(session)), "user": user_payload(user)}
         )
 
+        self.finish()
+        self.ctx.pool.player_control.open_activity(instance.guild_id, int(user.id))
+
     def _check_sessions(self) -> None:
         if not sessions_available(self.ctx.store, user_bans_of(self.ctx.pool)):
             raise ApiError(503, BOT_UNAVAILABLE)

@@ -235,10 +235,12 @@ class World:
 
         self.bot.get_data = AsyncMock(side_effect=read)
 
-        async def build_player(member, bot, guild, channel, *, guild_data, node):
+        async def build_player(member, bot, guild, channel, *, guild_data, node, on_created=None):
             player = Player(self, None, [], channel_id=None, player_creator=member.id, text_channel=channel)
             self.created.append(player)
             self.player = bot.music.players[1] = player
+            if on_created is not None:
+                on_created(player)
             return player
 
         cog = NS(build_player=build_player, get_best_node=AsyncMock(return_value=NS()))
