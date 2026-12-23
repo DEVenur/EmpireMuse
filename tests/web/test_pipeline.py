@@ -29,6 +29,7 @@ async def test_pipeline_de_healthz_termina_na_primeira_resposta(monkeypatch):
             request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n"
             writer.write(request + b"\r\n" + request + b"Connection: close\r\n\r\n")
             response = await reader.read()
+            assert response.startswith(b"HTTP/1.1 404 ")
             assert response.count(b"HTTP/1.1 ") == 1
         finally:
             writer.close()

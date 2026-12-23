@@ -112,6 +112,14 @@ def _status_loader() -> tornado.template.Loader:
     return _status_loader_cache
 
 
+@tornado.web.stream_request_body
+class MissingRoute(tornado.web.ErrorHandler):
+    """Responde 404 já nos cabeçalhos. Ao terminar antes do corpo, o Tornado fecha o socket após a escrita."""
+
+    def set_default_headers(self) -> None:
+        self.set_header("Connection", "close")
+
+
 class IndexHandler(tornado.web.RequestHandler):
     def set_default_headers(self):
         # Sem CSP: a página usa <style>/<script> embutidos. Estes três bastam contra sniffing, iframe e vazamento de URL.
@@ -856,6 +864,8 @@ def run_app(pool: BotPool, config: dict = None):
                 },
             ),
         ],
+        default_handler_class=MissingRoute,
+        default_handler_args={"status_code": 404},
         websocket_max_message_size=MAX_MESSAGE_SIZE,
         websocket_ping_interval=WEBSOCKET_PING_INTERVAL,
         websocket_ping_timeout=WEBSOCKET_PING_TIMEOUT,
@@ -865,8 +875,6 @@ def run_app(pool: BotPool, config: dict = None):
         ClientIpRouter(make_router(app, panel_routes), trusted, trusted_networks),
         xheaders=trusted,
         max_body_size=MAX_BODY_SIZE,
-        # Até caminhos inexistentes (como /healthz) podem chegar em lote no mesmo socket.
-        no_keep_alive=True,
     )
     bind_address = config.get("WEB_BIND_ADDRESS") or DEFAULT_BIND_ADDRESS
     _warn_if_exposed_without_auth(config, bind_address)

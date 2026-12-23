@@ -109,7 +109,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Jukebox (T-1223): o bot confere as faixas da estação e reconfirma a permissão de DJ antes de entrar na call.
 - Jukebox (T-1223): a lista indica estações sem faixas assim que identifica uma fonte vazia.
 - Rádio (T-1223): a retomada preserva alterações no autoplay feitas durante a conexão.
-- Servidor web (T-1223): o listener público encerra a conexão HTTP após cada resposta para evitar que pedidos em sequência atrasem outros clientes.
+- Servidor web (T-1223): o listener público encerra a conexão HTTP após responder a uma rota inexistente para evitar que pedidos em sequência atrasem outros clientes.
 - Descobrir (T-1223): a lista das mais tocadas reaproveita por até um minuto o DNS aprovado de cada site e reconfere os IPs a cada pedido.
 - Player (T-1223, T-961): só quem usou o comando vê a recusa após uma espera. As confirmações públicas continuam no canal.
 - Testes (T-1223): a inicialização do pool no teste de comandos do dono não interfere mais nos testes de logs.
