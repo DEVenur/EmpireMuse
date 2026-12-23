@@ -17,7 +17,6 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, NamedTuple, Optional
 
-from empiremuse.player.queue_rules import LOOPED
 from empiremuse.rules.user_playlists import Item
 from empiremuse.utils.music.models.tracks import PartialPlaylist
 
@@ -39,7 +38,6 @@ def requested(track: Any, user_id: int) -> Any:
     mine = copy.copy(track)
     mine.info = copy.deepcopy(track.info)
     mine.info.setdefault("extra", {}).update(requester=user_id, track_loops=0, autoplay=False)
-    mine.info["extra"].pop(LOOPED, None)  # um pedido novo conta no teto
     mine.unique_id = uuid.uuid4().hex[:10]
     return mine
 

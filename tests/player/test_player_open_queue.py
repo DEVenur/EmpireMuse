@@ -9,11 +9,8 @@ from empiremuse.cogs.music_settings import PlayerSettings
 from empiremuse.music_cog.player_control import placement_note, refusal
 from empiremuse.panel.services.player import PlayerForm
 from empiremuse.player.call import resolve_call
-from empiremuse.player.queue_rules import LOOPED, QUEUE_CAP_PER_PERSON, free_slots
-from empiremuse.player.refs import requested
+from empiremuse.player.queue_rules import QUEUE_CAP_PER_PERSON, free_slots
 from empiremuse.player.results import Actor, Done, Voted
-from empiremuse.player.service import PlayerControlService
-from empiremuse.utils.music.models import player_events
 from empiremuse.player.snapshot import me_section, read_scene
 from tests.player.test_player_service import kind
 from tests.support.player_world import World, song
@@ -99,7 +96,7 @@ async def test_songs_waiting_for_the_dj_count_in_the_same_five():
 
     assert asked.fields["placed"] == "request" and (asked.fields["skipped"], asked.fields["cap"]) == (1, 5)
     assert [track.unique_id for track in world.player.requests.items[0].tracks] == ["c", "d", "e"]
-    assert free_slots(world.player.queue, world.player.requests.items, 1, looping=False) == 0
+    assert free_slots(world.player.queue, world.player.requests.items, 1) == 0
     assert kind(await world.do.enqueue(ME, songs("g"))) == CAPPED
     assert kind(await world.do.enqueue(ME, songs("c"))) == "refused:unchanged:already_requested"
 
@@ -191,50 +188,3 @@ async def test_restricted_mode_puts_the_requesters_stop_to_a_vote():
     assert me_section(scene, world.people[1], others_in_queue=False)["can"]["stop"] == "vote"
     assert isinstance(await world.do.stop(ME), Voted) and world.player.done == []
     assert isinstance(await world.do.skip(ME), Done)  # pular a própria música continua direto
-
-
-async def looped_song(monkeypatch, *, skipped=False):
-    """A fila em repetição, com quatro músicas da pessoa 1 esperando e a quinta que acaba de acabar."""
-    monkeypatch.setattr(player_events.asyncio, "sleep", AsyncMock())
-    world = call(queue=songs("b", "c", "d", "e"))
-    world.player.loop = "queue"
-    ended = song("a", 1)
-    ended.__dict__.update(info={"extra": {}}, duration=200_000, is_stream=False, track_loops=0, autoplay=False)
-    player = NS(queue=world.player.queue, last_track=ended, loop="queue", is_previows_music=False, played=[])
-
-    await player_events.PlayerEventsMixin.track_end(player, ignore_track_loop=skipped)
-
-    assert waiting(world) == "bcdea"
-    return world, ended
-
-
-@pytest.mark.regression
-async def test_songs_the_queue_loop_brings_back_do_not_take_the_cap(monkeypatch):
-    world, ended = await looped_song(monkeypatch)
-
-    assert left(world) == 1
-    assert LOOPED not in requested(ended, 1).info["extra"]  # pedida de novo, volta a contar
-
-
-@pytest.mark.regression
-async def test_a_skipped_song_that_loops_back_still_takes_the_cap(monkeypatch):
-    world, _ = await looped_song(monkeypatch, skipped=True)
-
-    assert left(world) == 0
-
-
-@pytest.mark.regression
-@pytest.mark.parametrize("mode", ["off", "current"])
-async def test_turning_the_queue_loop_off_makes_its_songs_count_again(monkeypatch, mode):
-    world, ended = await looped_song(monkeypatch)
-    world.player.loop = False
-    assert left(world) == 0  # sem a repetição a marca não vale
-    world.player.loop = "queue"
-    world.player.current = song("z", 3)
-    world.player.current.info = {"extra": {}}
-    world.player.prepare_suggestion = lambda: None
-
-    await PlayerControlService._set_loop(world.player, mode)
-    await PlayerControlService._set_loop(world.player, "queue")
-
-    assert left(world) == 0 and LOOPED not in ended.info["extra"]

@@ -12,7 +12,6 @@ from typing import Any, Optional
 MAX_QUEUE_TECHNICAL = 2000
 UNDO_WINDOW_S = 30
 QUEUE_CAP_PER_PERSON = 5  # músicas de uma pessoa esperando a vez; o DJ de verdade não tem teto
-LOOPED = "looped"  # em ``info["extra"]``: a música já tocou e voltou pela repetição da fila
 
 
 def queue_limit(option: int, *, owner: bool = False) -> int:
@@ -51,23 +50,11 @@ def owns(track: Any, user_id: int) -> bool:
     return not track.autoplay and track.requester == user_id
 
 
-def free_slots(queue: Sequence[Any], requests: Sequence[Any], user_id: int, *, looping: bool) -> int:
-    """Quantas músicas a pessoa ainda pode pôr: o teto menos as dela na fila (a que toca não está nela) e nos pedidos que esperam o DJ.
-    ``looping``: a fila está em repetição; só então as que ela trouxe de volta, que já tiveram a vez, não contam."""
-    waiting = sum(owns(track, user_id) and not (looping and _looped(track)) for track in queue)
+def free_slots(queue: Sequence[Any], requests: Sequence[Any], user_id: int) -> int:
+    """Quantas músicas a pessoa ainda pode pôr: o teto menos as dela na fila (a que toca não está nela) e nos pedidos que esperam o DJ."""
+    waiting = sum(owns(track, user_id) for track in queue)
     asked = sum(len(request.tracks) for request in requests if request.user_id == user_id)
     return max(0, QUEUE_CAP_PER_PERSON - waiting - asked)
-
-
-def _looped(track: Any) -> bool:
-    return bool(getattr(track, "info", {}).get("extra", {}).get(LOOPED))
-
-
-def forget_loops(tracks: Sequence[Any]) -> None:
-    """A repetição da fila foi desligada: as que voltaram por ela passam a contar, também se ela for ligada de novo."""
-    for track in tracks:
-        if _looped(track):
-            del track.info["extra"][LOOPED]
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ pendentes. Aqui a gravação vai para um temporário ao lado, com ``fsync``, e s
 from __future__ import annotations
 
 import codecs
+import errno
 import json
 import os
 import stat
@@ -16,6 +17,7 @@ from typing import Any
 from tinydb.storages import JSONStorage
 
 TEMP_SUFFIX = ".tmp"
+NO_DIRECTORY_SYNC = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
 
 
 class AtomicWriteStorage(JSONStorage):
@@ -55,10 +57,15 @@ class AtomicWriteStorage(JSONStorage):
 
 
 def _sync_directory(path: str) -> None:
-    """Grava a troca do nome. Onde o sistema não abre nem sincroniza diretório (Windows), fica como está."""
-    with suppress(OSError):
+    """Grava a troca do nome. Só o "este sistema não sincroniza diretório" é ignorado; qualquer outra falha sobe."""
+    if os.name == "nt":  # o Windows não abre um diretório
+        return
+    try:
         handle = os.open(path, os.O_RDONLY)
         try:
             os.fsync(handle)
         finally:
             os.close(handle)
+    except OSError as error:
+        if error.errno not in NO_DIRECTORY_SYNC:
+            raise

@@ -1,5 +1,6 @@
 """O banco local: o arquivo é trocado de uma vez, e apagar muitos documentos custa uma gravação."""
 
+import errno
 import json
 import os
 import stat
@@ -32,6 +33,27 @@ def test_a_write_cut_in_the_middle_keeps_the_old_file(path, monkeypatch, failing
         storage.write({"_default": {"1": {"a": 2}}})
 
     assert storage.read() == {"_default": {"1": {"a": 1}}} and not os.path.exists(path + TEMP_SUFFIX)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("code", "raises"), [(errno.EIO, True), (errno.EINVAL, False), (errno.ENOTSUP, False)])
+def test_only_an_unsupported_directory_sync_is_ignored(path, monkeypatch, code, raises):
+    storage = AtomicWriteStorage(path)
+    real = os.fsync
+
+    def fsync(handle):
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            raise OSError(code, "x")
+        real(handle)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+
+    if raises:
+        with pytest.raises(OSError, match="x"):
+            storage.write({"a": 1})
+    else:
+        storage.write({"a": 1})
+    assert storage.read() == {"a": 1}
 
 
 @pytest.mark.regression

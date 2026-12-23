@@ -291,12 +291,7 @@ class QueueOps:
                     return Refused("undo_expired")  # apagado, trocado ou de antes de uma rádio, durante a última espera
                 most = room
                 if not undo.autoplay and not real_dj(ctx.standing):  # o desfazer não passa do teto por pessoa
-                    most = min(
-                        room,
-                        free_slots(
-                            player.queue, player.requests.items, ctx.actor.user_id, looping=player.loop == "queue"
-                        ),
-                    )
+                    most = min(room, free_slots(player.queue, player.requests.items, ctx.actor.user_id))
                 tracks, added, skipped = restore(list(source), undo, most)
                 refill(source, tracks)
                 player.queue_undo = None

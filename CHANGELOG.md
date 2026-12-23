@@ -11,7 +11,6 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Rádio ao vivo: a estação é lida e conferida no DNS fora da trava do player, e uma falha passageira de DNS pede para tentar de novo sem contar contra a estação.
 - Rádio ao vivo: uma estação insegura ou que não resolve é recusada antes de criar o player ou abrir a votação.
 - Banco local: o arquivo é gravado de forma atômica; uma queda no meio da gravação não corrompe os documentos.
-- Fila aberta: as músicas que a repetição da fila traz de volta não contam no teto de músicas por pessoa (só enquanto ela está ligada; a pulada continua contando).
 - Mais tocadas: a poda diária no banco local grava em lotes, sem prender o bot enquanto apaga os dias antigos.
 - Painel web: com `PANEL_TRUSTED_PROXY_CIDRS` vazio, só o loopback é confiável; um proxy em outra rede (por exemplo a do Docker, `172.16.0.0/12`) precisa ser listado. O compose da Hostinger com Traefik passa a exigir a variável, e o bot avisa na subida quando ela falta.
 - Banco local: o arquivo temporário da gravação é sempre criado de novo, sem seguir link.
