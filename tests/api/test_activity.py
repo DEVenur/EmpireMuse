@@ -49,6 +49,21 @@ class ActivityCase(ApiTestCase):
 
 
 class OpeningTest(ActivityCase):
+    def test_falha_na_entrada_nao_impede_a_sessao(self):
+        self.world.without_player()
+        with (
+            patch.object(disnake, "VoiceChannel", type(self.world.channel)),
+            patch("empiremuse.player.activity.join_voice", side_effect=RuntimeError) as attempt,
+        ):
+            response = self.open()
+            assert response.code == 201
+            self.io_loop.run_sync(self.wait_for_join)
+        attempt.assert_awaited_once_with(self.world.player, self.world.channel)
+        assert not self.world.bot.music.players
+
+    async def wait_for_join(self):
+        await asyncio.gather(*self.world.service._tasks)
+
     def test_abre_a_sessao_presa_ao_servidor_da_instancia_e_nao_revoga_o_token_do_discord(self):
         response = self.open(signed_user=USER["id"])
 

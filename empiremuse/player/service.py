@@ -195,9 +195,22 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
         self._creating: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()  # some quando ninguém a usa
         self.preparing = Preparing(now, self.creating)
         self._buckets: dict[tuple[str, int, int], tuple[commands.Cooldown, float]] = {}  # (intervalo, quando expira)
+        self._activity_joins: set[int] = set()
         self._tasks: set[asyncio.Task] = set()
         self._closed = False
         self._listeners: list[Callable[[], Any]] = []
+
+    def open_activity(self, guild_id: int, user_id: int) -> None:
+        """Uma tentativa por servidor, sem esperar pela entrada para responder à Activity."""
+        from empiremuse.player.activity import join_activity
+
+        if self._closed or guild_id in self._activity_joins:
+            return
+        self._activity_joins.add(guild_id)
+        task = asyncio.create_task(join_activity(self, guild_id, user_id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _: self._activity_joins.discard(guild_id))
 
     async def aclose(self) -> None:
         """No encerramento, antes de os bots fecharem: cancela e espera as tarefas que ninguém mais espera, e nenhuma outra começa (uma

@@ -388,6 +388,7 @@ paths:
       operationId: createActivitySession
       summary: Abre a sessão de quem está na Activity do Discord
       description: |
+        Após o 201, se a pessoa estiver em uma call de voz comum sem bot da equipe e não houver player no servidor, um bot livre tenta entrar sem tocar música e sai pelo tempo de inatividade habitual.
         A rota só existe com `ACTIVITY_ENABLED=true`, e aí `/meta.features` traz `activity`. Só a chave de serviço: um `X-EM-Session` é ignorado.
         Se o aplicativo do login (`/meta.client_id`) não é o do bot principal, a Activity fica desligada: `404`, sem a feature.
 

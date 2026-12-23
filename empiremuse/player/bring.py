@@ -55,6 +55,7 @@ async def bring_player(
     guild_id: int,
     *,
     checked: bool,
+    voice_only: bool = False,
     now: float,
     mark: Callable[..., None],
     ready: Optional[Callable[[Any, Any], Awaitable[Any]]] = None,
@@ -75,6 +76,8 @@ async def bring_player(
     voice = voice_channel(bot, guild_id, actor.user_id) if bot is not None else None
     if voice is None:
         return Refused("no_free_bot")
+    if voice_only and not isinstance(voice, disnake.VoiceChannel):
+        return Refused("not_in_voice")
     if not bot.gateway_up(guild_id):
         return Refused("bot_unavailable")
     guild, player = bot.get_guild(guild_id), bot.music.players.get(guild_id)
