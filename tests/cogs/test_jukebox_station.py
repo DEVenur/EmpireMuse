@@ -622,3 +622,23 @@ async def test_a_station_without_sources_is_marked_on_first_render():
     view, _ = chooser(playlists=())
     view.render()
     assert view.children[0].options[0].description == "jukebox.station.picker.empty"
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_dj_permission_revoked_during_station_load_prevents_join(world, monkeypatch):
+    world.guild.me.voice = None
+    create = AsyncMock(side_effect=AssertionError("entrou sem permissão"))
+    monkeypatch.setattr(world.radio, "_create_player", create)
+    load = world.radio._station_pool
+
+    async def revoke(*args):
+        result = await load(*args)
+        monkeypatch.setattr(world.radio, "check_dj", AsyncMock(side_effect=Refused("dj_only")))
+        return result
+
+    monkeypatch.setattr(world.radio, "_station_pool", revoke)
+    with pytest.raises(Refused) as refused:
+        await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert refused.value.key == "dj_only"
+    create.assert_not_awaited()

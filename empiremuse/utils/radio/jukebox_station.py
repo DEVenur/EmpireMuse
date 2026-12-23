@@ -226,6 +226,11 @@ class JukeboxStationMixin:
             loaded = await self._station_pool(context, station)
             self._same_source(station, await self._station_of(guild_id, station.id))
             await self._station_checks(guild_id, voice.id)
+            guild = bot.get_guild(guild_id)
+            member = guild.get_member(member.id) if guild is not None else None
+            if member is None:
+                raise Refused("player.you_must_join_a_voice_2")
+            await self.check_dj(member, bot, guild_id)
             if getattr(getattr(member.voice, "channel", None), "id", None) != voice.id:
                 raise Refused("player.you_must_join_a_voice_2")
             if pick_request_bot(self.pool, guild_id, member) is not bot:

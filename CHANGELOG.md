@@ -106,7 +106,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 - Ajuda por prefixo (T-1223): um subcomando inválido gera um aviso em vez de exibir a ajuda do último comando válido.
-- Jukebox (T-1223): o bot confere as faixas da estação antes de entrar na call.
+- Jukebox (T-1223): o bot confere as faixas da estação e reconfirma a permissão de DJ antes de entrar na call.
 - Jukebox (T-1223): a lista indica estações sem faixas assim que identifica uma fonte vazia.
 - Rádio (T-1223): a retomada preserva alterações no autoplay feitas durante a conexão.
 - Servidor web (T-1223): o listener público encerra a conexão HTTP após cada resposta para evitar que pedidos em sequência atrasem outros clientes.
