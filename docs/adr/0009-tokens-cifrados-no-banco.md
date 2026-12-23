@@ -21,15 +21,25 @@ texto puro, e o cache guarda o texto puro, nunca o cifrado.
   `enc:` é legado em texto puro. Uma versão desconhecida nunca é lida como texto puro.
 - **Chave**: `EMPIREMUSE_DATA_KEY`, base64 de 32 bytes aleatórios, lida só pelo `config_loader` e validada na subida (mal formada: o bot não
   sobe). `EMPIREMUSE_DATA_KEY_OLD`, opcional, serve só para decifrar durante uma troca de chave.
-- **Sem chave**: com algum valor cifrado no banco, ou sem conseguir conferir isso porque o banco não respondeu, o bot **não sobe**. Sem nada
-  cifrado, sobe com um ERROR: nenhum token é lido (vale vazio) e gravar um token levanta `DataKeyMissing`. Texto puro nunca mais vai ao
+- **Sem chave**: o bot só sobe sem nenhum token guardado (instalação nova), com um ERROR; aí gravar um token levanta
+  `DataKeyMissing`. Com qualquer token no banco (cifrado ou legado), ou sem resposta do banco, **não sobe**. Texto puro nunca mais vai ao
   banco.
-- **Falha ao decifrar** (chave desconhecida, adulterado, mal formado): o valor vale vazio e a pessoa liga de novo. O log traz o campo e o
-  motivo, nunca o dado.
+- **Chave errada**: com a chave, a subida também **não sobe** se algum valor foi cifrado por uma chave que ela não tem (nem a atual, nem a
+  `_OLD`, ou versão desconhecida), ou se uma amostra de até 5 documentos cifrados com uma chave conhecida não decifra. Sem resposta do banco,
+  sobe com um aviso.
+- **Nunca destruir o que não se lê**: um valor que este processo não decifra (ou qualquer token, sem chave) chega ao código como
+  `UnreadableSecret`, uma `str` vazia que carrega o valor cru. Uma gravação sem relação com ele (`last_tracks`, prefixo) devolve o valor ao
+  banco como estava. Só um token novo ou um `""` explícito (desligar, apagar dados) o substituem. O log traz o campo e o motivo, nunca o
+  dado.
 - **Migração**: ela é preguiçosa (todo documento regravado sai cifrado com a chave atual) e há uma passada única, idempotente, numa tarefa
-  de fundo na subida. Essa passada cifra o legado e recifra o que a chave antiga cifrou, em lotes de 200 por ordem de `_id`, com pausa entre
-  lotes e teto de 5.000 lotes por subida. Cada troca é condicional (só se o valor ainda é o lido), então nunca cria documento, nunca volta
-  atrás de uma gravação feita no meio e nunca recria um documento apagado. O que não decifra fica como está. O log traz só contagens.
+  de fundo na subida, no banco em uso e também no TinyMongo local quando há Mongo (um `global.users` de antes do Mongo não fica em texto
+  puro no disco). Essa passada cifra o legado e recifra o que a chave antiga cifrou, em lotes de 200 por ordem de `_id`, só com valores
+  fora da chave atual, com pausa entre lotes e teto de 5.000 lotes por subida. Cada troca é condicional (só se o valor ainda é o lido),
+  então nunca cria documento, nunca volta atrás de uma gravação feita no meio e nunca recria um documento apagado. O que não decifra fica
+  como está. O log traz só contagens.
+- **Texto puro depois da migração**: quando a passada termina sem teto em todos os bancos, o texto puro num campo de token deixa de valer
+  (vale vazio e some na próxima gravação, com um aviso sem o valor). Antes disso ele ainda é legado legítimo. Motivo: quem só escreve no
+  banco não consegue plantar um token que o bot passaria a usar e a cifrar como se fosse da pessoa.
 
 ## Modelo de ameaças
 
@@ -39,8 +49,10 @@ texto puro, e o cache guarda o texto puro, nunca o cifrado.
 | Vazamento de backup | Igual: o backup do banco não leva a chave. Guarde a chave fora dos backups do banco. |
 | Vazamento por log | Nenhum log traz token, valor cifrado ou chave; a chave também é mascarada pelo redator (nome com `KEY`). |
 | Vazamento da chave | Troca: nova chave em `EMPIREMUSE_DATA_KEY` e a antiga em `EMPIREMUSE_DATA_KEY_OLD`; a migração recifra tudo e depois a antiga sai. |
-| Adulteração ou troca de valores entre pessoas | A tag do GCM e o AAD falham: o valor vale vazio, nunca o de outra pessoa. |
-| Rebaixamento para texto puro | Sem chave, nada é gravado; com valores cifrados no banco e sem chave, o bot não sobe. |
+| Adulteração ou troca de valores entre pessoas | A tag do GCM e o AAD falham: o valor vale vazio (e é preservado), nunca o de outra pessoa. |
+| Chave errada configurada | A subida confere kids e uma amostra e não sobe; nada é sobrescrito. |
+| Token plantado em texto puro | Depois da migração, texto puro vale vazio e é removido na próxima gravação. |
+| Rebaixamento para texto puro | Sem chave, nada é gravado; com qualquer token no banco e sem chave, o bot não sobe. |
 
 Fora do escopo: quem lê a memória ou o ambiente do processo (já tem a chave e o token do bot), e quem tem escrita no banco e apaga valores.
 
@@ -65,7 +77,8 @@ Fora do escopo: quem lê a memória ou o ambiente do processo (já tem a chave e
 
 ### Positivas
 - Um banco ou backup vazado não entrega credenciais usáveis.
-- Um ponto só (`utils/db.py` com `utils/secret_fields.py`) cobre todo leitor e gravador atual e futuro desses campos.
+- Um ponto só (`utils/db.py` com `utils/secret_fields.py`) cobre todo leitor e gravador atual e futuro desses campos; o acesso cru da
+  subida e da migração fica em `utils/secret_store.py`, um adaptador por backend.
 
 ### Negativas
 - Dependência nova (`cryptography`; no macOS Intel fica na 48.0.1, a última versão com wheel lá).

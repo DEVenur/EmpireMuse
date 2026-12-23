@@ -355,3 +355,71 @@ async def _ciclo_contagem_das_mais_tocadas(monkeypatch):
 
 def test_mongo_track_counts_add_up_and_expire_against_a_real_mongod(monkeypatch):
     asyncio.run(_ciclo_contagem_das_mais_tocadas(monkeypatch))
+
+
+async def _ciclo_tokens_cifrados():
+    """ADR-0009 contra o mongod real: a página da migração (``$type``/``$gt``/``$or`` e a chave atual em ``$not``/``$regex``), a troca
+    condicional do subdocumento ``lastfm`` (ordem dos campos preservada), o regex da subida e o documento do YouTube."""
+    from empiremuse.utils.data_cipher import DataCipher, key_id
+    from empiremuse.utils.data_secrets import boot_check, migrate
+    from empiremuse.utils.secret_fields import USERS_SCOPE, SecretCodec, field_aad
+    from empiremuse.utils.secret_store import MongoSecretStore
+
+    chave, outra = bytes(range(32)), bytes(range(32, 64))
+    cifra = DataCipher(chave)
+    banco = MongoDatabase(URI, timeout=5)
+    nome = f"litmus_{uuid.uuid4().hex}"
+    store = MongoSecretStore(banco, physical=nome)
+    users = banco._connect[nome]["users"]
+
+    async def noop(_s: float) -> None:
+        return None
+
+    def usuario(token: str, sessao: str) -> dict:
+        return {"ver": 1.6, "token": token, "lastfm": {"username": "fulano", "sessionkey": sessao, "scrobble": True}}
+
+    try:
+        atual = SecretCodec(cifra).seal_doc(usuario("rpc-ja-cifrado", ""), "b", *USERS_SCOPE)
+        await users.insert_many(
+            [
+                {"_id": "a", **usuario("rpc-legado", "sessao-legada")},
+                {"_id": "b", **atual},
+                {"_id": "c", **usuario("", "")},
+                {"_id": "d", "ver": 1.6, "custom_prefix": "?"},
+            ]
+        )
+        await banco._connect[nome]["global"].insert_one({"_id": "youtube_data", "refresh_tokens": {"x@y.com": "rt"}})
+
+        assert [d["_id"] for d in await store.user_page(None, 10, skip_kid=None)] == ["a", "b"]
+        assert [d["_id"] for d in await store.user_page(None, 10, skip_kid=key_id(chave))] == ["a"]
+        assert [d["_id"] for d in await store.user_page("a", 10, skip_kid=None)] == ["b"]
+
+        # troca condicional do subdocumento: o valor velho exato troca; um valor que mudou no meio não troca
+        [cru] = await store.user_page(None, 1, skip_kid=None)
+        assert not await store.replace_field_if_unchanged(
+            USERS_SCOPE, "a", "lastfm", {**cru["lastfm"], "scrobble": False}, {}
+        )
+
+        relatorio = await migrate(store, cifra, sleep=noop)
+        assert (relatorio.encrypted, relatorio.changed) == (3, 0)  # token e sessão do "a" e o refresh token
+        guardado = await users.find_one({"_id": "a"})
+        assert guardado["lastfm"]["username"] == "fulano" and guardado["lastfm"]["scrobble"] is True
+        assert cifra.decrypt(
+            guardado["lastfm"]["sessionkey"], field_aad(*USERS_SCOPE, "a", ("lastfm", "sessionkey"))
+        ) == ("sessao-legada")
+        assert (await migrate(store, cifra, sleep=noop)).batches == 0  # idempotente: nada fora da chave atual
+        assert (await boot_check(store, cifra)).start is True
+
+        # chave desconhecida: o regex com lookahead da subida acha e recusa
+        estranho = SecretCodec(DataCipher(outra)).seal_doc(usuario("rpc-outra-chave", ""), "e", *USERS_SCOPE)
+        await users.insert_one({"_id": "e", **estranho})
+        assert [d["_id"] for d in await store.users_matching(f"^enc:(?!v1:(?:{key_id(chave)}):)", 5)] == ["e"]
+        assert (await boot_check(store, cifra)).start is False
+        assert (await boot_check(store, DataCipher(None))).start is False  # sem chave e com tokens: não sobe
+    finally:
+        await banco._connect.drop_database(nome)
+        await banco._connect.close()
+
+
+def test_mongo_encrypted_tokens_migration_and_boot_against_a_real_mongod():
+    asyncio.run(_ciclo_tokens_cifrados())

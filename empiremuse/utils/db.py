@@ -6,7 +6,6 @@ import collections.abc
 import json
 import logging
 import os
-import re
 import shutil
 from collections.abc import Iterable
 from copy import deepcopy
@@ -23,17 +22,7 @@ from tinymongo import TinyMongoClient
 from tinymongo.serializers import DateTimeSerializer
 
 from empiremuse import paths
-from empiremuse.utils.data_cipher import ENCRYPTED_PREFIX, is_encrypted
-from empiremuse.utils.secret_fields import (
-    USER_SECRET_FIELDS,
-    USER_SECRET_TOPS,
-    USERS_SCOPE,
-    YOUTUBE_DOC_ID,
-    YOUTUBE_SCOPE,
-    SecretCodec,
-    get_path,
-    secret_paths,
-)
+from empiremuse.utils.secret_fields import SecretCodec
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore
@@ -215,12 +204,15 @@ def _is_id_key(error: DuplicateKeyError) -> bool:
 
 
 class BaseDB:
-    # ADR-0009: cifra os tokens guardados (``utils/secret_fields.py``). O pool sempre instala (com ou sem chave); sem codec nada é
-    # cifrado nem decifrado (só testes e ferramentas que montam o banco sem o pool).
-    secret_codec: Optional[SecretCodec] = None
+    secret_codec: Optional[SecretCodec] = None  # ADR-0009: o pool sempre instala; sem codec (testes) nada é cifrado
 
     def __init__(self, cache_maxsize: int = 1000, cache_ttl=300):
         self.cache = TTLCache(maxsize=cache_maxsize, ttl=cache_ttl)
+
+    def get_default(self, collection: str, db_name: Union[DBModel.guilds, DBModel.users]):
+        if collection == "global":
+            return deepcopy(global_db_models[db_name])
+        return deepcopy(db_models[db_name])
 
     def install_secret_codec(self, codec: SecretCodec) -> None:
         self.secret_codec = codec
@@ -232,29 +224,12 @@ class BaseDB:
     def _open_secrets(self, doc, id_, *, collection: str, db_name: str):
         """O documento lido com os tokens em texto puro (cópia); sem codec para esta coleção, o próprio ``doc``."""
         codec = self._codec(collection, db_name)
-        if codec is None or not isinstance(doc, dict):
-            return doc
-        return codec.open_doc(doc, str(id_), collection, db_name)
+        return doc if codec is None or not isinstance(doc, dict) else codec.open_doc(doc, str(id_), collection, db_name)
 
     def _seal_secrets(self, doc: dict, id_, *, collection: str, db_name: str) -> dict:
         """A cópia que vai ao banco, com os tokens cifrados (``DataKeyMissing`` sem chave); quem chamou e o cache ficam com o texto puro."""
         codec = self._codec(collection, db_name)
         return doc if codec is None else codec.seal_doc(doc, str(id_), collection, db_name)
-
-
-def _has_user_secret(doc: collections.abc.Mapping) -> bool:
-    return any(isinstance(value := get_path(doc, path), str) and value for path in USER_SECRET_FIELDS)
-
-
-def _has_encrypted(doc: Optional[collections.abc.Mapping], collection: str, db_name: str) -> bool:
-    if not doc:
-        return False
-    return any(is_encrypted(get_path(doc, path)) for path in secret_paths(collection, db_name, doc.get("_id"), doc))
-
-    def get_default(self, collection: str, db_name: Union[DBModel.guilds, DBModel.users]):
-        if collection == "global":
-            return deepcopy(global_db_models[db_name])
-        return deepcopy(db_models[db_name])
 
 
 class DatetimeSerializer(Serializer):
@@ -315,15 +290,19 @@ class LocalDatabase(BaseDB):
             data = deepcopy(default_model[db_name])
             data["_id"] = str(id_)
             self._connect[collection][db_name].insert_one(data)
+            return data
 
-        elif data["ver"] != default_model[db_name]["ver"]:
+        data = self._open_secrets(
+            data, id_, collection=collection, db_name=db_name
+        )  # antes do upgrade: o cache nunca vê cifrado
+        if data["ver"] != default_model[db_name]["ver"]:
             data = update_values(deepcopy(default_model[db_name]), data)
             data["ver"] = default_model[db_name]["ver"]
 
             if migration_saved_on_read(db_name):
                 await self.update_data(id_, data, db_name=db_name, collection=collection)
 
-        return self._open_secrets(data, id_, collection=collection, db_name=db_name)
+        return data
 
     async def update_data(
         self,
@@ -502,38 +481,6 @@ class LocalDatabase(BaseDB):
         except KeyError:
             pass
 
-    # ADR-0009: só a subida e a migração (``utils/data_secrets.py``) usam estes; leem e trocam o valor CRU, sem codec e sem cache.
-    async def raw_user_secret_page(self, after_id: Optional[str], limit: int) -> list[dict]:
-        """Até ``limit`` documentos de ``global.users`` com token (só ``_id`` e os campos de token), por ordem de ``_id`` depois de ``after_id``."""
-        table = self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]]
-        docs = sorted(
-            (
-                {"_id": str(doc.get("_id")), **{top: deepcopy(doc[top]) for top in USER_SECRET_TOPS if top in doc}}
-                for doc in table.find({})
-                if _has_user_secret(doc)
-            ),
-            key=lambda doc: doc["_id"],
-        )
-        return [doc for doc in docs if after_id is None or doc["_id"] > after_id][:limit]
-
-    async def raw_doc(self, collection: str, db_name: str, id_: str) -> Optional[dict]:
-        doc = self._connect[collection][db_name].find_one({"_id": id_})
-        return deepcopy(doc) if doc else None
-
-    async def replace_field_if_unchanged(self, collection: str, db_name: str, id_: str, field: str, old, new) -> bool:
-        """Troca o campo de topo ``field`` por ``new`` só se ainda é ``old`` (sem ``await`` entre ler e gravar; nunca cria documento)."""
-        table = self._connect[collection][db_name]
-        stored = table.find_one({"_id": id_})
-        if not stored or stored.get(field) != old:
-            return False
-        table.update_one({"_id": id_}, {"$set": {field: new}})
-        return True
-
-    async def has_encrypted_secrets(self) -> bool:
-        users = self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]].find({})
-        youtube = await self.raw_doc(*YOUTUBE_SCOPE, YOUTUBE_DOC_ID)
-        return any(_has_encrypted(doc, *USERS_SCOPE) for doc in users) or _has_encrypted(youtube, *YOUTUBE_SCOPE)
-
     async def delete_many(self, ids: Iterable[str], *, db_name: str, collection: str) -> int:
         """Apaga os documentos de ``ids`` (id ausente não é erro) e esvazia as chaves do cache; devolve quantos existiam."""
         table = self._connect[collection][db_name]
@@ -617,13 +564,16 @@ class MongoDatabase(BaseDB):
         if not data:
             return deepcopy(default_model[db_name])
 
-        elif data["ver"] != default_model[db_name]["ver"]:
+        data = self._open_secrets(
+            data, id_, collection=collection, db_name=db_name
+        )  # antes do upgrade: o cache nunca vê cifrado
+        if data["ver"] != default_model[db_name]["ver"]:
             data = update_values(deepcopy(default_model[db_name]), data)
             data["ver"] = default_model[db_name]["ver"]
             if migration_saved_on_read(db_name):
                 await self.update_data(id_, data, db_name=db_name, collection=collection)
 
-        return self._open_secrets(data, id_, collection=collection, db_name=db_name)
+        return data
 
     async def update_data(
         self,
@@ -818,32 +768,6 @@ class MongoDatabase(BaseDB):
         result = await self._connect[collection][db_name].delete_one({"_id": str(id_)})
         self.cache.pop(key, None)  # de novo depois do ``await``, como em ``delete_doc_cas``
         return result
-
-    # ADR-0009: só a subida e a migração (``utils/data_secrets.py``) usam estes; leem e trocam o valor CRU, sem codec e sem cache.
-    async def raw_user_secret_page(self, after_id: Optional[str], limit: int) -> list[dict]:
-        """Até ``limit`` documentos de ``global.users`` com token (só ``_id`` e os campos de token), por ordem de ``_id`` depois de ``after_id``."""
-        has_secret: dict = {"$or": [{".".join(path): {"$type": "string", "$gt": ""}} for path in USER_SECRET_FIELDS]}
-        flt = has_secret if after_id is None else {"$and": [has_secret, {"_id": {"$gt": after_id}}]}
-        projection = {top: 1 for top in USER_SECRET_TOPS}
-        cursor = self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]].find(flt, projection).sort("_id", 1).limit(limit)
-        return [doc async for doc in cursor]
-
-    async def raw_doc(self, collection: str, db_name: str, id_: str) -> Optional[dict]:
-        return await self._connect[collection][db_name].find_one({"_id": id_})
-
-    async def replace_field_if_unchanged(self, collection: str, db_name: str, id_: str, field: str, old, new) -> bool:
-        """Troca o campo de topo ``field`` por ``new`` só se ainda é ``old`` (filtro atômico no servidor; nunca cria documento).
-
-        ``old`` é o valor como veio do banco: um subdocumento casa só com a mesma ordem de campos, e a leitura crua a preserva."""
-        result = await self._connect[collection][db_name].update_one({"_id": id_, field: old}, {"$set": {field: new}})
-        return result.modified_count == 1
-
-    async def has_encrypted_secrets(self) -> bool:
-        prefix = {"$regex": f"^{re.escape(ENCRYPTED_PREFIX)}"}
-        flt = {"$or": [{".".join(path): prefix} for path in USER_SECRET_FIELDS]}
-        if await self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]].find_one(flt, {"_id": 1}) is not None:
-            return True
-        return _has_encrypted(await self.raw_doc(*YOUTUBE_SCOPE, YOUTUBE_DOC_ID), *YOUTUBE_SCOPE)
 
     async def delete_many(self, ids: Iterable[str], *, db_name: str, collection: str) -> int:
         """Apaga os documentos de ``ids`` (id ausente não é erro) e esvazia as chaves do cache; devolve quantos foram apagados."""

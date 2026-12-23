@@ -75,6 +75,7 @@ from empiremuse.utils.user_connections import UserConnections, expire_forever
 from empiremuse.utils.data_cipher import DataCipher, InvalidDataKey
 from empiremuse.utils.data_secrets import boot_check, run_migration
 from empiremuse.utils.secret_fields import SecretCodec
+from empiremuse.utils.secret_store import secret_store
 from empiremuse.utils.app_profile import sync_app_profile
 from empiremuse.utils.guild_ban import GuildBans
 from empiremuse.rules.owner_gate import parse_owner_ids, resolve_owner_gate
@@ -1224,10 +1225,12 @@ class BotPool:
         for database in (self.mongo_database, self.local_database):
             if database is not None:
                 database.install_secret_codec(codec)
-        decision = self.loop.run_until_complete(boot_check(self.database, cipher))
+        decision = self.loop.run_until_complete(boot_check(secret_store(self.database), cipher))
         boot.step("Chave dos dados", decision.status, decision.detail)
         if decision.start and cipher.available:
-            self.data_secrets_task = self.loop.create_task(run_migration(self.database, cipher))
+            # Com o Mongo, o TinyMongo local também é migrado: um ``global.users`` de antes do Mongo não fica em texto puro no disco.
+            stores = [secret_store(db) for db in dict.fromkeys((self.database, self.local_database)) if db is not None]
+            self.data_secrets_task = self.loop.create_task(run_migration(stores, codec))
         return decision.start
 
     def _open_fixed_relay(self, boot: BootReport, lavalink_servers: dict, start_local: bool) -> bool:

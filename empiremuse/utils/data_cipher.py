@@ -108,6 +108,15 @@ class DataCipher:
         return self._current is not None
 
     @property
+    def known_kids(self) -> tuple[str, ...]:
+        """Os ``kid`` que este processo decifra (a atual e a antiga)."""
+        return tuple(self._keys)
+
+    @property
+    def current_kid(self) -> Optional[str]:
+        return self._current[0] if self._current is not None else None
+
+    @property
     def has_old_key(self) -> bool:
         return len(self._keys) > 1
 

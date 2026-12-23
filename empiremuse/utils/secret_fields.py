@@ -6,8 +6,10 @@ cache e quem chamou continuam com o texto puro). Campos cifrados:
 - ``global.global``, documento ``youtube_data``: cada valor de ``refresh_tokens`` (o refresh token do YouTube de cada conta Google).
 
 Regras:
-- Valor que não decifra (chave desconhecida, adulterado, mal formado) vira ``""``: a pessoa liga de novo. O log conta, nunca mostra dado.
-- Sem chave: todo token lido vale ``""`` e gravar um token não vazio levanta ``DataKeyMissing`` (texto puro nunca mais vai ao banco).
+- Valor que não decifra (chave desconhecida, adulterado, mal formado) vale ``""`` para o código, mas é ``UnreadableSecret``: a próxima
+  gravação o devolve ao banco como estava (só um token novo ou um ``""`` explícito o substituem). O log conta, nunca mostra dado.
+- Sem chave: todo token lido é ilegível (vale ``""``) e gravar um token novo levanta ``DataKeyMissing`` (texto puro nunca vai ao banco).
+- Depois da migração da subida, texto puro num campo de token vale ``""`` (``trust_plaintext``).
 """
 
 from __future__ import annotations
@@ -76,29 +78,60 @@ def _label(path: Path) -> str:
     return path[0] if path[0] == YOUTUBE_MAP else ".".join(path)
 
 
+class UnreadableSecret(str):
+    """Um token guardado que este processo não consegue ler (sem chave, chave desconhecida, adulterado, texto puro sem chave).
+
+    Para o código vale ``""`` (é uma ``str`` vazia: falsa e igual a ``""``), mas carrega o valor cru: a próxima gravação do documento o
+    devolve ao banco como estava, para uma gravação sem relação (``last_tracks``, prefixo) nunca destruir um token que outra chave lê.
+    Trocar o campo por um token novo ou por ``""`` explícito (desligar, apagar dados) substitui o valor. O ``repr`` não mostra o cru.
+    """
+
+    raw: str
+
+    def __new__(cls, raw: str) -> UnreadableSecret:
+        obj = super().__new__(cls, "")
+        obj.raw = raw
+        return obj
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[UnreadableSecret], tuple[str]]:  # ``deepcopy`` (``change_user_doc``, painel) preserva
+        return (UnreadableSecret, (self.raw,))
+
+
 class SecretCodec:
+    """``trust_plaintext``: texto puro legado vale até a migração da subida terminar; depois, texto puro num campo de token é
+    tratado como ausente (pode ter sido plantado por quem escreve no banco) e some na próxima gravação."""
+
     def __init__(self, cipher: DataCipher) -> None:
         self.cipher = cipher
+        self.trust_plaintext = True
 
     applies = staticmethod(applies)
 
     def open_value(self, collection: str, db_name: str, doc_id: object, path: Path, value: Any) -> Any:
-        """O texto puro de um valor guardado; ``""`` quando não decifra ou quando não há chave."""
-        if not isinstance(value, str) or not value:
+        """O texto puro de um valor guardado; ``UnreadableSecret`` (vale ``""``) quando este processo não consegue lê-lo."""
+        if not isinstance(value, str) or not value or isinstance(value, UnreadableSecret):
             return value
         if not self.cipher.available:
-            return ""
+            return UnreadableSecret(value)
         if not is_encrypted(value):
-            return value  # legado em texto puro: vale até ser regravado (cifrado)
+            if self.trust_plaintext:
+                return value  # legado em texto puro: vale até ser regravado (cifrado)
+            logger.warning(
+                "Token em texto puro depois da migração (campo %s): tratado como ausente e removido na próxima gravação.",
+                _label(path),
+            )
+            return ""
         try:
             return self.cipher.decrypt(value, field_aad(collection, db_name, doc_id, path))
         except DecryptFailed as error:
             logger.warning(
-                "Token guardado não decifrado (campo %s, motivo %s): tratado como ausente; é preciso ligar de novo.",
+                "Token guardado não decifrado (campo %s, motivo %s): tratado como ausente e mantido no banco como está.",
                 _label(path),
                 error.reason,
             )
-            return ""
+            return UnreadableSecret(value)
 
     def open_doc(self, doc: Mapping[str, Any], doc_id: object, collection: str, db_name: str) -> dict[str, Any]:
         opened = dict(doc)
@@ -110,15 +143,18 @@ class SecretCodec:
         return opened
 
     def seal_value(self, collection: str, db_name: str, doc_id: object, path: Path, value: Any) -> Any:
-        """O valor que vai ao banco. Sem chave, token não vazio levanta ``DataKeyMissing``."""
+        """O valor que vai ao banco. Um valor ilegível volta como estava; sem chave, token novo levanta ``DataKeyMissing``."""
+        if isinstance(value, UnreadableSecret):
+            return value.raw
         if not isinstance(value, str) or not value:
             return value
         if is_encrypted(value):
             # Só chega aqui se alguém passou adiante o valor cifrado cru (a leitura já decifra): é recifrado com a chave atual e
-            # para ESTE documento e campo, ou vira "" se não decifra. Nunca é copiado como veio.
-            value = self.open_value(collection, db_name, doc_id, path, value)
-            if not value:
-                return ""
+            # para ESTE documento e campo; o que não decifra volta como veio (nunca vira texto puro nem some).
+            opened = self.open_value(collection, db_name, doc_id, path, value)
+            if isinstance(opened, UnreadableSecret) or not opened:
+                return opened.raw if isinstance(opened, UnreadableSecret) else opened
+            value = opened
         if not self.cipher.available:
             logger.error(
                 "Token não guardado (campo %s): EMPIREMUSE_DATA_KEY não configurada; texto puro nunca vai ao banco.",
@@ -128,7 +164,7 @@ class SecretCodec:
         return self.cipher.encrypt(value, field_aad(collection, db_name, doc_id, path))
 
     def seal_doc(self, doc: Mapping[str, Any], doc_id: object, collection: str, db_name: str) -> dict[str, Any]:
-        """Cópia de ``doc`` com os tokens cifrados. Sem chave, token não vazio levanta ``DataKeyMissing`` e nada é gravado."""
+        """Cópia de ``doc`` com os tokens cifrados. Sem chave, token novo levanta ``DataKeyMissing`` e nada é gravado."""
         sealed = dict(doc)
         for path in secret_paths(collection, db_name, doc_id, doc):
             value = get_path(sealed, path)

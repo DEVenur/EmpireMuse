@@ -67,7 +67,7 @@
         },
         {
             "name": "Chave dos tokens guardados",
-            "description": "Base64 de 32 bytes aleatórios que cifra os tokens do Last.fm e do RPC (AES-256-GCM). Sem ela nenhum token é guardado; com tokens cifrados no banco, o bot não sobe.",
+            "description": "Base64 de 32 bytes aleatórios que cifra os tokens do Last.fm e do RPC (AES-256-GCM). Sem ela nenhum token é guardado e, com qualquer token no banco, o bot não sobe.",
             "env_variable": "EMPIREMUSE_DATA_KEY",
             "default_value": "",
             "user_viewable": true,

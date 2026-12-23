@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -26,9 +27,10 @@ from empiremuse.utils.data_cipher import (
     key_id,
     parse_key,
 )
-from empiremuse.utils.data_secrets import boot_check, migrate, run_migration
+from empiremuse.utils.data_secrets import MIGRATION_BATCH, boot_check, migrate, run_migration
 from empiremuse.utils.db import LocalDatabase, MongoDatabase
-from empiremuse.utils.secret_fields import YOUTUBE_DOC_ID, SecretCodec, field_aad
+from empiremuse.utils.secret_fields import USERS_SCOPE, YOUTUBE_DOC_ID, SecretCodec, UnreadableSecret, field_aad
+from empiremuse.utils.secret_store import LocalSecretStore, MongoSecretStore
 
 pytestmark = pytest.mark.critical
 
@@ -75,7 +77,7 @@ async def _no_sleep(_seconds: float) -> None:
 
 
 class FakeStore:
-    """O banco cru da migração: documentos de ``global.users`` e o ``youtube_data``, com a troca condicional."""
+    """O banco cru da migração (protocolo de ``utils/secret_store.py``): ``global.users`` e o ``youtube_data``."""
 
     def __init__(self, users: dict[str, dict], youtube: Optional[dict] = None, *, fail: bool = False) -> None:
         self.users = users
@@ -84,27 +86,46 @@ class FakeStore:
         self.pages: list[Optional[str]] = []
         self.before_replace = None  # gancho: simula uma gravação concorrente
 
-    async def raw_user_secret_page(self, after_id, limit):
+    def _check(self) -> None:
+        if self.fail:
+            raise ConnectionError("sem banco")
+
+    async def user_page(self, after_id, limit, *, skip_kid):
+        self._check()
         self.pages.append(after_id)
-        ids = sorted(i for i in self.users if after_id is None or i > after_id)
+
+        def pending(doc):
+            values = [doc.get("token"), (doc.get("lastfm") or {}).get("sessionkey")]
+            return any(v and (skip_kid is None or not v.startswith(f"enc:v1:{skip_kid}:")) for v in values)
+
+        ids = sorted(i for i in self.users if (after_id is None or i > after_id) and pending(self.users[i]))
         return [deepcopy({"_id": i, **self.users[i]}) for i in ids][:limit]
 
-    async def raw_doc(self, collection, db_name, id_):
-        return deepcopy(self.youtube) if (collection, db_name, id_) == ("global", "global", YOUTUBE_DOC_ID) else None
+    async def users_matching(self, pattern, limit):
+        self._check()
+        regex = re.compile(pattern)
+        docs = [
+            deepcopy({"_id": i, **d})
+            for i, d in sorted(self.users.items())
+            if any(
+                isinstance(v, str) and regex.match(v)
+                for v in (d.get("token"), (d.get("lastfm") or {}).get("sessionkey"))
+            )
+        ]
+        return docs[:limit]
 
-    async def replace_field_if_unchanged(self, collection, db_name, id_, field, old, new):
+    async def youtube_doc(self):
+        self._check()
+        return deepcopy(self.youtube)
+
+    async def replace_field_if_unchanged(self, scope, id_, field, old, new):
         if self.before_replace:
             self.before_replace(id_)
-        target = self.youtube if db_name == "global" else self.users.get(id_)
+        target = self.youtube if scope[1] == "global" else self.users.get(id_)
         if target is None or target.get(field) != old:
             return False
         target[field] = deepcopy(new)
         return True
-
-    async def has_encrypted_secrets(self):
-        if self.fail:
-            raise ConnectionError("sem banco")
-        return any(is_encrypted(v) for v in _stored_values(self))
 
 
 def _stored_values(store: FakeStore) -> list[str]:
@@ -230,10 +251,11 @@ async def test_without_key_tokens_read_as_absent_and_storing_one_is_refused(tmp_
     ("users", "fail", "start"),
     [
         ({"1": {"token": "enc:v1:abcdef01:xxxx"}}, False, False),
-        ({"1": _user()}, False, True),
+        ({"1": _user()}, False, False),
+        ({"1": _user(token="", sessionkey="")}, False, True),
         ({}, True, False),
     ],
-    ids=["ha-cifrado-recusa", "so-legado-sobe-com-erro", "banco-fora-recusa"],
+    ids=["ha-cifrado-recusa", "legado-recusa", "instalacao-nova-sobe-com-erro", "banco-fora-recusa"],
 )
 async def test_boot_without_key_follows_the_rule(users, fail, start):
     decision = await boot_check(FakeStore(users, fail=fail), DataCipher(None))
@@ -243,10 +265,79 @@ async def test_boot_without_key_follows_the_rule(users, fail, start):
 
 
 @pytest.mark.asyncio
-async def test_boot_with_key_always_starts():
+async def test_boot_with_key_and_db_down_starts_with_a_warning():
     decision = await boot_check(FakeStore({}, fail=True), DataCipher(KEY_A))
 
-    assert decision.start and decision.status == "ok"
+    assert decision.start and decision.status == "warn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("users", "youtube", "start"),
+    [
+        ({"1": _user(), "2": _seal_user(DataCipher(KEY_A), "2")}, None, True),
+        ({"1": _seal_user(DataCipher(KEY_B), "1")}, None, False),  # chave desconhecida (a errada, ou faltou a _OLD)
+        ({"1": {"token": "enc:v2:abc"}}, None, False),  # versão desconhecida
+        ({"1": {**_user(), "token": _flip(_seal_user(DataCipher(KEY_A), "1")["token"], -2)}}, None, False),
+        ({}, {"refresh_tokens": {EMAIL: "enc:v1:deadbeef:AAAA"}}, False),
+    ],
+    ids=["conferida", "kid-desconhecido", "versao-desconhecida", "amostra-adulterada", "youtube-kid-desconhecido"],
+)
+async def test_boot_with_key_refuses_values_it_cannot_read(users, youtube, start, caplog):
+    store = FakeStore(users, youtube={"_id": YOUTUBE_DOC_ID, **youtube} if youtube else None)
+
+    with caplog.at_level(logging.DEBUG):
+        decision = await boot_check(store, DataCipher(KEY_A))
+
+    assert decision.start is start and decision.status == ("ok" if start else "fail")
+    _assert_no_secret_in(decision.detail + caplog.text, RPC_TOKEN, SESSION_KEY, EMAIL, *_stored_values(store))
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_unknown_key_then_unrelated_write_keeps_the_stored_ciphertext(tmp_path):
+    """Regressão: com a chave errada o token lia "" e a gravação seguinte (``last_tracks``) o apagava para sempre."""
+    database = _local(tmp_path, DataCipher(KEY_A))
+    foreign = _seal_user(DataCipher(KEY_B), "1")
+    database._connect["global"]["users"].insert_one({"_id": "1", **foreign})
+
+    doc = await database.find_doc("1", db_name="users", collection="global")
+    await database.update_data("1", {**doc, "last_tracks": ["x"]}, db_name="users", collection="global")
+
+    assert doc["token"] == "" and not doc["lastfm"]["sessionkey"]
+    raw = _raw(database, "1")
+    assert raw["token"] == foreign["token"] and raw["lastfm"]["sessionkey"] == foreign["lastfm"]["sessionkey"]
+    assert raw["last_tracks"] == ["x"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_no_key_with_legacy_tokens_then_unrelated_write_keeps_them(tmp_path):
+    """Regressão: sem chave o legado lia "" e a gravação seguinte o apagava; agora a subida recusa e a gravação preserva."""
+    database = _local(tmp_path, DataCipher(None))
+    database._connect["global"]["users"].insert_one({"_id": "1", **_user()})
+
+    decision = await boot_check(LocalSecretStore(database), DataCipher(None))
+    doc = await database.find_doc("1", db_name="users", collection="global")
+    await database.update_data("1", {**doc, "custom_prefix": "?"}, db_name="users", collection="global")
+
+    assert decision.start is False
+    assert doc["token"] == "" and isinstance(doc["token"], UnreadableSecret)
+    raw = _raw(database, "1")
+    assert (raw["token"], raw["lastfm"]["sessionkey"], raw["custom_prefix"]) == (RPC_TOKEN, SESSION_KEY, "?")
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_empty_value_still_unlinks_an_unreadable_token(tmp_path):
+    database = _local(tmp_path, DataCipher(KEY_A))
+    database._connect["global"]["users"].insert_one({"_id": "1", **_seal_user(DataCipher(KEY_B), "1")})
+
+    doc = deepcopy(await database.find_doc("1", db_name="users", collection="global"))  # o deepcopy do change_user_doc
+    doc["lastfm"]["sessionkey"] = ""  # desligar o Last.fm
+    await database.update_data("1", doc, db_name="users", collection="global")
+
+    raw = _raw(database, "1")
+    assert raw["lastfm"]["sessionkey"] == "" and is_encrypted(raw["token"])  # o RPC ilegível segue como estava
 
 
 # --- banco real (TinyMongo) ----------------------------------------------------------------------------------------------------------
@@ -313,11 +404,13 @@ async def test_local_migration_primitives_round_trip(tmp_path):
     table.insert_one({"_id": "1", **_user()})
     table.insert_one({"_id": "2", **_user(token="", sessionkey="")})
 
-    report = await migrate(database, DataCipher(KEY_A), sleep=_no_sleep)
+    report = await migrate(LocalSecretStore(database), DataCipher(KEY_A), sleep=_no_sleep)
+    again = await migrate(LocalSecretStore(database), DataCipher(KEY_A), sleep=_no_sleep)
 
     assert (report.encrypted, report.batches) == (2, 1)
+    assert again.batches == 0  # a página só traz o que não está na chave atual
     assert is_encrypted(_raw(database, "1")["token"]) and _raw(database, "1")["lastfm"]["username"] == "fulano"
-    assert await database.has_encrypted_secrets()
+    assert (await boot_check(LocalSecretStore(database), DataCipher(KEY_A))).status == "ok"
     assert await database.find_doc("1", db_name="users", collection="global") == {"_id": "1", **_user()}
 
 
@@ -325,10 +418,11 @@ async def test_local_migration_primitives_round_trip(tmp_path):
 async def test_migration_never_resurrects_an_erased_document(tmp_path):
     database = _local(tmp_path, DataCipher(KEY_A))
     database._connect["global"]["users"].insert_one({"_id": "1", **_user()})
-    page = await database.raw_user_secret_page(None, 10)
+    store = LocalSecretStore(database)
+    page = await store.user_page(None, 10, skip_kid=None)
     database._connect["global"]["users"].delete_one({"_id": "1"})  # o apagamento de dados roda no meio
 
-    replaced = await database.replace_field_if_unchanged("global", "users", "1", "token", page[0]["token"], "enc:v1:x")
+    replaced = await store.replace_field_if_unchanged(USERS_SCOPE, "1", "token", page[0]["token"], "enc:v1:x")
 
     assert replaced is False and _raw(database, "1") is None
 
@@ -343,16 +437,47 @@ async def test_migration_encrypts_legacy_and_rotates_old_key_and_is_idempotent(c
         youtube={"_id": YOUTUBE_DOC_ID, "refresh_tokens": {EMAIL: REFRESH}},
     )
     cipher = DataCipher(KEY_B, KEY_A)
+    codec = SecretCodec(cipher)
 
     with caplog.at_level(logging.DEBUG):
-        await run_migration(store, cipher)
+        await run_migration([store], codec)
         second = await migrate(store, cipher, sleep=_no_sleep)
 
     assert "3 cifrado(s), 2 recifrado(s)" in caplog.text
+    assert codec.trust_plaintext is False  # terminou sem teto: texto puro deixa de valer
     assert (second.encrypted, second.rotated, second.changed) == (0, 0, 0)  # idempotente
     assert all(cipher.is_current(v) for v in _stored_values(store))  # nenhum texto puro sobrou
     assert SecretCodec(DataCipher(KEY_B)).open_doc(store.users["2"], "2", *USERS)["token"] == RPC_TOKEN
     _assert_no_secret_in(caplog.text, RPC_TOKEN, SESSION_KEY, REFRESH, EMAIL, KEY_A_B64, *_stored_values(store))
+
+
+@pytest.mark.asyncio
+async def test_plaintext_planted_after_the_migration_reads_as_absent_and_is_dropped(tmp_path, caplog):
+    database = _local(tmp_path, DataCipher(KEY_A))
+    database._connect["global"]["users"].insert_one({"_id": "1", **_user()})
+    await run_migration([LocalSecretStore(database)], database.secret_codec)
+    planted = "plantado-por-quem-escreve-no-banco"
+    database._connect["global"]["users"].update_one({"_id": "1"}, {"$set": {"token": planted}})
+
+    with caplog.at_level(logging.DEBUG):
+        doc = await database.find_doc("1", db_name="users", collection="global")
+    await database.update_data("1", doc, db_name="users", collection="global")
+
+    assert doc["token"] == "" and doc["lastfm"]["sessionkey"] == SESSION_KEY
+    assert _raw(database, "1")["token"] == ""
+    assert "texto puro depois da migração" in caplog.text
+    _assert_no_secret_in(caplog.text, planted)
+
+
+@pytest.mark.asyncio
+async def test_a_capped_or_failed_migration_keeps_trusting_legacy_plaintext():
+    capped = FakeStore({str(i): _user() for i in range(10, 10 + MIGRATION_BATCH * 2)})
+    codec = SecretCodec(DataCipher(KEY_A))
+
+    await run_migration([capped], codec, max_batches=1, sleep=_no_sleep)
+    await run_migration([FakeStore({}, fail=True)], codec)
+
+    assert codec.trust_plaintext is True
 
 
 @pytest.mark.asyncio
@@ -442,7 +567,9 @@ async def test_mongo_conditional_replace_never_upserts():
     users = _FakeMongoUsers()
     database = _mongo(users, DataCipher(KEY_A))
 
-    replaced = await database.replace_field_if_unchanged("global", "users", "9", "token", RPC_TOKEN, "enc:v1:x")
+    replaced = await MongoSecretStore(database).replace_field_if_unchanged(
+        USERS_SCOPE, "9", "token", RPC_TOKEN, "enc:v1:x"
+    )
 
     flt, update, kwargs = users.updates[0]
     assert replaced is False and "9" not in users.stored
@@ -480,10 +607,17 @@ def _pool(tmp_path, config: dict, raw_users: tuple[dict, ...] = ()):
     [
         ({KEY_ENV: "curta"}, (), False),
         ({KEY_ENV: ""}, ({"_id": "1", **_seal_user(DataCipher(KEY_A), "1")},), False),
-        ({KEY_ENV: ""}, ({"_id": "1", **_user()},), True),
+        ({KEY_ENV: ""}, ({"_id": "1", **_user()},), False),
+        ({KEY_ENV: ""}, ({"_id": "1", **_user(token="", sessionkey="")},), True),
         ({KEY_ENV: KEY_A_B64}, ({"_id": "1", **_user()},), True),
     ],
-    ids=["chave-mal-formada", "sem-chave-com-cifrado", "sem-chave-so-legado", "com-chave"],
+    ids=[
+        "chave-mal-formada",
+        "sem-chave-com-cifrado",
+        "sem-chave-com-legado",
+        "sem-chave-instalacao-nova",
+        "com-chave",
+    ],
 )
 def test_pool_boot_installs_the_codec_and_follows_the_missing_key_rule(tmp_path, config, raw_users, starts):
     pool = _pool(tmp_path, config, raw_users)
