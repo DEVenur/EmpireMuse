@@ -25,16 +25,17 @@ NON_SECRET_SETTINGS = frozenset(
         "PLAYER_INFO_BACKUP_INTERVAL_MONGO",
         "PANEL_INSECURE_COOKIES",
         "MONGO_LOCAL_PORT",
+        "EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE",  # recuperação da ADR-0009: booleano, nunca a chave
     }
 )
 WEBHOOK_URL = re.compile(r"discord(?:app)?\.com/api/webhooks/\S", re.IGNORECASE)
-SKIPPED_SUFFIXES = {".md"}
+SKIPPED_SUFFIXES = {".md", ".pyc"}  # .pyc: bytecode local (ignorado pelo git) de deploy/egress-filter, nunca texto
 # Exemplo de nós Lavalink públicos de terceiros: as senhas já são públicas por desenho.
 PUBLIC_EXAMPLES = {"lavalink.ini.example"}
 
 
 def candidate_files(root: Path) -> list[Path]:
-    deploy = [p for p in (root / "deploy").rglob("*") if p.is_file()]
+    deploy = [p for p in (root / "deploy").rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     examples = [p for p in root.rglob("*.example*") if p.is_file() and ".git" not in p.parts]
     return sorted({p for p in deploy + examples if p.suffix not in SKIPPED_SUFFIXES and p.name not in PUBLIC_EXAMPLES})
 

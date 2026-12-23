@@ -19,3 +19,4 @@ Para propor uma nova decisão técnica ou arquitetural, copie o modelo base [`00
 | [0006](0006-painel-externo-e-generico.md) | Painel externo substitui o genérico somente no modo externo | Aceito | 2026-11-11 |
 | [0007](0007-filtro-de-saida-nftables.md) | Filtro de saída no kernel (nftables por uid) para o bot e o Lavalink | Aceito | 2026-12-02 |
 | [0008](0008-filtro-de-saida-compose.md) | Filtro de saída para o bot em container (nftables por MAC, com trava) | Aceito | 2026-12-12 |
+| [0009](0009-tokens-cifrados-no-banco.md) | Tokens de terceiros cifrados no banco (AES-256-GCM, chave fora do banco) | Aceito | 2026-12-23 |

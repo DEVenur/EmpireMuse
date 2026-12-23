@@ -72,6 +72,11 @@ from empiremuse.utils.erasure_grants import OwnerGrants
 from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
 from empiremuse.utils.user_connections import UserConnections, expire_forever
+from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, LEGACY_PLAINTEXT_ENV, DataCipher, InvalidDataKey
+from empiremuse.utils.data_migration import run_migration
+from empiremuse.utils.data_secrets import boot_check, plan_store, plans_trust
+from empiremuse.utils.secret_fields import SecretCodec
+from empiremuse.utils.secret_store import secret_store
 from empiremuse.utils.app_profile import sync_app_profile
 from empiremuse.utils.guild_ban import GuildBans
 from empiremuse.rules.owner_gate import parse_owner_ids, resolve_owner_gate
@@ -277,6 +282,7 @@ class BotPool:
     version_check_task: Optional[asyncio.Task] = None
     playlist_icons_task: Optional[asyncio.Task] = None
     connections_task: Optional[asyncio.Task] = None
+    data_secrets_task: Optional[asyncio.Task] = None
     helper_watch_tasks: tuple[asyncio.Task, ...] | set[asyncio.Task] = ()
 
     add_fav_embed_cooldown = commands.CooldownMapping.from_cooldown(rate=1, per=15, type=commands.BucketType.user)
@@ -811,6 +817,8 @@ class BotPool:
             self.playlist_icons_task.cancel()
         if (connections_task := getattr(self, "connections_task", None)) is not None:
             connections_task.cancel()
+        if (data_secrets_task := getattr(self, "data_secrets_task", None)) is not None:
+            data_secrets_task.cancel()
         for task in list(self.helper_watch_tasks):
             task.cancel()
         if self.jukebox_panel:
@@ -916,16 +924,19 @@ class BotPool:
             and [i for i in data["info"].get("plugins", {}) if i["name"] == "youtube-plugin"]
         ):
             try:
+                # ``find_doc`` decifra (ADR-0009); valor que não decifra, ou sem chave, vem vazio e não vai ao nó.
                 mongo_data = (
-                    await self.mongo_database._connect["global"]["global"].find_one({"_id": "youtube_data"}) or {}
+                    await self.mongo_database.find_doc("youtube_data", db_name="global", collection="global") or {}
                 )
             except Exception:
                 node_logger.warning("Falha ao ler os refresh tokens do Youtube no banco de dados.", exc_info=True)
             else:
-                if tokens := mongo_data.get("refresh_tokens"):
+                saved = mongo_data.get("refresh_tokens")
+                if tokens := {
+                    k: v for k, v in (saved if isinstance(saved, dict) else {}).items() if isinstance(v, str) and v
+                }:
                     for v in tokens.values():
-                        if isinstance(v, str):
-                            register_secret(v)
+                        register_secret(v)
                     if not is_loopback_host(data["host"]):
                         node_logger.warning("Refresh token do YouTube não aplicado ao nó [%s].", data["identifier"])
                     else:
@@ -1203,6 +1214,35 @@ class BotPool:
             pass
         except Exception:
             logger.exception("Falha ao executar o pool de desenvolvimento")
+
+    def _setup_data_secrets(self, boot: BootReport) -> bool:
+        """ADR-0009: instala a cifra dos tokens nos bancos e decide a subida (``False`` = parar). Com chave, a migração roda em segundo plano."""
+        try:
+            cipher = DataCipher.from_config(self.config)
+        except InvalidDataKey as error:
+            boot.step("Chave dos dados", "fail", str(error))  # a mensagem cita só a variável, nunca o valor
+            return False
+        codec = SecretCodec(cipher)
+        for database in (self.mongo_database, self.local_database):
+            if database is not None:
+                database.install_secret_codec(codec)
+        allow = bool(self.config.get(ALLOW_UNREADABLE_ENV))
+        decision = self.loop.run_until_complete(boot_check(secret_store(self.database), cipher, allow_unreadable=allow))
+        boot.step("Chave dos dados", decision.status, decision.detail)
+        if decision.start and cipher.available:
+            # Com o Mongo, o TinyMongo local também é migrado: um ``global.users`` de antes do Mongo não fica em texto puro no disco.
+            databases = [db for db in dict.fromkeys((self.database, self.local_database)) if db is not None]
+            mode = str(self.config.get(LEGACY_PLAINTEXT_ENV) or "auto")
+            logger.info("Tokens em texto puro legado (%s): %s", LEGACY_PLAINTEXT_ENV, mode)
+            plans = [
+                self.loop.run_until_complete(
+                    plan_store(secret_store(db), cipher, primary=db is self.database, legacy_plaintext=mode)
+                )
+                for db in databases
+            ]
+            codec.trust_plaintext = plans_trust(plans)  # antes de qualquer leitura: texto puro só vale num banco legado
+            self.data_secrets_task = self.loop.create_task(run_migration(plans, codec))
+        return decision.start
 
     def _open_fixed_relay(self, boot: BootReport, lavalink_servers: dict, start_local: bool) -> bool:
         """Com ``RADIO_RELAY_PORT``, o relay das rádios ao vivo abre JÁ na subida: porta ocupada ou de um Lavalink local aparece aqui (ERROR e
@@ -1628,6 +1668,10 @@ class BotPool:
             self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
         install_exception_handlers(self.loop)  # exceção esquecida no laço vai ao log de erros, com o traceback
+
+        if not self._setup_data_secrets(boot):
+            self.exit_code = 1
+            return
 
         if not self._open_fixed_relay(boot, LAVALINK_SERVERS, start_local):
             self.exit_code = 1

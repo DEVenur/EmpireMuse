@@ -49,6 +49,7 @@ from empiremuse.utils.music import session_store
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.utils.db import stored_rev
 from empiremuse.utils.erasure_pending import PendingErasures, ResumesPending
+from empiremuse.utils.secret_fields import unreadable_paths
 from empiremuse.utils.music.audio_sources import spotify_profile
 
 if TYPE_CHECKING:
@@ -737,7 +738,9 @@ class ErasureService(ResumesPending):
         doc = await database.find_doc(user_id, db_name=USERS.collection, collection=USERS.database)
         if not doc:
             return
-        paths = resurrected_paths(user_id, doc, snapshot.prints, snapshot.salt)
+        # Token ilegível (ADR-0009) nunca é uso novo (o membro só grava token na chave atual): sai explicitamente aqui, em vez de
+        # sumir calado na cópia JSON de ``reset_to_default`` (que o trocaria por ``""`` sem ninguém ter decidido).
+        paths = resurrected_paths(user_id, doc, snapshot.prints, snapshot.salt) + unreadable_paths(doc)
         if not paths:
             return
         cleaned = reset_to_default(doc, paths)

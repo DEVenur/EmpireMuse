@@ -65,11 +65,10 @@ def test_startup_delivery_registers_tokens_before_gate(monkeypatch, caplog, host
     Session.post = post
     monkeypatch.setattr(client.aiohttp, "ClientSession", Session)
     monkeypatch.setattr(client, "ClientSession", Session)
-    collection = SimpleNamespace(
-        find_one=AsyncMock(return_value={"refresh_tokens": {"owner": TOKEN, "other": OTHER_TOKEN}})
-    )
     pool = client.BotPool.__new__(client.BotPool)
-    pool.mongo_database = SimpleNamespace(_connect={"global": {"global": collection}})
+    pool.mongo_database = SimpleNamespace(
+        find_doc=AsyncMock(return_value={"refresh_tokens": {"owner": TOKEN, "other": OTHER_TOKEN}})
+    )
     pool.get_all_bots = lambda: []
 
     with caplog.at_level(logging.INFO):

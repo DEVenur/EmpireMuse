@@ -506,6 +506,28 @@ async def test_r2_passada_2_remove_valor_identico_mantem_valor_novo_e_apaga_scro
 
 
 @pytest.mark.asyncio
+@pytest.mark.regression
+async def test_r2_passada_2_remove_de_proposito_o_token_que_nenhuma_chave_le(mundo):
+    """ADR-0009: token ilegível nunca é uso novo; antes só sumia calado na cópia JSON, e só quando outro campo voltava."""
+    from empiremuse.utils.data_cipher import DataCipher
+    from empiremuse.utils.secret_fields import SecretCodec, UnreadableSecret
+
+    mundo.database.install_secret_codec(SecretCodec(DataCipher(bytes(range(32)))))
+    original = await gravar_usuario(mundo, ALVO, fav_links={"a": "https://x/y"})
+    await apagar(mundo)
+    estranho = SecretCodec(DataCipher(bytes(range(32, 64)))).seal_doc({"token": SEGREDO_TOKEN}, ALVO, "global", "users")
+    atrasado = deepcopy(original) | {"fav_links": {"b": "https://x/novo"}, "token": UnreadableSecret(estranho["token"])}
+    await mundo.database.update_data(ALVO, atrasado, db_name="users", collection="global")
+    assert mundo.database._connect["global"]["users"].find_one({"_id": str(ALVO)})["token"] == estranho["token"]
+
+    mundo.gate.set()
+    await mundo.service.wait_rechecks()
+
+    cru = mundo.database._connect["global"]["users"].find_one({"_id": str(ALVO)})
+    assert cru["token"] == "" and cru["fav_links"] == {"b": "https://x/novo"}  # o token sai; o valor novo é uso e fica
+
+
+@pytest.mark.asyncio
 async def test_r2_passada_2_apaga_o_documento_quando_so_sobra_o_padrao(mundo):
     original = await gravar_usuario(mundo, ALVO, fav_links={"a": "https://x/y"}, lastfm_sessionkey=SEGREDO_CHAVE)
     await apagar(mundo)
