@@ -17,11 +17,13 @@ from cachetools import TTLCache
 from disnake.ext import commands
 from pymongo import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError, OperationFailure
+from tinydb import where
 from tinydb_serialization import Serializer, SerializationMiddleware
 from tinymongo import TinyMongoClient
 from tinymongo.serializers import DateTimeSerializer
 
 from empiremuse import paths
+from empiremuse.utils.atomic_storage import AtomicWriteStorage
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore
@@ -229,7 +231,7 @@ class DatetimeSerializer(Serializer):
 class CustomTinyMongoClient(TinyMongoClient):
     @property
     def _storage(self):
-        serialization = SerializationMiddleware()
+        serialization = SerializationMiddleware(AtomicWriteStorage)
         serialization.register_serializer(DateTimeSerializer(), "TinyDate")
         return serialization
 
@@ -453,13 +455,17 @@ class LocalDatabase(BaseDB):
             pass
 
     async def delete_many(self, ids: Iterable[str], *, db_name: str, collection: str) -> int:
-        """Apaga os documentos de ``ids`` (id ausente não é erro) e esvazia as chaves do cache; devolve quantos existiam."""
+        """Apaga os documentos de ``ids`` (id ausente não é erro) e esvazia as chaves do cache; devolve quantos existiam.
+        Uma gravação só do arquivo, qualquer que seja a quantidade."""
+        wanted = frozenset(str(i) for i in ids)
         table = self._connect[collection][db_name]
+        if table.table is None:
+            table.build_table()
         deleted = 0
-        for id_ in dict.fromkeys(str(i) for i in ids):
-            if table.find_one({"_id": id_}):
-                table.delete_one({"_id": id_})
-                deleted += 1
+        if wanted and (found := table.table.search(where("_id").test(wanted.__contains__))):
+            table.table.remove(where("_id").test(wanted.__contains__))
+            deleted = len(found)
+        for id_ in wanted:
             self.cache.pop(f"{collection}:{db_name}:{id_}", None)
         return deleted
 
