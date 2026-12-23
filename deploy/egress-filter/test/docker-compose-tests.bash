@@ -407,6 +407,33 @@ yes "os outros containers não foram afetados" is_running vizinho
 yes "o comando de recuperação também parte da unit parada" recover
 yes "o bot volta depois da parada da unit" until_ok 60 is_healthy "$BOT"
 
+# ---------- filtro do host-run: a unit transient do bot sobe de novo depois de parada ----------
+echo "== filtro do host-run: a unit transient do bot sobe, para e sobe de novo"
+# Regressão do incidente de produção: um Before=empiremuse-host.service no filtro mantinha a unit transient carregada depois do stop.
+FILTER=empiremuse-egress-filter
+FILTER_UNIT="/etc/systemd/system/$FILTER.service"
+mkdir -p /etc/empiremuse/egress
+must install -m 0644 "$SRC/empiremuse-egress.nft" /etc/empiremuse/egress/
+must install -m 0644 "$SRC/egress-vars.nft.example" /etc/empiremuse/egress/egress-vars.nft
+sed -i 's/^define deny_chain = .*/define deny_chain = deny_observe/' /etc/empiremuse/egress/egress-vars.nft
+must install -m 0644 "$SRC/$FILTER.service" "$FILTER_UNIT"
+must systemctl daemon-reload
+must systemctl start "$FILTER"
+start_host_bot() { # o nome é o de produção: é ele que um Before= no filtro referenciaria
+    systemd-run --unit=empiremuse-host --collect -p "Requires=$FILTER.service" -p "After=$FILTER.service" sleep infinity
+}
+yes "a unit transient do bot sobe" start_host_bot
+yes "a unit transient do bot para" systemctl stop empiremuse-host.service
+yes "a unit transient do bot sobe de novo" start_host_bot
+must systemctl stop empiremuse-host.service
+# Controle: com o Before= de volta o segundo início tem de falhar, senão o caso acima não prova nada.
+sed -i 's/^\[Unit\]$/[Unit]\nBefore=empiremuse-host.service/' "$FILTER_UNIT"
+must systemctl daemon-reload
+yes "com Before=: o primeiro início passa" start_host_bot
+must systemctl stop empiremuse-host.service
+no "com Before=: o segundo início falha, como no incidente" start_host_bot
+must systemctl stop "$FILTER"
+
 echo
 echo "resultado ($BACKEND): $n_ok ok, $failures falha(s)"
 [ "$failures" -eq 0 ] || { diagnose; exit 1; }
