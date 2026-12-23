@@ -13,8 +13,11 @@ from empiremuse import web_app
 
 @pytest.mark.asyncio
 @pytest.mark.regression
-@pytest.mark.parametrize(("path", "status"), [("/healthz", 404), ("/ws", 400)])
-async def test_pipeline_termina_na_primeira_resposta(monkeypatch, path, status):
+@pytest.mark.parametrize(
+    ("path", "status", "extra"),
+    [("/healthz", 404, ""), ("/ws", 400, ""), ("/ws", 400, "Upgrade: websocket\r\n")],
+)
+async def test_pipeline_termina_na_primeira_resposta(monkeypatch, path, status, extra):
     sock, port = bind_unused_port()
     servers = []
 
@@ -28,7 +31,7 @@ async def test_pipeline_termina_na_primeira_resposta(monkeypatch, path, status):
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         try:
-            request = f"GET {path} HTTP/1.1\r\nHost: localhost\r\n".encode()
+            request = f"GET {path} HTTP/1.1\r\nHost: localhost\r\n{extra}".encode()
             writer.write(request + b"\r\n" + request + b"Connection: close\r\n\r\n")
             response = await reader.read()
             assert response.startswith(f"HTTP/1.1 {status} ".encode())

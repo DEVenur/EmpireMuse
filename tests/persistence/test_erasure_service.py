@@ -991,3 +991,60 @@ async def test_a_finished_erasure_leaves_nothing_to_resume(mundo):
     await apagar(mundo)
 
     assert await mundo.local.find_doc(ALVO, db_name="pending", collection="erasure") is None
+
+
+def bot_mongo(mundo):
+    bot = SimpleNamespace(config={"MONGO": "x"}, user=None)
+    mundo.pool.get_all_bots = lambda: [bot]
+    return bot
+
+
+async def pendencia(mundo):
+    return await mundo.local.find_doc(ALVO, db_name="pending", collection="erasure")
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_resumed_erasure_marks_the_mongo_sessions_after_the_login(mundo, monkeypatch):
+    await semear_membro(mundo, ALVO)
+    await mundo.service._save_pending(ALVO, {"source": "slash"})
+    bot, marcados = bot_mongo(mundo), []
+
+    async def marcar(bot_, user_id):
+        marcados.append((bot_.user.id, user_id))
+        return 1
+
+    async def entrar(_segundos):
+        bot.user = SimpleNamespace(id=BOT)
+
+    monkeypatch.setattr("empiremuse.cogs.player_resume.forget_in_mongo_sessions", marcar)
+    monkeypatch.setattr(mundo.service, "_sleep", entrar)
+
+    await mundo.service.resume_pending()
+    assert mundo.pool.erasure_tombstones.erased_for_resume(ALVO)  # antes do login
+    await mundo.service._resume_task
+
+    assert marcados == [(BOT, ALVO)]
+    assert not await existe(mundo, "global", "users", ALVO)
+    assert await pendencia(mundo) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_bot_that_did_not_start_keeps_the_pending_erasure_without_repeating_the_rest(mundo):
+    await semear_membro(mundo, ALVO)
+    await mundo.service._save_pending(ALVO, {"source": "slash"})
+    mundo.pool.failed_bots, mundo.pool.config = {"BOT": "token"}, {"MONGO": "x"}
+
+    for _ in range(4):  # mais que o limite de subidas
+        await mundo.service.resume_pending()
+    assert (await pendencia(mundo))["sessions_only"] is True
+    assert "boots" not in await pendencia(mundo)
+
+    await semear_membro(mundo, ALVO)  # o que a pessoa criou depois fica
+    await mundo.service.resume_pending()
+    assert await existe(mundo, "global", "users", ALVO)
+
+    mundo.pool.failed_bots = {}
+    await mundo.service.resume_pending()
+    assert await pendencia(mundo) is None

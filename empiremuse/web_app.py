@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -11,7 +12,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import TYPE_CHECKING, Optional
+from typing import Any, TYPE_CHECKING, Optional
 
 import aiohttp
 import disnake
@@ -774,14 +775,32 @@ class ClientIpRouter(tornado.routing.Router):
 
 def _one_request_per_connection(request: tornado.httputil.HTTPServerRequest, delegate: object) -> None:
     """Uma resposta por conexão no listener público: um lote de requisições no mesmo socket para na primeira. O upgrade de WebSocket
-    fica de fora (``no_keep_alive`` do servidor quebraria o ``101``)."""
+    que se completa fica de fora (``no_keep_alive`` do servidor quebraria o ``101``); o recusado fecha como os demais."""
     handler = getattr(delegate, "handler_class", None)
     upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
     if upgrade and isinstance(handler, type) and issubclass(handler, tornado.websocket.WebSocketHandler):
+        delegate.handler_class = _closing_when_refused(handler)  # type: ignore[attr-defined]
         return
+    _close_after_response(request)
+
+
+def _close_after_response(request: tornado.httputil.HTTPServerRequest) -> None:
     if (connection := getattr(request, "connection", None)) is not None:
         # o Tornado não tem chave pública por requisição; o teste com servidor real confere a cada versão
         connection._disconnect_on_finish = True
+
+
+@functools.cache
+def _closing_when_refused(handler: type[tornado.websocket.WebSocketHandler]) -> type:
+    """O upgrade aceito termina com ``101``; toda recusa (400, 403, 426, erro) termina com outro status."""
+
+    class ClosingWhenRefused(handler):  # type: ignore[valid-type,misc]
+        def finish(self, *args: Any, **kwargs: Any) -> Any:
+            if self.get_status() != 101:
+                _close_after_response(self.request)
+            return super().finish(*args, **kwargs)
+
+    return ClosingWhenRefused
 
 
 def _build_panel(pool: BotPool, config: dict, trusted_networks: tuple[IPNetwork, ...]):
