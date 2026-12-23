@@ -1007,7 +1007,7 @@ async def pendencia(mundo):
 @pytest.mark.regression
 async def test_a_resumed_erasure_marks_the_mongo_sessions_after_the_login(mundo, monkeypatch):
     await semear_membro(mundo, ALVO)
-    await mundo.service._save_pending(ALVO, {"source": "slash"})
+    await mundo.service.pending.save(ALVO, {"source": "slash"})
     bot, marcados = bot_mongo(mundo), []
 
     async def marcar(bot_, user_id):
@@ -1033,7 +1033,7 @@ async def test_a_resumed_erasure_marks_the_mongo_sessions_after_the_login(mundo,
 @pytest.mark.regression
 async def test_a_bot_that_did_not_start_keeps_the_pending_erasure_without_repeating_the_rest(mundo):
     await semear_membro(mundo, ALVO)
-    await mundo.service._save_pending(ALVO, {"source": "slash"})
+    await mundo.service.pending.save(ALVO, {"source": "slash"})
     mundo.pool.failed_bots, mundo.pool.config = {"BOT": "token"}, {"MONGO": "x"}
 
     for _ in range(4):  # mais que o limite de subidas

@@ -11,6 +11,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Jukebox: sem player na call, uma carga de estação que falha ou vem vazia também impõe a espera curta antes da próxima tentativa.
 - Apagamento de dados: se o desligamento corta um apagamento, ele é refeito na subida seguinte; com sessões no MongoDB, depois do login dos bots, e a pendência fica enquanto um bot não subir.
 - Apagamento de dados: a pendência só sai quando todos os passos terminaram em todos os bots; um apagamento parcial (ao vivo ou retomado) guarda exatamente os passos que faltam e a subida seguinte refaz só eles, um pedido novo recomeça a pendência inteira, a espera pelo login dos bots tem prazo e uma pendência parcial nunca é desistida.
+- Apagamento de dados: o desligamento durante a leitura da pendência não deixa a retomada apagar; uma falha ao ler o perfil para a segunda passada não devolve à pendência um passo já apagado e conferido; a subida conta mesmo com um bot fora quando falta outro passo; uma pendência que não pode ser gravada nunca deixa no lugar uma mais estreita (o pedido novo sem a pendência inteira gravada não apaga nada e pede para tentar mais tarde).
 - Servidor web: um upgrade de WebSocket recusado também fecha a conexão.
 - Encerramento: o conjunto dos serviços tem um teto, para que as gravações finais sempre tenham prazo.
 - Servidor web: as rotas existentes também respondem uma requisição por conexão no listener público (WebSockets seguem abertos).
