@@ -107,6 +107,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ### Corrigido
 - Player (T-1220): se a criação por comando falhar, o bot desfaz apenas o player que o pedido criou e que ninguém mais está usando.
 - API do painel (T-1220): o encerramento espera também pelas revogações dos logins em andamento, dentro do mesmo prazo.
+- Rádio ao vivo (T-1220): a reconexão preserva o volume escolhido na call, inclusive o silêncio.
 - Player (T-1216 e T-1217): até seis capas são baixadas em paralelo, mesmo com a Jukebox ocupada. Após três segundos, a tela pode tentar de novo enquanto o bot termina a busca. Cada música mantém a própria capa quando a playlist ou o álbum tem outra imagem.
 - O encerramento inclui revogações de login iniciadas durante a espera. O player só confirma promoções a DJ efetivadas, respeita o zero de `/loop_amount` quando o voto perde quórum e preserva a fila se a reconexão falhar. Na rádio, conexões descartadas deixam a saída ativa intacta.
 - Painel ao vivo: pedidos de abertura recusados (sessão encerrada ou pessoa banida) não gastam mais os da conexão nem a derrubam para todos.

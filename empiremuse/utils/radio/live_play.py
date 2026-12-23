@@ -43,7 +43,6 @@ async def open_stream(
     *,
     on_title: Callable[[str], None],
     author: str,
-    volume: int,
     keep_token: Callable[[str], None],
     release: Callable[[], Any],
     still_wanted: Callable[[], bool] = lambda: True,
@@ -90,7 +89,6 @@ async def open_stream(
             on_track(track)
         player.queue.clear()
         player.queue.append(track)
-        player.volume = volume  # o volume vale para cada fluxo novo (o player começa a faixa com ele)
         relay.expect_flow(token)  # o que o loadtracks leu não conta: só o áudio do play
         await player.process_next()
         if not await relay.wait_flowing(token, flow_wait):

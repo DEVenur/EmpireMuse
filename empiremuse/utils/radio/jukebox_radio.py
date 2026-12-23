@@ -554,7 +554,6 @@ class JukeboxRadio(JukeboxStationMixin):
             station,
             on_title=lambda title: self._on_title(player, mode, title),
             author=self._author(player, mode),
-            volume=player.volume,
             keep_token=keep,
             release=lambda: self._revoke(mode),
             still_wanted=lambda: player.radio_mode is mode,

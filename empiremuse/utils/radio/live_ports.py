@@ -63,6 +63,7 @@ class LiveRadioPorts(DiscordRadioPorts):
     def _configure_player(self, player: Any) -> None:
         player.loop = False  # um fluxo só: quando acaba, quem decide é o runner (recuo), nunca a fila
         player.radio_live = True
+        player.volume = self.volume  # religar o fluxo preserva os ajustes feitos na call
 
     async def _stage_name(self) -> object:
         """O tópico do palco sai do nome guardado escapado: sem o escape (o destino é texto puro e passa por ``external_text``)."""
@@ -130,7 +131,6 @@ class LiveRadioPorts(DiscordRadioPorts):
             author=self._live_label(
                 player
             ),  # o "autor" é o que está no ar: o título do fluxo quando ele chega, senão "Ao vivo"
-            volume=self.volume,  # o volume da rádio vale para cada fluxo novo
             keep_token=self._keep_token,
             release=self._release,
             still_wanted=lambda: self.active == wanted,
@@ -190,6 +190,8 @@ class LiveRadioPorts(DiscordRadioPorts):
         self.station_list = tuple(radio.source.get("list") or ())
         self.volume = radio.source.get("volume", VOLUME_DEFAULT)
         self.active = self.primary
+        if (player := self._player()) is not None:
+            player.volume = self.volume
         self._view, self._shown, self._last_edit = LiveView(), None, None
         await self._release()
         self.update_panel(self._view)
