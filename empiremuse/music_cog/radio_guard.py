@@ -277,6 +277,10 @@ async def enqueue_songs(
             await announce(player, done)
             return
         payload = sent_payload(player.tr, done.fields["requested"], player.bot.user.id)
+        if "cap" in done.fields:
+            count = len(done.fields["requested"].tracks)
+            note = player.tr("player.requests.queue_cap", count=count, limit=done.fields["cap"])
+            payload = {**payload, "content": f"{payload['content']}\n-# {note}"}
         sent = await (answer(payload) if answer is not None else _send(inter, payload))
         if cleanup:
             service.tie_answer(player, done.fields["requested"].id, sent)

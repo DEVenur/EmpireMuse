@@ -32,6 +32,13 @@ def guild_players(ctx: FormContext) -> list[Any]:
     return [player for player in players if player is not None]
 
 
+def apply_restrict_mode(players: list[Any], enabled: bool) -> None:
+    """O modo restrito salvo vale para os players que já existem, não só para os próximos."""
+    for player in players:
+        player.restrict_mode = enabled
+        player.update = True
+
+
 class PlayerForm(SettingsForm):
     key = "player"
     category = "player"
@@ -65,7 +72,11 @@ class PlayerForm(SettingsForm):
         return ParseResult({"default_player_volume": volume, **flags}, {}, echo)
 
     async def effects(self, ctx: FormContext, current: dict[str, Any], new: dict[str, Any]) -> None:
-        for player in guild_players(ctx):
+        players = guild_players(ctx)
+        # só quando o salvo muda: gravar outra coisa não desfaz o ``/restrict_mode`` de um player
+        if current["enable_restrict_mode"] != new["enable_restrict_mode"]:
+            apply_restrict_mode(players, new["enable_restrict_mode"])
+        for player in players:
             try:
                 await player.process_save_queue()
             except Exception as exc:  # o dado já foi gravado: um player com falha não impede os demais

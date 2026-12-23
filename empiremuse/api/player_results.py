@@ -96,5 +96,5 @@ def enqueue_reply(result: Result) -> Reply:
     body["pending"] = result.pending and fields["placed"] != "request"
     if not body["pending"]:
         body["queue_version"] = result.queue_version
-    body.update({name: fields[name] for name in ("position", "undo", "request") if name in fields})
+    body.update({name: fields[name] for name in ("position", "undo", "request", "cap") if name in fields})
     return Reply(200, body)

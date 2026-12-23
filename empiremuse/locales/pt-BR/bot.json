@@ -1537,6 +1537,7 @@
   "player.control.already_queued": "Esta música já está na fila e ficou no mesmo lugar.",
   "player.control.placed_at_end": "Só o DJ toca na hora ou escolhe a posição: o pedido foi para o fim da fila.",
   "player.control.queue_skipped": "A fila chegou ao limite: {count} ficaram de fora.",
+  "player.control.queue_cap": "Entraram {count}: cada pessoa pode ter até {limit} músicas esperando na fila.",
   "player.control.track_changed": "**A música mudou antes do seu pedido.** Confira o player e tente de novo.",
   "player.control.queue_changed": "**A fila mudou antes do seu pedido.** Confira a fila e tente de novo.",
   "player.control.undo_expired": "**Não dá mais para desfazer.**",
@@ -1560,6 +1561,8 @@
   "player.requests.join_call": "Você precisa estar na call do bot para isso.",
   "player.requests.already": "**Esta música já está nos pedidos, esperando o DJ.**",
   "player.requests.own_limit": "**Você já tem {count} pedidos esperando o DJ.** Espere a resposta ou retire um.",
+  "player.requests.queue_cap": "Foram {count} no pedido: cada pessoa pode ter até {limit} músicas esperando.",
   "player.requests.limit": "**Já há {count} pedidos esperando o DJ.** Tente de novo quando ele responder.",
-  "player.requests.gone": "**Este pedido não está mais esperando.**"
+  "player.requests.gone": "**Este pedido não está mais esperando.**",
+  "player.queue.cap": "**Você já tem {count} músicas esperando.** Quando uma delas tocar, a vaga volta."
 }
