@@ -283,7 +283,7 @@ class PlayEnqueueMixin:
                 guild_data = await bot.get_data(guild.id, db_name=DBModel.guilds)
                 node = None
 
-        await check_player_perm(inter=inter, bot=bot, channel=channel, guild_data=guild_data)
+        await check_player_perm(inter=inter, bot=bot, channel=channel, guild_data=guild_data, adding=True)
         drop_dj(inter)  # quem promove é o ``enqueue``, quando a música entra
 
         try:

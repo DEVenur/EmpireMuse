@@ -3242,6 +3242,8 @@ paths:
 
         `now` (com um item só) e `replace` são do DJ de verdade: para os outros o `now` entra no fim da fila (`placed: queue`) e o `replace` é recusado. `replace` exige `expected_queue`. Com uma rádio no ar a resposta é `radio_confirm_required`: repita com `leave_radio: true` e, em `expected_queue`, o `details.queue_version` da recusa: assim a confirmação só vale para o player que perguntou, e se a pessoa trocou de call a resposta é `queue_changed`. Sem `expected_queue` ela vale para a call de agora. Se a repetição abriu uma votação, `radio_active` com `reason: vote_opened`, e a música não fica guardada.
 
+        Quem está na call do bot pede música, também no modo restrito. Quem não é DJ de verdade tem até 5 músicas esperando (na fila ou nos pedidos que esperam o DJ; a que toca não conta, e a vaga volta quando ela começa): de uma lista entra o que cabe, `cap` diz o teto e o resto conta em `skipped`; sem vaga nenhuma é `queue_full` com `reason: queue_cap` e `limit`. Uma música do histórico que quem não é DJ pede de novo passa a ser dela.
+
         Num servidor com `queue_approval`, o pedido de quem não é DJ de verdade não entra na fila nem para a rádio: espera o DJ (`placed: request`). Até 3 por pessoa e 20 por player; além disso, `queue_full` com `reason: own_requests` ou `requests`. Os pedidos do player guardam juntos no máximo as músicas que a fila aceita: o que passa disso conta em `skipped` e, sem vaga nenhuma, é `queue_full` só com `limit`. Com a lista cheia, sai primeiro o pedido mais antigo de quem não está na call. Uma música que a própria pessoa já pediu e ainda espera é `unchanged` com `reason: already_requested`; o pedido igual de outra pessoa não muda a resposta.
 
         `pending: true`: a música entrou e o player ainda a carrega. Não peça de novo; o estado chega pelo `/player/stream`. Um pedido que espera o DJ (`placed: request`) nunca vem com `pending: true`: falta a decisão dele, e o pedido pode vencer. Se o bot não consegue entrar na call, a resposta é `503 bot_unavailable` com `reason: join_failed`: nada ficou na fila e a pessoa pode pedir de novo. Limite: 20 por minuto por pessoa.
@@ -7502,14 +7504,15 @@ components:
       description: "O que a pessoa pode agora. Só orienta a tela: cada ação é decidida de novo. `no` em `skip`, `back` e `stop` é não poder nem votar; quem já votou vê isso em `voted`."
       type: object
       additionalProperties: false
-      required: [control, skip, back, stop, queue, add]
+      required: [control, skip, back, stop, queue, add, add_left]
       properties:
         control: {type: boolean, description: "Pausar, volume, repetir e o resto da regra de DJ."}
         skip: {enum: [direct, vote, "no"]}
         back: {enum: [direct, vote, "no"]}
         stop: {enum: [direct, vote, "no"]}
         queue: {type: boolean, description: "Mexer na fila dos outros: pular para uma música, tocar agora, mover, embaralhar, limpar, trocar."}
-        add: {enum: [queue, ask, "no"], description: "`ask`: a música espera o DJ. A rádio e a estação, nesse caso, são só dele."}
+        add: {enum: [queue, ask, "no"], description: "Quem está na call pede música, também no modo restrito. `ask`: a música espera o DJ. A rádio e a estação, nesse caso, são só dele. `no`: só no modo restrito com a rádio ao vivo no ar, que a pessoa não pode parar."}
+        add_left: {type: [integer, "null"], minimum: 0, description: "Quantas músicas a pessoa ainda pode pôr: 5 menos as dela que esperam na fila (a que toca não conta, nem as sugestões) e nos pedidos que esperam o DJ. `null`: o DJ de verdade não tem teto. Com 0, pedir dá `queue_full` com `reason: queue_cap`."}
     PlayerMe:
       type: object
       additionalProperties: false
@@ -7745,6 +7748,7 @@ components:
         added: {type: integer, minimum: 0}
         skipped: {type: integer, minimum: 0, description: "Quantas não couberam na fila; numa playlist, também as que o bot não aceita mais."}
         placed: {enum: [now, queue, request], description: "`request`: nada entrou na fila; o pedido espera o DJ (`added` é 0)."}
+        cap: {type: integer, minimum: 1, description: "Só quando o teto por pessoa deixou músicas de fora (contadas em `skipped`): quantas uma pessoa pode ter esperando."}
         request:
           description: "Só com `placed: request`."
           type: object
@@ -8189,7 +8193,7 @@ components:
                 queue_version: {type: string, description: "Em `queue_changed`: a versão de agora. Em `radio_confirm_required`: a do player que perguntou, para a repetição mandar em `expected_queue`."}
                 votes: {type: integer, minimum: 0}
                 needed: {type: integer, minimum: 1}
-                limit: {type: integer, minimum: 0, description: "Em `queue_full`: o teto da fila."}
+                limit: {type: integer, minimum: 0, description: "Em `queue_full`: o teto da fila; com `reason: queue_cap`, o teto por pessoa."}
             request_id:
               type: string
               pattern: "^[A-Za-z0-9_-]{8,64}$"

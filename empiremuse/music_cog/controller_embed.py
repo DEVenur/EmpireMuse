@@ -104,7 +104,7 @@ async def _pc_embed_resolve(self, req):
     except AttributeError:
         pass
 
-    await check_player_perm(inter=interaction, bot=bot, channel=interaction.channel)
+    await check_player_perm(inter=interaction, bot=bot, channel=interaction.channel, adding=True)
     drop_dj(interaction)  # quem promove é o ``enqueue``, quando a música entra
     if player:
         control_of(self).preparing.mark(player, request_of(interaction))

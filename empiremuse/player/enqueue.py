@@ -29,7 +29,8 @@ from empiremuse.player.queue_ops import (
     remember_undo,
     songs_limit,
 )
-from empiremuse.player.queue_rules import arrange
+from empiremuse.player.queue_rules import QUEUE_CAP_PER_PERSON, arrange, free_slots, owns
+from empiremuse.player.refs import asked_again
 from empiremuse.player.requests import Asking
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.rules.servers import approval_on
@@ -100,7 +101,8 @@ class EnqueueOps:
         on_write: Optional[Callable[[bool], Any]] = None,
         on_wait: OnWait = None,
     ) -> Result:
-        """Põe ``tracks`` na fila. ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
+        """Põe ``tracks`` na fila. Quem está na call do bot pode pedir, também no modo restrito; quem não é DJ de verdade tem até
+        ``QUEUE_CAP_PER_PERSON`` músicas esperando (entra o que cabe e ``cap`` diz o teto). ``now``, ``position`` (1 = a próxima) e ``replace`` são do DJ de verdade: para os outros os dois
         primeiros viram o fim da fila (``placed: "queue"``) e o ``replace`` é recusado. Sem player na call, traz o bot. ``connect``: o
         comando já criou o player e conecta do jeito dele; ``request``: o ``request_of`` com que ele o marcou. ``announce`` recebe o player do pedido, que
         pode não ser o de quando o comando começou, e o ``Done`` com a música já na fila, antes de tocar. ``on_write`` é chamado com
@@ -147,7 +149,7 @@ class EnqueueOps:
             if refused := self._may_ask(ctx, order):
                 return refused
             if self._waits_for_dj(ctx):
-                return None  # a rádio e a fila cheia não recusam um pedido que espera o DJ
+                return self._capped(ctx, order)  # a rádio e a fila cheia não recusam um pedido que espera o DJ
             limit = await self._limit(ctx, order)
             return limit if isinstance(limit, Refused) else None
 
@@ -289,8 +291,6 @@ class EnqueueOps:
         dj = real_dj(ctx.standing)
         if order.replace and not dj:
             return NOT_DJ
-        if not control_power(ctx.standing, call_has_dj=ctx.has_dj).allowed:
-            return Refused("forbidden", {"reason": "restricted"})
         now = order.now and dj
         if (now or order.replace) and ctx.player.locked:
             return Refused("busy", {"reason": "loading"})
@@ -301,9 +301,33 @@ class EnqueueOps:
     def _waits_for_dj(ctx: Ctx) -> bool:
         return approval_on(ctx.guild_data) and not real_dj(ctx.standing)
 
+    @staticmethod
+    def _room(ctx: Ctx) -> Optional[int]:
+        """Quantas músicas a mais a pessoa pode ter esperando; ``None``: o DJ de verdade não tem teto."""
+        if real_dj(ctx.standing):
+            return None
+        return free_slots(ctx.player.queue, ctx.player.requests.items, ctx.actor.user_id)
+
+    def _capped(self, ctx: Ctx, order: Order) -> Optional[Refused]:
+        """A pessoa já tem o teto de músicas esperando e este pedido traz uma nova."""
+        if self._room(ctx) == 0 and self._fresh(ctx.player, order):
+            return Refused("queue_full", {"reason": "queue_cap", "limit": QUEUE_CAP_PER_PERSON})
+        return None
+
+    @staticmethod
+    def _as_own(ctx: Ctx, order: Order) -> Order:
+        """Para quem não é DJ de verdade, a música de outra pessoa que ela pede de novo (``/readd``, fila salva) passa a ser dela:
+        conta no teto dela."""
+        if real_dj(ctx.standing):
+            return order
+        user_id = ctx.actor.user_id
+        return replace(order, tracks=tuple(t if owns(t, user_id) else asked_again(t, user_id) for t in order.tracks))
+
     async def _limit(self, ctx: Ctx, order: Order) -> int | Refused:
         """Até quantas músicas a fila vai para quem pede, ou por que este pedido não entra: a rádio e a fila cheia."""
         player = ctx.player
+        if refused := self._capped(ctx, order):
+            return refused
         if player.radio_mode is not None and not order.leave_radio and order.radio_epoch is None:
             return confirm_leaving(player)
         limit = await songs_limit(ctx)
@@ -324,6 +348,7 @@ class EnqueueOps:
         player, dj = ctx.player, real_dj(ctx.standing)
         if refused := self._may_ask(ctx, order):
             return refused
+        order = self._as_own(ctx, order)
         if self._waits_for_dj(ctx):
             return await self._ask_dj(ctx, order)
         if order.radio_player is not None and order.radio_player is not player:
@@ -342,6 +367,8 @@ class EnqueueOps:
                 return Refused(place)
             if player.radio_mode is not None or epoch not in (None, player.radio_epoch):
                 return Refused("radio_active", {"reason": "discarded"})
+            if refused := self._capped(ctx, order):
+                return refused
             return Refused("queue_full", {"limit": limit}) if self._full(player, order, limit) else None
 
         async def effect() -> Optional[Refused]:
@@ -360,7 +387,9 @@ class EnqueueOps:
                 return refused
             before = [] if order.replace else list(player.queue)
             waiting = {track.unique_id for track in before}
-            queue, tracks = arrange(before, order.tracks, index, limit, may_move=dj)
+            room = self._room(ctx)
+            most = limit if room is None else min(limit, len(before) + room)
+            queue, tracks = arrange(before, order.tracks, index, most, may_move=dj)
             taken = list(enumerate(player.queue)) if order.replace else []
             gone: Gone = []
 
@@ -400,6 +429,8 @@ class EnqueueOps:
             placed = "queue" if index is None else "now" if now else "position"
             asked = len(order.tracks) if dj else sum(t.unique_id not in waiting for t in order.tracks)
             ctx.fields.update(placed=placed, added=len(tracks), skipped=asked - len(tracks), tracks=tracks)
+            if len(tracks) == room and asked > len(tracks):
+                ctx.fields["cap"] = QUEUE_CAP_PER_PERSON
             if placed == "position" and tracks:
                 ctx.fields["position"] = queue.index(tracks[0]) + 1
             if order.replace:

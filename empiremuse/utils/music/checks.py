@@ -823,9 +823,12 @@ def _request_id(source) -> Optional[int]:
     return getattr(source, "id", None) or getattr(getattr(source, "message", None), "id", None)
 
 
-async def check_player_perm(inter, bot: BotCore, channel, guild_data: dict = None, *, by_command: bool = False):
+async def check_player_perm(
+    inter, bot: BotCore, channel, guild_data: dict = None, *, by_command: bool = False, adding: bool = False
+):
     """A regra de DJ (``control_power``, a mesma do ``PlayerControlService``) dos comandos que não passam por ele. Ler nunca promove: a
-    promoção de quem age numa call sem DJ fica guardada até ``accept_dj``, chamado quando a ação termina."""
+    promoção de quem age numa call sem DJ fica guardada até ``accept_dj``, chamado quando a ação termina. ``adding``: o pedido só põe
+    música, o que o modo restrito não barra (o teto por pessoa é do ``enqueue``)."""
     try:
         guild_id = inter.guild_id
     except AttributeError:
@@ -849,7 +852,7 @@ async def check_player_perm(inter, bot: BotCore, channel, guild_data: dict = Non
 
     power = control_power(read_standing(inter.author, player, vc, guild_data), call_has_dj=call_has_dj(player, vc))
 
-    if not power.allowed:
+    if not power.allowed and not adding:
         txt, components = get_available_bots_info(bot.pool, guild_id, inter.author)
 
         raise GenericError(

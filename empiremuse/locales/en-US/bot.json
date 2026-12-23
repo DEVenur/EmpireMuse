@@ -1519,6 +1519,7 @@
   "player.control.already_queued": "This song is already in the queue and stayed where it was.",
   "player.control.placed_at_end": "Only the DJ plays now or picks a position: the request went to the end of the queue.",
   "player.control.queue_skipped": "The queue reached its limit: {count} were left out.",
+  "player.control.queue_cap": "Songs added: {count}. Each person can have up to {limit} songs waiting in the queue.",
   "player.control.track_changed": "**The song changed before your request.** Check the player and try again.",
   "player.control.queue_changed": "**The queue changed before your request.** Check the queue and try again.",
   "player.control.undo_expired": "**That can no longer be undone.**",
@@ -1542,6 +1543,8 @@
   "player.requests.join_call": "You need to be in the bot's call for that.",
   "player.requests.already": "**This song is already in the requests, waiting for the DJ.**",
   "player.requests.own_limit": "**You already have {count} requests waiting for the DJ.** Wait for an answer or withdraw one.",
+  "player.requests.queue_cap": "Songs in this request: {count}. Each person can have up to {limit} songs waiting.",
   "player.requests.limit": "**There are already {count} requests waiting for the DJ.** Try again once they answer.",
-  "player.requests.gone": "**This request is no longer waiting.**"
+  "player.requests.gone": "**This request is no longer waiting.**",
+  "player.queue.cap": "**You already have {count} songs waiting.** You get a slot back when one of them plays."
 }
