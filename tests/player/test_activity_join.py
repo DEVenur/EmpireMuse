@@ -37,7 +37,8 @@ async def test_opens_once_and_waits_for_music(world):
     world.bot.get_data.side_effect = read
     world.service.open_activity(1, 1)
     await started.wait()
-    world.service.open_activity(1, 1)
+    world.join(2)
+    world.service.open_activity(1, 2)
     assert len(world.service._tasks) == 1
     release.set()
     await asyncio.gather(*world.service._tasks)
@@ -63,6 +64,7 @@ async def test_skips_unavailable_call(world, case, monkeypatch):
         monkeypatch.setattr(world.service, "_banned", lambda uid: True)
     await open_player(world)
     assert not world.created
+    assert not world.player.done
     playback_steps.go_idle.assert_not_awaited()
 
 
