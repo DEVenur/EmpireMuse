@@ -473,8 +473,14 @@ async def test_refusal_after_public_player_defer_is_a_private_followup():
     await Reply(world.cog(Music), inter).wait()
     inter.response.defer.assert_awaited_once_with(ephemeral=False)
     inter.response.is_done = lambda: True
-    inter.followup = NS(send=AsyncMock())
+    deleted_before_send = []
+
+    async def send_private(*args, **kwargs):
+        deleted_before_send.append(inter.delete_original_response.await_count)
+
+    inter.followup = NS(send=AsyncMock(side_effect=send_private))
     await ErrorHandler.process_interaction_error(world.cog(ErrorHandler), inter, GenericError("Recusado"))
     inter.edit_original_message.assert_not_awaited()
     inter.delete_original_response.assert_awaited_once()
     assert inter.followup.send.await_args.kwargs["ephemeral"] is True
+    assert deleted_before_send == [1]
