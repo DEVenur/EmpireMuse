@@ -921,3 +921,27 @@ async def test_erasing_a_banned_user_keeps_the_ban_record_and_the_block(mundo):
     assert bans.is_blocked(ALVO)
     reinicio = UserBans(mundo.pool, owners=frozenset({dono}))
     assert await reinicio.ensure_loaded() and reinicio.is_blocked(ALVO)  # e sobrevive a um reinício
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_shutdown_waits_for_active_erasure(mundo, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(uid):
+        entered.set()
+        await release.wait()
+        raise ErasureBusy
+
+    monkeypatch.setattr(mundo.service, "_run", blocked)
+    task = asyncio.create_task(apagar(mundo))
+    await entered.wait()
+    asyncio.get_running_loop().call_soon(release.set)
+    try:
+        await mundo.service.drain()
+        assert task.done()
+        with pytest.raises(ErasureBusy):
+            await apagar(mundo, ALVO + 1)
+    finally:
+        with pytest.raises(ErasureBusy):
+            await task

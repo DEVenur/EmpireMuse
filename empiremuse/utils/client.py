@@ -235,6 +235,25 @@ def _is_missing_part_of(module_name: str, missing: object) -> bool:
     )
 
 
+async def _shutdown_step(name: str, seconds: float, *jobs) -> None:
+    """Um prazo por etapa, inclusive quando uma tarefa ignora o cancelamento."""
+    if not jobs:
+        return
+    group = asyncio.gather(*jobs, return_exceptions=True)
+    try:
+        done, _ = await asyncio.wait({group}, timeout=seconds)
+        if not done:
+            logger.warning("Prazo esgotado no encerramento (%s)", name)
+            return
+        for result in group.result():
+            if isinstance(result, BaseException):
+                logger.warning("Falha no encerramento de %s (%s)", name, type(result).__name__)
+    finally:
+        if not group.done():
+            group.cancel()
+            group.add_done_callback(lambda future: None if future.cancelled() else future.exception())
+
+
 class BotPool:
     public_panel_url: str = ""  # preenchida por run_app somente depois de abrir os listeners
     killing_state = False
@@ -750,9 +769,7 @@ class BotPool:
         self.exit_code = exit_code
         self.killing_state = True
         try:
-            # O run_sync do SIGTERM reserva mais 6 s para as gravações após fechar os serviços.
-            async with asyncio.timeout(10 if getattr(self, "terminating", False) else None):
-                await BotPool._close_services(self)
+            await BotPool._close_services(self)
         finally:
             # Mesmo se o prazo de um serviço vencer, dê às duas gravações uma janela própria.
             writes = []
@@ -761,10 +778,7 @@ class BotPool:
             if (counts := getattr(self, "track_counts", None)) is not None:
                 writes.append(counts.aclose())
             try:
-                results = await asyncio.gather(*writes, return_exceptions=True)
-                for result in results:
-                    if isinstance(result, BaseException):
-                        logger.warning("Falha ao gravar dados no encerramento (%s)", type(result).__name__)
+                await _shutdown_step("gravações", 2, *writes)
             finally:
                 flush_logging()
 
@@ -787,55 +801,36 @@ class BotPool:
             task.cancel()
         if self.jukebox_panel:
             self.jukebox_panel.close()
-        panel_sessions = getattr(self, "panel_sessions", None)  # só existe com o painel ou a API ligados
-        if panel_sessions is not None:  # T-PZ-SESS: último lote de last_seen e flush (5 s) das sessões do painel
-            try:
-                await panel_sessions.close()
-            except Exception as exc:  # noqa: BLE001 - só o tipo (a mensagem do driver pode trazer o _id)
-                logger.warning("Falha ao gravar as sessões do painel no encerramento (%s)", type(exc).__name__)
-        radio = getattr(self, "radio", None)
-        if radio is not None:  # ticker, health check, relay e tarefas das rádios param antes de os bots fecharem
-            try:
-                await radio.jukebox.close()
-            except Exception as exc:  # noqa: BLE001 - só o tipo
-                logger.warning("Falha ao encerrar as tarefas da Jukebox (%s)", type(exc).__name__)
-            await close_radios(radio.manager)
-        try:  # fila de busca, filas de criação e coletor do ícone de playlist, antes dos workers que eles usam
-            if (playlist_covers := getattr(self, "playlist_covers", None)) is not None:
-                await playlist_covers.close()
-        except Exception as exc:  # noqa: BLE001 - só o tipo (I-T10)
-            logger.warning("Falha ao fechar o ícone de playlist no encerramento (%s)", type(exc).__name__)
-        try:  # as tarefas dos pedidos do player, que ainda mexem nos players
-            if (player_control := getattr(self, "player_control", None)) is not None:
-                await player_control.aclose()
-        except Exception as exc:  # noqa: BLE001 - só o tipo
-            logger.warning("Falha ao fechar o serviço do player no encerramento (%s)", type(exc).__name__)
-        if (mixes := getattr(self, "mixes", None)) is not None:  # a montagem em segundo plano dos mixes da home
+        # Antes de fechar os serviços: um apagamento em curso ainda usa as sessões do painel e os players.
+        if (erasure := getattr(self, "erasure", None)) is not None:
+            await _shutdown_step("apagamentos", 2, erasure.drain())
+        if (sessions := getattr(self, "panel_sessions", None)) is not None:
+            await _shutdown_step("painel", 1, sessions.close())
+        if (radio := getattr(self, "radio", None)) is not None:
+            if (jukebox := getattr(radio, "jukebox", None)) is not None:
+                await _shutdown_step("Jukebox", 0.5, jukebox.close())
+            await _shutdown_step("rádios", 1, close_radios(radio.manager))
+        if (covers := getattr(self, "playlist_covers", None)) is not None:
+            await _shutdown_step("ícone de playlist", 0.5, covers.close())
+        if (control := getattr(self, "player_control", None)) is not None:
+            await _shutdown_step("player", 0.5, control.aclose())
+        if (mixes := getattr(self, "mixes", None)) is not None:
             mixes.stop()
         if (activity := getattr(self, "activity_instances", None)) is not None:
             activity.stop()
-        try:  # as capas do player no painel e na Activity, que usam o mesmo processo isolado
-            if (player_covers := getattr(self, "player_covers", None)) is not None:
-                await player_covers.aclose()
-        except Exception as exc:  # noqa: BLE001 - só o tipo
-            logger.warning("Falha ao fechar as capas do player no encerramento (%s)", type(exc).__name__)
-        try:  # as buscas de capa em voo: cada worker é morto e coletado
-            from empiremuse.utils.music.covers import close_cover_service
+        if (covers := getattr(self, "player_covers", None)) is not None:
+            await _shutdown_step("capas", 0.5, covers.aclose())
+        from empiremuse.utils.music.covers import close_cover_service
 
-            await close_cover_service()
-        except Exception:
-            logger.warning("Falha ao fechar as buscas de capa no encerramento", exc_info=True)
-        self.i18n.close()  # leituras de idioma que ficaram pendentes
-        for bot in self.get_all_bots():
-            try:
-                if not bot.is_closed():
-                    await bot.close()
-            except Exception:
-                logger.warning(
-                    "Falha ao fechar o bot %s durante o encerramento",
-                    getattr(bot, "identifier", bot),
-                    exc_info=True,
-                )
+        await _shutdown_step("workers de capa", 1, close_cover_service())
+        self.i18n.close()
+        bots = [bot for bot in self.get_all_bots() if not bot.is_closed()]
+        saves = []
+        for bot in bots:
+            if getattr(bot, "music", None) and (cog := bot.get_cog("PlayerSession")) is not None:
+                saves.extend(cog.save_info(player) for player in list(bot.music.players.values()))
+        await _shutdown_step("sessões de reprodução", 2, *saves)
+        await _shutdown_step("bots", 1, *(bot.close() for bot in bots))
 
         if self.lavalink_instance:
             try:

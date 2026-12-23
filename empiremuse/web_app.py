@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Optional
 
 import aiohttp
@@ -888,7 +889,7 @@ def _shutdown_panel(panel_app) -> None:
     if panel_app is None:
         return
     try:
-        tornado.ioloop.IOLoop.current().run_sync(panel_app.settings["task_runner"].shutdown, timeout=5)
+        tornado.ioloop.IOLoop.current().run_sync(panel_app.settings["task_runner"].shutdown, timeout=2)
     except Exception as exc:
         logging.getLogger(__name__).warning("Falha ao encerrar as tarefas do painel (%s)", type(exc).__name__)
 
@@ -901,16 +902,30 @@ def _shutdown_external_api(pool: BotPool, panel_app) -> None:
         from empiremuse.api.discord_token import close_revocations  # só com a API: importar o bot não a carrega
 
         try:
-            tornado.ioloop.IOLoop.current().run_sync(close_revocations, timeout=5)
+            # No SIGTERM o ``pool.shutdown`` vem depois e confere de novo: até lá nenhuma revogação é cancelada.
+            close = partial(close_revocations, cancel=not getattr(pool, "terminating", False))
+            tornado.ioloop.IOLoop.current().run_sync(close, timeout=2.5)
         except Exception as exc:
             logging.getLogger(__name__).warning("Falha ao encerrar as revogações (%s)", type(exc).__name__)
     runner = getattr(pool, "panel_tasks", None)
     # API e genérico compartilham um único TaskRunner; com genérico, _shutdown_panel já o encerrou.
     if panel_app is None and runner is not None:
         try:
-            tornado.ioloop.IOLoop.current().run_sync(runner.shutdown, timeout=5)
+            tornado.ioloop.IOLoop.current().run_sync(runner.shutdown, timeout=2)
         except Exception as exc:
             logging.getLogger(__name__).warning("Falha ao encerrar as tarefas do painel (%s)", type(exc).__name__)
+
+
+def _finish_revocations(pool: BotPool) -> None:
+    """Depois do ``pool.shutdown``: espera um pouco os logins que terminaram durante ele e cancela o que sobrar."""
+    if getattr(pool, "panel_api_server", None) is None:
+        return
+    from empiremuse.api.discord_token import close_revocations
+
+    try:
+        tornado.ioloop.IOLoop.current().run_sync(partial(close_revocations, wait_s=0.5), timeout=0.6)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Falha ao encerrar as revogações (%s)", type(exc).__name__)
 
 
 def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop, pool: BotPool) -> None:
@@ -946,9 +961,10 @@ def start(pool: BotPool, config: dict = None):
         _shutdown_external_api(pool, panel_app)
         if pool.terminating:
             try:
-                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=16)
+                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=12.4)
             except Exception as exc:
                 logging.getLogger(__name__).warning("Falha ao encerrar o bot (%s)", type(exc).__name__)
+            _finish_revocations(pool)
             # Mesmo com shutdown(wait=False), o Python espera pelas threads ao sair.
             # Só depois das gravações, limite a espera final por trabalhos presos.
             fallback = threading.Timer(2, os._exit, args=(pool.exit_code,))

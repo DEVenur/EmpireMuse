@@ -237,6 +237,9 @@ class ErasureService:
         self._sleep = sleep
         self._rpc_closer = rpc_closer
         self._running = 0
+        self._closing = False
+        self._idle = asyncio.Event()
+        self._idle.set()
         self._ok: dict[int, list[float]] = {}
         self._tries: dict[int, list[float]] = {}
         self._global_runs: list[
@@ -251,6 +254,11 @@ class ErasureService:
         return self.pool.erasure_tombstones
 
     # ------------------------------------------------------------------ entrada
+
+    async def drain(self) -> None:
+        """Impede novas exclusões e espera as que já começaram, sem cancelar seus chamadores."""
+        self._closing = True
+        await self._idle.wait()
 
     async def erase_user(
         self,
@@ -283,9 +291,12 @@ class ErasureService:
                     valid = False
                 if valid is not True:
                     raise ErasureSessionRevoked
+            if self._closing:
+                raise ErasureBusy
             self._check_limits(user_id)
             if self._running >= ERASE_CONCURRENCY:
                 raise ErasureBusy
+            self._idle.clear()
             self._running += 1
             started = self._clock()
             self._global_runs.append(started)  # reserva antes do primeiro await, inclusive em cancelamento
@@ -293,6 +304,8 @@ class ErasureService:
                 snapshot, report = await self._run(user_id)
             finally:
                 self._running -= 1
+                if not self._running:
+                    self._idle.set()
             self._record(user_id, report.status)
             self._audit(user_id, source, report, owner_id, grant_id, max(0, int((self._clock() - started) * 1000)))
             self._schedule_recheck(user_id, snapshot)

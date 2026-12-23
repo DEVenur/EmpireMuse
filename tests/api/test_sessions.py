@@ -503,16 +503,40 @@ async def test_shutdown_waits_for_login_even_without_pending_revocations(expired
 
     login = asyncio.create_task(discord_token.read_with_code(oauth, CODE, VERIFIER, read))
     await reading.wait()
-    asyncio.get_running_loop().call_soon(release.set)
+    if not expired:
+        asyncio.get_running_loop().call_soon(release.set)
     try:
         if expired:
             await discord_token.close_revocations(wait_s=0)
+            release.set()
             await login
-            assert "sem revogar" in caplog.text and ACCESS_TOKEN not in caplog.text
+            await discord_token.close_revocations()
+            oauth.revoke.assert_awaited_once()
+            assert ACCESS_TOKEN not in caplog.text
         else:
             await discord_token.close_revocations()
             oauth.revoke.assert_awaited_once()
         assert not discord_token.pending_revocations()
     finally:
+        release.set()
         await login
         await discord_token.close_revocations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_the_first_shutdown_wait_leaves_revocations_running_for_the_last_one():
+    from unittest.mock import AsyncMock
+
+    release, revoked = asyncio.Event(), []
+
+    async def revoke(token):
+        await release.wait()
+        revoked.append(token)
+
+    oauth = SimpleNamespace(exchange_code=AsyncMock(return_value=ACCESS_TOKEN), revoke=revoke)
+    await discord_token.read_with_code(oauth, CODE, VERIFIER, AsyncMock())
+    await discord_token.close_revocations(wait_s=0, cancel=False)
+    release.set()
+    await discord_token.close_revocations()
+    assert revoked == [ACCESS_TOKEN]

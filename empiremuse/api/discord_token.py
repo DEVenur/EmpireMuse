@@ -60,9 +60,7 @@ async def read_with_code(
     finally:
         _reads.discard(finished)
         finished.set_result(None)
-        if access_token and loop in _closed:
-            logger.warning("API do painel externo: token do Discord sem revogar após o prazo de encerramento")
-        elif access_token:
+        if access_token:
             task = asyncio.create_task(_revoke(oauth, access_token))
             _revocations.add(task)
             task.add_done_callback(_revocation_ended)
@@ -78,8 +76,9 @@ def pending_revocations() -> frozenset[asyncio.Task[None]]:
     return frozenset(_revocations)
 
 
-async def close_revocations(wait_s: float = REVOKE_CLOSE_WAIT_S) -> None:
-    """No encerramento: espera um pouco as revogações em curso e cancela o que sobrar."""
+async def close_revocations(wait_s: float = REVOKE_CLOSE_WAIT_S, *, cancel: bool = True) -> None:
+    """No encerramento: espera um pouco as revogações em curso e cancela o que sobrar. Com ``cancel=False`` elas continuam: ainda vem
+    outra chamada, no fim do encerramento do pool."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait_s
     # O listener já parou, mas uma conexão aberta pode estar trocando o código ou lendo a conta.
@@ -90,6 +89,8 @@ async def close_revocations(wait_s: float = REVOKE_CLOSE_WAIT_S) -> None:
             break
 
     _closed.add(loop)
+    if not cancel:
+        return
     if _reads:
         logger.warning("API do painel externo: %d leitura(s) do Discord pendente(s) no encerramento", len(_reads))
     late = {task for task in _revocations if not task.done()}
