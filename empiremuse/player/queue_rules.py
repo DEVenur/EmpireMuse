@@ -51,16 +51,23 @@ def owns(track: Any, user_id: int) -> bool:
     return not track.autoplay and track.requester == user_id
 
 
-def free_slots(queue: Sequence[Any], requests: Sequence[Any], user_id: int) -> int:
+def free_slots(queue: Sequence[Any], requests: Sequence[Any], user_id: int, *, looping: bool) -> int:
     """Quantas músicas a pessoa ainda pode pôr: o teto menos as dela na fila (a que toca não está nela) e nos pedidos que esperam o DJ.
-    As que a repetição da fila trouxe de volta já tiveram a vez e não contam."""
-    waiting = sum(owns(track, user_id) and not _looped(track) for track in queue)
+    ``looping``: a fila está em repetição; só então as que ela trouxe de volta, que já tiveram a vez, não contam."""
+    waiting = sum(owns(track, user_id) and not (looping and _looped(track)) for track in queue)
     asked = sum(len(request.tracks) for request in requests if request.user_id == user_id)
     return max(0, QUEUE_CAP_PER_PERSON - waiting - asked)
 
 
 def _looped(track: Any) -> bool:
     return bool(getattr(track, "info", {}).get("extra", {}).get(LOOPED))
+
+
+def forget_loops(tracks: Sequence[Any]) -> None:
+    """A repetição da fila foi desligada: as que voltaram por ela passam a contar, também se ela for ligada de novo."""
+    for track in tracks:
+        if _looped(track):
+            del track.info["extra"][LOOPED]
 
 
 @dataclass(frozen=True)

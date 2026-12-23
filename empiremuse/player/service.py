@@ -55,6 +55,7 @@ from empiremuse.player.preparing import Preparing
 from empiremuse.player.queue_ops import QueueOps, confirm_leaving
 from empiremuse.player.radio_ops import RadioOps
 from empiremuse.player.requests import Asking, RequestOps
+from empiremuse.player.queue_rules import forget_loops
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.player.votes import back_target, call_listeners, leave_repeat, nothing_before, repeat_undo
 from empiremuse.rules.skip_vote import SongVotes, cast, eligible_voters, recount, reopen, tally
@@ -810,6 +811,8 @@ class PlayerControlService(QueueOps, EnqueueOps, RadioOps, RequestOps):
     async def _set_loop(player: Any, mode: str) -> None:
         if mode in ("off", "current"):
             player.current.info["extra"]["track_loops"] = 0
+        if mode != "queue":
+            forget_loops([*player.queue, player.current])
         player.loop = False if mode == "off" else mode
         player.prepare_suggestion()  # sem a repetição, quem escolhe a próxima pode ser o autoplay
 

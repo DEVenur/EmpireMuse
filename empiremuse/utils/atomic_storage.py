@@ -30,10 +30,15 @@ class AtomicWriteStorage(JSONStorage):
         serialized = json.dumps(data, **self.kwargs)
         current = os.stat(self._path)
         temporary = self._path + TEMP_SUFFIX
+        # o nome é fixo: o que estiver nele (até um link) sai, e o arquivo é sempre um novo, sem seguir link
+        with suppress(FileNotFoundError):
+            os.unlink(temporary)
+        created = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            with open(temporary, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as handle:
-                with suppress(OSError):
-                    os.fchown(handle.fileno(), current.st_uid, current.st_gid)
+            with open(created, "w") as handle:
+                if hasattr(os, "fchown"):
+                    with suppress(OSError):
+                        os.fchown(handle.fileno(), current.st_uid, current.st_gid)
                 os.fchmod(handle.fileno(), stat.S_IMODE(current.st_mode))
                 handle.write(serialized)
                 handle.flush()

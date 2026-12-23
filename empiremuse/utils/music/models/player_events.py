@@ -162,7 +162,8 @@ class PlayerEventsMixin:
             elif self.loop == "queue" and not is_station_track(
                 self.last_track
             ):  # A6: só as pedidas repetem; a estação não é item da fila
-                self.last_track.info["extra"][LOOPED] = True  # já teve a vez: não ocupa o teto de quem pediu
+                if not ignore_track_loop:  # a pulada não teve a vez: quem a pediu não ganha a vaga pulando
+                    self.last_track.info["extra"][LOOPED] = True  # já teve a vez: não ocupa o teto de quem pediu
                 if self.is_previows_music:
                     self.queue.insert(1, self.last_track)
                     self.is_previows_music = False

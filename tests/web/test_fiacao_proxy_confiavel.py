@@ -107,3 +107,18 @@ def test_router_nao_avisa_com_par_confiavel_nem_sem_proxy_ligado(caplog) -> None
         desligado.find_handler(_requisicao("10.0.0.5", {"CF-Connecting-IP": "203.0.113.7"}))
 
     assert not [r for r in caplog.records if "PANEL_TRUSTED_PROXY_CIDRS" in r.getMessage()]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(("confia", "redes", "avisos"), [(True, "", 1), (True, "192.0.2.0/24", 0), (False, "", 0)])
+def test_o_boot_avisa_quando_confia_em_proxy_sem_listar_as_redes(monkeypatch, caplog, confia, redes, avisos):
+    from tests.panel.helpers import local_config
+
+    monkeypatch.setattr("empiremuse.panel.build_panel_app", lambda *args: object())
+    monkeypatch.setattr(web_app, "make_router", lambda app, panel: app)
+    monkeypatch.setattr(web_app.tornado.httpserver, "HTTPServer", lambda *args, **kwargs: MagicMock())
+    config = local_config(PORT="6000", PANEL_TRUST_PROXY=confia, PANEL_TRUSTED_PROXY_CIDRS=redes)
+
+    web_app.run_app(SimpleNamespace(database=None), config=config)
+
+    assert len([r for r in caplog.records if "sem PANEL_TRUSTED_PROXY_CIDRS" in r.getMessage()]) == avisos

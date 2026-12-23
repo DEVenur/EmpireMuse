@@ -48,7 +48,7 @@ from empiremuse.utils.radio.locations import LocNode
 from empiremuse.utils.radio.logo import LogoResult, LogoService
 from empiremuse.utils.server_playlists_fetch import PinnedResolver
 from empiremuse.utils.turns import TokenBucket
-from empiremuse.utils.url_guard import UnsafeUrl, log_refusal
+from empiremuse.utils.url_guard import UnsafeUrl, log_refusal, passing_dns_failure
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -147,13 +147,6 @@ REASON_UNAVAILABLE = "unavailable"
 def reason_of(error: "DirectoryError") -> str:
     """O motivo estável de uma falha para quem chama: sem ficha no balde global é limite, o resto é indisponível."""
     return REASON_LIMITED if error.reason == "throttled" else REASON_UNAVAILABLE
-
-
-def _passing_dns_failure(cause: BaseException | None) -> bool:
-    """O DNS não respondeu agora (prazo, servidor fora). "Nome não existe" é da estação."""
-    if isinstance(cause, socket.gaierror):
-        return cause.errno == socket.EAI_AGAIN
-    return isinstance(cause, OSError)
 
 
 class DirectoryError(Exception):
@@ -682,7 +675,7 @@ class Directory:
         try:
             await self.stream_guard(url)
         except UnsafeUrl as error:
-            if _passing_dns_failure(error.__cause__):
+            if passing_dns_failure(error.__cause__):
                 raise DirectoryError("dns") from error
             log_refusal(error)
             return False

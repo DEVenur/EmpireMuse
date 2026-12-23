@@ -48,6 +48,18 @@ def test_the_file_keeps_its_mode_and_is_read_back_after_the_swap(path):
 
 
 @pytest.mark.regression
+def test_a_link_planted_at_the_temporary_name_is_not_followed(path, tmp_path):
+    storage = AtomicWriteStorage(path)
+    victim = tmp_path / "alheio"
+    victim.write_text("intacto")
+    os.symlink(victim, path + TEMP_SUFFIX)
+
+    storage.write({"a": 1})
+
+    assert victim.read_text() == "intacto" and storage.read() == {"a": 1} and not os.path.islink(path)
+
+
+@pytest.mark.regression
 def test_what_a_crash_left_behind_is_removed_on_open(path):
     with open(path + TEMP_SUFFIX, "w") as handle:
         handle.write("meio documento")

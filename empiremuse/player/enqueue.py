@@ -306,7 +306,9 @@ class EnqueueOps:
         """Quantas músicas a mais a pessoa pode ter esperando; ``None``: o DJ de verdade não tem teto."""
         if real_dj(ctx.standing):
             return None
-        return free_slots(ctx.player.queue, ctx.player.requests.items, ctx.actor.user_id)
+        return free_slots(
+            ctx.player.queue, ctx.player.requests.items, ctx.actor.user_id, looping=ctx.player.loop == "queue"
+        )
 
     def _capped(self, ctx: Ctx, order: Order) -> Optional[Refused]:
         """A pessoa já tem o teto de músicas esperando e este pedido traz uma nova."""

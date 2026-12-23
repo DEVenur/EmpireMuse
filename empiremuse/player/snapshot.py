@@ -317,7 +317,11 @@ def me_section(scene: Scene, member: Any, *, others_in_queue: bool, roles_known:
             "stop": stop,
             "queue": dj,
             "add": _add(scene, dj=dj, control=control),
-            "add_left": None if dj else free_slots(scene.player.queue, scene.player.requests.items, member.id),
+            "add_left": None
+            if dj
+            else free_slots(
+                scene.player.queue, scene.player.requests.items, member.id, looping=scene.player.loop == "queue"
+            ),
         },
         **(asking if requests or approval_on(scene.guild_data) else {}),
     }

@@ -25,6 +25,7 @@ from urllib.parse import urljoin, urlsplit
 
 from empiremuse.rules.playlists import is_public_address
 from empiremuse.rules.radio_stations import check_stream_url, safe_station_url_for_log
+from empiremuse.utils.url_guard import passing_dns_failure
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,7 @@ CONNECT_FAILED = "connect"
 TLS_FAILED = "tls"
 TIMEOUT = "timeout"
 BAD_RESPONSE = "response"
+DNS_UNAVAILABLE = "dns"  # o DNS não respondeu agora: não é falha da estação
 
 
 class StreamRefused(Exception):
@@ -117,7 +119,7 @@ async def _addresses(host: str, port: int, resolve: Resolve, public: PublicCheck
         UnicodeError,
         TimeoutError,
     ) as error:  # NXDOMAIN, rótulo inválido, DNS lento: recusa, nunca estoura para quem chama
-        raise StreamRefused(ADDRESS_REFUSED) from error
+        raise StreamRefused(DNS_UNAVAILABLE if passing_dns_failure(error) else ADDRESS_REFUSED) from error
     if not found or not all(public(address) for address in found):
         raise StreamRefused(ADDRESS_REFUSED)
     return found[:MAX_ADDRESSES]  # TODOS foram conferidos; só se tenta alguns (cada um custa 5 s de conexão)

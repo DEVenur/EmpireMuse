@@ -72,6 +72,13 @@ _SAVED_LINK_POOL = _DaemonPool(SAVED_LINK_THREADS, "saved-link-dns")
 Resolve = Callable[[str, int], Awaitable[Sequence[str]]]
 
 
+def passing_dns_failure(cause: BaseException | None) -> bool:
+    """O DNS não respondeu agora (prazo, servidor fora). "Nome não existe" é do nome."""
+    if isinstance(cause, socket.gaierror):
+        return cause.errno == socket.EAI_AGAIN
+    return isinstance(cause, OSError)
+
+
 class UnsafeUrl(Exception):
     """O link aponta (ou pode apontar) para fora da internet pública. ``host`` é só o nome do host, já em minúsculas."""
 

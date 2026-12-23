@@ -154,7 +154,7 @@ class RequestOps:
         limit = await songs_limit(ctx)
 
         def planned() -> Any:
-            room = free_slots(player.queue, book.items, user_id)
+            room = free_slots(player.queue, book.items, user_id, looping=player.loop == "queue")
             return plan(book.items, user_id, fresh, ctx.place.channel.voice_states, limit, room)
 
         if fresh and isinstance(refused := planned(), Refused):
@@ -169,7 +169,7 @@ class RequestOps:
             if isinstance(room := planned(), Refused):  # de novo: a lista pode ter mudado nas esperas
                 return room
             kept, wanted = room
-            slots = free_slots(player.queue, book.items, user_id)
+            slots = free_slots(player.queue, book.items, user_id, looping=player.loop == "queue")
             if len(wanted) == slots and len(fresh) > slots:
                 ctx.fields["cap"] = QUEUE_CAP_PER_PERSON
             ends = int((self.wall() + REQUEST_TTL_S) * 1000)
