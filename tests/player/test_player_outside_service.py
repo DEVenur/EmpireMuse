@@ -12,6 +12,7 @@ import pytest
 from disnake.errors import InteractionResponded
 from disnake.webhook.async_ import async_context
 
+from empiremuse.cogs.error_handler import ErrorHandler
 from empiremuse.cogs.music import Music
 from empiremuse.music_cog import radio_guard
 from empiremuse.music_cog.player_control import Reply, actor_of, refusal
@@ -463,3 +464,17 @@ async def test_explicit_zero_survives_a_skip_that_loses_quorum():
     result = await world.do.vote_skip(Actor(2, guild_id=1), announce=change_repeat)
     assert isinstance(result, Voted) and not result.passed
     assert world.player.current.info["extra"]["track_loops"] == 0
+
+
+@pytest.mark.regression
+async def test_refusal_after_public_player_defer_is_a_private_followup():
+    world = World(people=3, requester=1, dj_role={1})
+    inter = click(world, 1, disnake.ApplicationCommandInteraction)
+    await Reply(world.cog(Music), inter).wait()
+    inter.response.defer.assert_awaited_once_with(ephemeral=False)
+    inter.response.is_done = lambda: True
+    inter.followup = NS(send=AsyncMock())
+    await ErrorHandler.process_interaction_error(world.cog(ErrorHandler), inter, GenericError("Recusado"))
+    inter.edit_original_message.assert_not_awaited()
+    inter.delete_original_response.assert_awaited_once()
+    assert inter.followup.send.await_args.kwargs["ephemeral"] is True

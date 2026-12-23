@@ -92,7 +92,9 @@ class Reply:
         if isinstance(self.inter, disnake.MessageInteraction):
             await self.inter.response.defer()
         else:
-            await self.inter.response.defer(ephemeral=await self._hidden())
+            hidden = await self._hidden()
+            await self.inter.response.defer(ephemeral=hidden)
+            self.inter.player_deferred_publicly = not hidden
         self.deferred = True
 
     async def _hidden(self) -> bool:
