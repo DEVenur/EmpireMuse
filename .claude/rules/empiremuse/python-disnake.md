@@ -66,8 +66,8 @@ projeto**. Contexto: `docs/architecture.md`; bugs conhecidos: `docs/known-issues
 - Acesse dados só por `bot.get_data/update_data` (por bot) e `bot.get_global_data/update_global_data`
   (`empiremuse/utils/client.py` — `BotCore.get_data`/`BotCore.update_data`), que usam `empiremuse/utils/db.py`. Proibido instanciar `AsyncMongoClient` (PyMongo Async)/TinyMongo
   fora de `empiremuse/utils/db.py` ou abrir arquivos de `local_database/` direto.
-- Mudou o formato de um documento? Atualize o modelo em `empiremuse/utils/db.py` **e** incremente `ver`; a migração
-  (`update_values`) hoje descarta listas (KI-09) — cubra com teste.
+- Mudou o formato de um documento? Atualize o modelo em `empiremuse/utils/db.py` **e** incremente `ver`; cubra a migração
+  (`update_values`) com teste.
 - Mantenha a compatibilidade Mongo × TinyMongo: só operadores que os dois suportam (`$set`, `_id` em `str`).
 
 ## Textos e idioma
@@ -90,7 +90,7 @@ projeto**. Contexto: `docs/architecture.md`; bugs conhecidos: `docs/known-issues
   novo de `Music` entra num mixin de `music_cog/` (ou num módulo novo, listado nas bases de `Music`), nunca em `cogs/`; os mixins
   não usam `from __future__ import annotations` (ver `docs/architecture.md`, seção 3).
 - Configuração nova: chave em `DEFAULT_CONFIG` (`empiremuse/config_loader.py`), documentação em `.example.env` e
-  conversão de tipo na lista correspondente. Booleanos só em minúsculas (`true`/`false`) até a KI-06.
+  conversão de tipo na lista correspondente.
 - Não adicione dependência sem justificar; fixe a versão.
 
 ## Testes

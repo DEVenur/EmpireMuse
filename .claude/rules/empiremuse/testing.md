@@ -43,6 +43,6 @@ repetem localmente. **Pronto = CI verde.**
 
 ## Marcadores
 
-`smoke`, `critical` e `regression` (a serem criados na T2c). Use-os ao escrever testes novos.
+`smoke`, `critical` e `regression` (definidos no `pyproject.toml`). Use-os ao escrever testes novos.
 
 Revisão desta regra: 2027-01-24.

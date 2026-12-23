@@ -144,34 +144,28 @@ O desenvolvimento cooperativo de múltiplos agentes é coordenado através do ca
 - **Papel do MAESTRO (orquestrador)**: Planeja sprints, decompõe demandas, delega tarefas, valida entregas e arbitra conflitos técnicos. **O MAESTRO não escreve código produtivo.**
 - **Comunicação entre Agentes**:
   - Utilização de `maestri ask`, `maestri check` e notas compartilhadas do canvas.
-  - **Toda tarefa delegada termina obrigatoriamente com o envio do relatório completo ao MAESTRO** via:
-    ```bash
-    maestri ask "MAESTRO" "$(cat <<'FIM'
-    <relatório com arquivos criados/alterados, decisões e status>
-    FIM
-    )"
-    ```
-- **Roster de Agentes e Responsabilidades** (nomes exatos do canvas):
+  - **Toda tarefa delegada termina com um relatório a quem a enviou**, no formato que o papel do agente no Maestri define: `maestri ask "<quem enviou>" "~ <você> | <STATUS> | <ref> | <resumo>"`, com a mensagem escrita por extenso (uma mensagem montada com `$(cat ...)` não passa pela checagem do protocolo).
+- **Roster de Agentes e Responsabilidades** (a CLI e o modelo de cada agente ficam na nota `Team Roster` do canvas, que muda a cada versão de modelo):
 
-| Agente | Capacidade Principal | Responsabilidades Principais | Ferramenta · Modelo Atual (pode mudar) |
-| :--- | :--- | :--- | :--- |
-| **MAESTRO** | Orquestração e arbitragem | Planejamento, delegação, validação de etapas e aprovação final de commits. | Claude Code · Claude Opus 5.5 |
-| **Backend & Data Specialist** | Raciocínio arquitetural e backend | Regras de negócio, cogs, modelo do player, integração Lavalink, banco de dados e desempenho. | Claude Code |
-| **Frontend & UI/UX Specialist** | Design de UI e interação | Interface do Discord (embeds, botões, selects, modais, 15 skins) e página web/RPC (`empiremuse/web_app.py`). | Claude Code |
-| **QA & Test Engineer** | Qualidade e testes | Testes por risco (RED antes só para bug e regra pura; ver `testing.md`); **nunca altera código de produção**. | Claude Code |
-| **DevOps & Infrastructure Specialist** | Infraestrutura e dependências | Docker, CI, runtime, lint, dependências e lockfiles. | Antigravity · Claude Sonnet 5.5 |
-| **Cybersecurity Specialist** | Auditoria profunda e raciocínio crítico | Auditoria de segurança, validação de dados de entrada, proteção de segredos e supply chain (modo plano/leitura). | Antigravity · Claude Opus 5.5 |
-| **Second Opinion (Devil's Advocate) (fora do canvas atual)** | Pensamento divergente e revisão crítica | Revisão crítica de coerência, formulação de hipóteses divergentes e desempate de impasses (modo plano/leitura). | Antigravity · Gemini 3.8 Flash high |
-| **Assistente Operacional** | Execução mecânica rápida | Tarefas mecânicas repetitivas, geração de esqueletos, mocks, formatações em lote e configs. **Nunca recebe arquivos críticos de segurança/infra.** | Antigravity · Gemini 3.8 Flash |
-| **Git & Documentation Keeper** | Governança de documentação | Governança de documentação, `CHANGELOG.md`, ADRs, padronização de commits e branches. | Antigravity · Claude Sonnet 5.5 |
-| **DeepSearch** | Pesquisa técnica (somente leitura) | Pesquisa técnica, levantamento de documentação externa e referências (somente leitura). | Antigravity |
+| Agente | Capacidade Principal | Responsabilidades Principais |
+| :--- | :--- | :--- |
+| **MAESTRO** | Orquestração e arbitragem | Planejamento, delegação, validação de etapas e aprovação final de commits. |
+| **Backend & Data Specialist** | Raciocínio arquitetural e backend | Regras de negócio, cogs, modelo do player, integração Lavalink, banco de dados e desempenho. |
+| **Frontend & UI/UX Specialist** | Design de UI e interação | Interface do Discord (embeds, botões, selects, modais, 15 skins) e página web/RPC (`empiremuse/web_app.py`). |
+| **QA & Test Engineer** | Qualidade e testes | Testes por risco (RED antes só para bug e regra pura; ver `testing.md`); **nunca altera código de produção**. |
+| **DevOps & Infrastructure Specialist** | Infraestrutura e dependências | Docker, CI, runtime, lint, dependências e lockfiles. |
+| **Cybersecurity Specialist** | Auditoria profunda e raciocínio crítico | Auditoria de segurança, validação de dados de entrada, proteção de segredos e supply chain (modo plano/leitura). |
+| **Second Opinion (Devil's Advocate) (fora do canvas atual)** | Pensamento divergente e revisão crítica | Revisão crítica de coerência, formulação de hipóteses divergentes e desempate de impasses (modo plano/leitura). |
+| **Assistente Operacional** | Execução mecânica rápida | Tarefas mecânicas repetitivas, geração de esqueletos, mocks, formatações em lote e configs. **Nunca recebe arquivos críticos de segurança/infra.** |
+| **Git & Documentation Keeper** | Governança de documentação | Governança de documentação, `CHANGELOG.md`, ADRs, padronização de commits e branches. |
+| **DeepSearch** | Pesquisa técnica (somente leitura) | Pesquisa técnica, levantamento de documentação externa e referências (somente leitura). |
 
 - **Isolamento de Escopo e Padrão de Git Worktrees**:
   - Cada agente deve modificar **estritamente os arquivos atribuídos à sua tarefa**. Alterações em arquivos de outros agentes devem ser solicitadas no relatório.
   - **Árvore principal intocável**: Agentes autônomos e desenvolvedores **NUNCA** trocam de branch na árvore principal (a pasta do clone principal), que permanece permanentemente em `main`.
   - **Uso obrigatório de Worktrees**: Demandas que exijam branches de funcionalidades (`feat/*`), correções (`fix/*`), refatorações (`refactor/*`) ou trabalho paralelo devem operar exclusivamente em uma worktree dedicada sob `worktrees/` (criada a partir de `main`: `git worktree add worktrees/<nome-da-branch> -b <nome-da-branch> origin/main`). O diretório `worktrees/` é estritamente ignorado pelo git.
   - **Limpeza pós-merge**: Após a conclusão e merge do PR correspondente pelo MAESTRO, a worktree deve ser limpa a partir da raiz com `git worktree remove worktrees/<nome-da-branch>`, a branch local excluída com `git branch -d <nome-da-branch>` e as referências limpas com `git worktree prune`.
-- **Mediação e Prevenção de Loops**: Caso qualquer agente tente a mesma solução mais de duas vezes sem sucesso ou entre em loop, sua execução é interrompida imediatamente e o impasse é encaminhado para avaliação do **Devil's Advocate**.
+- **Mediação e Prevenção de Loops**: Caso qualquer agente tente a mesma solução mais de duas vezes sem sucesso ou entre em loop, sua execução é interrompida imediatamente e o impasse volta ao **MAESTRO**, que replaneja (pode pedir uma segunda opinião).
 
 ---
 
@@ -231,7 +225,7 @@ Uma funcionalidade, correção ou tarefa só é considerada **concluída** após
 ## 8. Segurança e Confidencialidade
 
 - **Segredos**: Nunca versione arquivos `.env`, `config.json`, bancos de dados locais (`local_database/`) ou credenciais reais. Variáveis novas devem ser adicionadas vazias e documentadas em `.example.env`.
-- **Backlog Privado de Vulnerabilidades**: O catálogo detalhado de vulnerabilidades conhecidas é mantido **estritamente em ambiente privado** (nota do canvas do Maestri: *"Segurança — backlog privado"*). Detalhes técnicos exploráveis **nunca** devem ser inseridos em arquivos públicos do repositório, issues ou discussões públicas.
+- **Backlog Privado de Vulnerabilidades**: O catálogo detalhado de vulnerabilidades conhecidas é mantido **estritamente em ambiente privado**, em `.local/security.md` da árvore principal do clone (fora do git, modo 600). As worktrees não recebem esse arquivo: leia e grave sempre a cópia da árvore principal e nunca o recrie dentro de uma worktree. Detalhes técnicos exploráveis **nunca** devem ser inseridos em arquivos públicos do repositório, issues ou discussões públicas.
 - **Relato Responsável**: Siga as diretrizes públicas estabelecidas em [`.github/SECURITY.md`](.github/SECURITY.md).
 
 ---
