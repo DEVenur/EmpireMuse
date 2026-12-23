@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 MAX_QUEUE_TECHNICAL = 2000
 UNDO_WINDOW_S = 30
+QUEUE_CAP_PER_PERSON = 5  # músicas de uma pessoa esperando a vez; o DJ de verdade não tem teto
 
 
 def queue_limit(option: int, *, owner: bool = False) -> int:
@@ -47,6 +48,13 @@ def arrange(
 def owns(track: Any, user_id: int) -> bool:
     """A música é da pessoa que a pediu; as sugestões do autoplay e da estação não são de ninguém."""
     return not track.autoplay and track.requester == user_id
+
+
+def free_slots(queue: Sequence[Any], requests: Sequence[Any], user_id: int) -> int:
+    """Quantas músicas a pessoa ainda pode pôr: o teto menos as dela na fila (a que toca não está nela) e nos pedidos que esperam o DJ."""
+    waiting = sum(owns(track, user_id) for track in queue)
+    asked = sum(len(request.tracks) for request in requests if request.user_id == user_id)
+    return max(0, QUEUE_CAP_PER_PERSON - waiting - asked)
 
 
 @dataclass(frozen=True)

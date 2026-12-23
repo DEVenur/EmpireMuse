@@ -92,7 +92,7 @@ async def _pr_checks(self, req):
 
     try:
         player = self.bot.music.players[message.guild.id]
-        await check_player_perm(message, self.bot, message.channel, guild_data=data)
+        await check_player_perm(message, self.bot, message.channel, guild_data=data, adding=True)
         drop_dj(message)  # quem promove é o ``enqueue``, quando a música entra
         control_of(self).preparing.mark(player, request_of(message))
         destroy_message = bool(req.destroy_message)

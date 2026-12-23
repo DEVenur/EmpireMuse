@@ -420,8 +420,9 @@ class PlaylistPlayTest(PlaylistCase):
 
         self.world.player.queue.clear()
         self.world.player.restrict_mode = True
-        assert body_of(play(hers, session=self.theirs))["error"]["details"] == {"reason": "restricted"}
+        assert body_of(play(hers, session=self.theirs))["added"] == 1  # o modo restrito não barra quem pede música
         self.world.player.restrict_mode = False
+        self.world.player.queue.clear()
         self.world.bot.config["QUEUE_MAX_ENTRIES"] = 0
         self.world.now += 60
         answers = [play(hers, session=self.theirs) for _ in range(4)]

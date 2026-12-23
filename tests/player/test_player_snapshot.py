@@ -84,7 +84,7 @@ async def test_me_can_says_what_the_service_answers(who, scene, restricted):
 
 
 @pytest.mark.parametrize(
-    ("restricted", "who", "add"), [(True, "nobody", "no"), (True, "named", "queue"), (False, "nobody", "queue")]
+    ("restricted", "who", "add"), [(True, "nobody", "queue"), (True, "named", "queue"), (False, "nobody", "queue")]
 )
 async def test_who_may_add_songs(restricted, who, add):
     assert me_of(world_as(who, restricted=restricted))["can"]["add"] == add

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from empiremuse.player.authority import Door, EndAction, Standing, control_power, end_door, radio_back, real_dj
 from empiremuse.player.call import Call, call_has_dj, read_standing
+from empiremuse.player.queue_rules import free_slots
 from empiremuse.player.requests import Request, visible_to
 from empiremuse.player.service import in_radio, nothing_on, track_id_of
 from empiremuse.player.votes import call_listeners, nothing_before
@@ -282,9 +283,10 @@ def _request(request: Request, scene: Scene) -> dict[str, Any]:
 
 
 def _add(scene: Scene, *, dj: bool, control: bool) -> str:
-    if not control:
-        return "no"
-    return "ask" if approval_on(scene.guild_data) and not dj else "queue"
+    """Quem está na call pede música, também no modo restrito. ``no``: só com a rádio ao vivo no ar, que quem não controla não para."""
+    if approval_on(scene.guild_data) and not dj:
+        return "ask"
+    return "no" if not control and scene.player.radio_mode is not None else "queue"
 
 
 def me_section(scene: Scene, member: Any, *, others_in_queue: bool, roles_known: bool = True) -> dict[str, Any]:
@@ -315,6 +317,7 @@ def me_section(scene: Scene, member: Any, *, others_in_queue: bool, roles_known:
             "stop": stop,
             "queue": dj,
             "add": _add(scene, dj=dj, control=control),
+            "add_left": None if dj else free_slots(scene.player.queue, scene.player.requests.items, member.id),
         },
         **(asking if requests or approval_on(scene.guild_data) else {}),
     }

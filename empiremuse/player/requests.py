@@ -17,7 +17,7 @@ from empiremuse.player.authority import real_dj
 from empiremuse.player.call import look, read_guild_data, read_standing, resolve_call
 from empiremuse.player.next_state import state_after
 from empiremuse.player.queue_ops import NOT_DJ, back_to_history, forget_history, refill, songs_limit
-from empiremuse.player.queue_rules import arrange
+from empiremuse.player.queue_rules import QUEUE_CAP_PER_PERSON, arrange, free_slots
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.rules.servers import approval_on
 from empiremuse.utils.user_ban import user_bans_of
@@ -65,10 +65,11 @@ def _song(track: Any) -> Hashable:
 
 
 def plan(
-    items: tuple[Request, ...], user_id: int, tracks: tuple[Any, ...], present: Container[int], limit: int
+    items: tuple[Request, ...], user_id: int, tracks: tuple[Any, ...], present: Container[int], limit: int, room: int
 ) -> Union[Refused, tuple[tuple[Request, ...], tuple[Any, ...]]]:
     """Os pedidos que ficam e as músicas de ``tracks`` que entram num novo de ``user_id``. O que a própria pessoa já pediu não conta de novo;
-    o dos outros não é dito a ela. ``limit``: quantas músicas os pedidos do player guardam juntos. Sem vaga, sai primeiro o pedido
+    o dos outros não é dito a ela. ``limit``: quantas músicas os pedidos do player guardam juntos. ``room``: quantas a
+    pessoa ainda pode ter esperando (``queue_rules.free_slots``). Sem vaga, sai primeiro o pedido
     mais antigo de quem não está na call (``present``)."""
     mine = [request for request in items if request.user_id == user_id]
     asked = {_song(track) for request in mine for track in request.tracks}
@@ -77,6 +78,9 @@ def plan(
         return Refused("unchanged", {"reason": "already_requested"})
     if len(mine) >= MAX_PER_PERSON:
         return Refused("queue_full", {"reason": "own_requests", "limit": MAX_PER_PERSON})
+    if room <= 0:
+        return Refused("queue_full", {"reason": "queue_cap", "limit": QUEUE_CAP_PER_PERSON})
+    wanted = wanted[:room]
     while len(items) >= MAX_PER_PLAYER or _songs(items) >= limit:
         away = next((request for request in items if request.user_id not in present), None)
         if away is None:
@@ -150,7 +154,8 @@ class RequestOps:
         limit = await songs_limit(ctx)
 
         def planned() -> Any:
-            return plan(book.items, user_id, fresh, ctx.place.channel.voice_states, limit)
+            room = free_slots(player.queue, book.items, user_id)
+            return plan(book.items, user_id, fresh, ctx.place.channel.voice_states, limit, room)
 
         if fresh and isinstance(refused := planned(), Refused):
             return refused
@@ -164,6 +169,9 @@ class RequestOps:
             if isinstance(room := planned(), Refused):  # de novo: a lista pode ter mudado nas esperas
                 return room
             kept, wanted = room
+            slots = free_slots(player.queue, book.items, user_id)
+            if len(wanted) == slots and len(fresh) > slots:
+                ctx.fields["cap"] = QUEUE_CAP_PER_PERSON
             ends = int((self.wall() + REQUEST_TTL_S) * 1000)
             request = Request(secrets.token_urlsafe(12), user_id, wanted, self.now() + REQUEST_TTL_S, ends)
             ctx.fields.update(

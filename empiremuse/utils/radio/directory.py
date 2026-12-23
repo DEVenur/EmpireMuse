@@ -43,10 +43,12 @@ from empiremuse.rules.radio_geo import (
     valid_coordinates,
 )
 from empiremuse.rules.radio_stations import Station, check_search_term, check_station, valid_mirror, valid_uuid
+from empiremuse.rules.text import external_text, stored_text
 from empiremuse.utils.radio.locations import LocNode
 from empiremuse.utils.radio.logo import LogoResult, LogoService
 from empiremuse.utils.server_playlists_fetch import PinnedResolver
 from empiremuse.utils.turns import TokenBucket
+from empiremuse.utils.url_guard import UnsafeUrl, log_refusal
 from empiremuse.version import image_version
 
 logger = logging.getLogger(__name__)
@@ -76,6 +78,14 @@ REGION_POLL_S = 0.25
 REGION_MAX_ITEMS = 400  # itens de uma resposta que se examinam (o corpo já é limitado a 256 KiB)
 FAVICON_MEMORY = 4096  # estações cujo logo o diretório lembra (as de buscas recentes e as já vistas)
 FAVICON_TTL_S = 3600
+POPULAR_LIMIT = 40  # estações pedidas por país para a prateleira "Rádios ao vivo"
+SHELF_CACHE_SIZE = 64  # países
+DETAILS_CACHE_SIZE = 2048  # favoritas cujo país e logo a prateleira lembra
+SHELF_TTL_S = 1800
+SHELF_RETRY_S = 60  # uma leitura que falhou não se repete antes disto
+POPULAR_WAIT_S = 3.0  # quanto um pedido espera pela leitura das em alta; ela segue e enche o cache
+TAG_LIMIT = 30
+PLACE_LIMIT = 40
 GEO_SLACK = 1.05  # a distância devolvida pelo diretório é conferida contra o raio com esta folga
 
 Fetcher = Callable[[str, str, dict[str, str]], Awaitable[Any]]
@@ -116,6 +126,18 @@ class SearchResult(NamedTuple):
 
     stations: list[Station]
     reason: str | None = None
+
+
+class Popular(NamedTuple):
+    """Uma estação em alta de um país, com o gênero (a primeira etiqueta) e o lugar já tratados."""
+
+    station: Station
+    genre: str | None
+    place: str | None
+
+
+def _label(value: object, limit: int) -> str | None:
+    return external_text(value, limit, markdown=False) or None
 
 
 REASON_LIMITED = "limited"
@@ -228,7 +250,11 @@ class Directory:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         state_index: StateIndex | None = None,
         logos: LogoService | None = None,
+        stream_guard: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
+        self.stream_guard = (
+            stream_guard  # confere o endereço que vai tocar (``url_guard``); o relay confere de novo ao conectar
+        )
         self._sleep = sleep
         self.state_index = state_index  # o resolvedor de estado do local (``LocationTree.state_index``); sem ele o filtro por estado não roda
         self._fetch = fetcher or AiohttpJsonFetcher()
@@ -246,6 +272,11 @@ class Directory:
             maxsize=FAVICON_MEMORY, ttl=FAVICON_TTL_S, timer=clock
         )  # uuid -> URL do logo, já limpa
         self.logos = logos or LogoService(self)
+        self._popular: TTLCache = TTLCache(maxsize=SHELF_CACHE_SIZE, ttl=SHELF_TTL_S, timer=clock)
+        self._popular_failed: TTLCache = TTLCache(maxsize=SHELF_CACHE_SIZE, ttl=SHELF_RETRY_S, timer=clock)
+        self._popular_reads: dict[str, asyncio.Task[tuple[Popular, ...]]] = {}  # uma leitura por país de cada vez
+        self._details: TTLCache = TTLCache(maxsize=DETAILS_CACHE_SIZE, ttl=SHELF_TTL_S, timer=clock)
+        self._details_failed: TTLCache = TTLCache(maxsize=DETAILS_CACHE_SIZE, ttl=SHELF_RETRY_S, timer=clock)
 
     # ------------------------------------------------------------------ espelhos e requisição
 
@@ -308,17 +339,17 @@ class Directory:
         if station.favicon:
             self._favicons[station.uuid] = station.favicon
 
-    def _stations(self, payload: Any) -> list[Station]:
+    def _stations(self, payload: Any, limit: int = SEARCH_LIMIT) -> list[Station]:
         """Os itens aceitos de uma lista; o que não é lista ou não passa em ``check_station`` é descartado em silêncio."""
         if not isinstance(payload, list):
             return []
         found: list[Station] = []
-        for item in payload[: SEARCH_LIMIT * 2]:
+        for item in payload[: limit * 2]:
             station = check_station(item)
             if not isinstance(station, RuleError):
                 self._remember(station)
                 found.append(station)
-            if len(found) >= SEARCH_LIMIT:
+            if len(found) >= limit:
                 break
         return found
 
@@ -524,7 +555,66 @@ class Directory:
         if not wanted:
             return {}
         payload = await self._get("/json/stations/byuuid", {"uuids": ",".join(wanted)}, reserve=reserve)  # type: ignore[arg-type]
-        return {station.uuid: station for station in self._stations(payload)}
+        return {station.uuid: station for station in self._stations(payload, BYUUIDS_MAX)}
+
+    # ------------------------------------------------------------------ prateleira "Rádios ao vivo"
+
+    async def popular(self, country: str) -> tuple[Popular, ...]:
+        """As estações mais tocadas do país, guardadas por 30 min (a falha, por 1 min). Quem acha no cache não espera ninguém; a leitura é uma por
+        país de cada vez e quem chega espera no máximo ``POPULAR_WAIT_S``. Qualquer falha é lista vazia."""
+        if (cached := self._popular.get(country)) is not None:
+            return cached
+        if country in self._popular_failed:
+            return ()
+        if (reading := self._popular_reads.get(country)) is None:
+            reading = self._popular_reads[country] = asyncio.get_running_loop().create_task(self._read_popular(country))
+            reading.add_done_callback(lambda _: self._popular_reads.pop(country, None))
+        try:
+            return await asyncio.wait_for(asyncio.shield(reading), POPULAR_WAIT_S)
+        except TimeoutError:
+            return ()
+
+    async def _read_popular(self, country: str) -> tuple[Popular, ...]:
+        """UMA consulta; as que o diretório dá como fora do ar e os nomes repetidos ficam de fora."""
+        payload = await self._get(
+            "/json/stations/search",
+            {
+                "countrycode": country,
+                "hidebroken": "true",
+                "order": "clickcount",
+                "reverse": "true",
+                "limit": str(POPULAR_LIMIT),
+            },
+            reserve=SEARCH_RESERVE,
+        )
+        if not isinstance(payload, list):
+            self._popular_failed[country] = True
+            return ()
+        found: dict[str, Popular] = {}
+        for item in payload[:POPULAR_LIMIT]:
+            station = check_station(item)
+            if isinstance(station, RuleError) or _check_ok(item.get("lastcheckok")) is False:
+                continue
+            self._remember(station)
+            tags = item.get("tags")
+            genre = _label(tags.split(",")[0], TAG_LIMIT) if isinstance(tags, str) else None
+            place = _label(item.get("state"), PLACE_LIMIT) or stored_text(station.country, PLACE_LIMIT, markdown=False)
+            found.setdefault(station.name.casefold(), Popular(station, genre, place or None))
+        self._popular[country] = tuple(found.values())
+        return self._popular[country]
+
+    async def details(self, uuids: Iterable[str]) -> dict[str, Station]:
+        """As estações das favoritas (país e logo): só as que não estão na memória, numa consulta só (até ``BYUUIDS_MAX``)."""
+        wanted = list(dict.fromkeys(uuids))
+        missing = [u for u in wanted if u not in self._details and u not in self._details_failed][:BYUUIDS_MAX]
+        if missing:
+            found = await self.by_uuids(missing)
+            for uuid in missing:
+                if found:
+                    self._details[uuid] = found.get(uuid)
+                else:  # falha ou nenhuma existe: tenta de novo depois
+                    self._details_failed[uuid] = True
+        return {u: station for u in wanted if (station := self._details.get(u)) is not None}
 
     # ------------------------------------------------------------------ logo (painel)
 
@@ -569,4 +659,12 @@ class Directory:
                 "country": base.country,
             }
         )
-        return None if isinstance(checked, RuleError) else checked
+        if isinstance(checked, RuleError):
+            return None
+        if self.stream_guard is not None:
+            try:
+                await self.stream_guard(checked.url_resolved)
+            except UnsafeUrl as error:
+                log_refusal(error)
+                return None
+        return checked

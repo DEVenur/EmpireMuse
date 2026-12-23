@@ -65,6 +65,8 @@ END_TABLE = {
 def test_each_door_of_core_4b_by_actor_restricted_or_not(who, restricted):
     standing = ACTORS[who]._replace(restricted=restricted)
     skip, back, stop_shared, stop_alone, jump = END_TABLE[who]
+    if restricted and who == "requester":
+        stop_alone = Door.VOTE  # no modo restrito parar é do DJ; pular a própria música segue direto
     assert end_door(EndAction.SKIP, standing, others_in_queue=True) is skip
     assert end_door(EndAction.BACK, standing, others_in_queue=False) is back
     assert end_door(EndAction.STOP, standing, others_in_queue=True) is stop_shared

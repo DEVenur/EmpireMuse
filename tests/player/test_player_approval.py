@@ -123,9 +123,9 @@ async def test_only_a_real_dj_skips_the_approval_and_approves(who):
         assert result.fields["placed"] == "request" and decided == NOT_DJ and queue_of(world) == "abcd"
 
 
-async def test_restricted_mode_and_replace_are_refused_as_before():
+async def test_restricted_mode_asks_the_dj_and_replace_is_still_refused():
     world = call(restrict_mode=True)
-    assert kind(await world.do.enqueue(ME, new())) == "refused:forbidden:restricted" and pending(world) == []
+    assert (await world.do.enqueue(ME, new())).fields["placed"] == "request" and len(pending(world)) == 1
     world = call()
     replace = await world.do.enqueue(ME, new(), replace=True, expected_queue=world.player.queue.version)
     assert kind(replace) == NOT_DJ and pending(world) == []

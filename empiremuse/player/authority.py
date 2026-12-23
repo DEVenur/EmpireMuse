@@ -82,7 +82,8 @@ def end_door(action: EndAction, standing: Standing, *, others_in_queue: bool) ->
         return Door.FORBID
     if standing.requester and action is EndAction.SKIP:
         return Door.DIRECT
-    if standing.requester and action is EndAction.STOP and not others_in_queue:
+    # no modo restrito parar é do DJ: quem pediu a música não é o bastante, e a votação continua aberta
+    if standing.requester and action is EndAction.STOP and not (others_in_queue or standing.restricted):
         return Door.DIRECT
     return Door.VOTE
 

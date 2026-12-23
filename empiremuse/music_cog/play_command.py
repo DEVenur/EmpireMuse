@@ -395,7 +395,7 @@ class PlayCommandMixin(PlayMenusMixin, PlayResolveMixin, PlayEnqueueMixin):
 
         can_send_message(channel, bot.user)
 
-        await check_player_perm(inter=inter, bot=bot, channel=channel, guild_data=guild_data)
+        await check_player_perm(inter=inter, bot=bot, channel=channel, guild_data=guild_data, adding=True)
 
         if not guild.voice_client and not check_channel_limit(guild.me, author.voice.channel):
             raise GenericError(f"**O canal {author.voice.channel.mention} está lotado!**")

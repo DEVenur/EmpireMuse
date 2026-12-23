@@ -20,6 +20,7 @@ from empiremuse.rules.limits import (
     MAX_DJ_ROLES,
     VOLUMES,
 )
+from empiremuse.panel.services.player import apply_restrict_mode
 from empiremuse.rules.rpc import TOKEN_LENGTH, generate_rpc_token
 from empiremuse.rules.servers import SettingError
 from empiremuse.rules.skins import jukebox_skin, saved_player_skins
@@ -206,6 +207,10 @@ class PlayerSettings(disnake.ui.View):
         if changes:  # só os campos que o usuário mexeu: o resto pode ter sido alterado por outro admin ou pelo painel
             await self.bot.pool.servers.patch(self.ctx.guild_id, "settings", changes)
             self._initial = now
+
+        if "enable_restrict_mode" in changes:
+            players = (bot.music.players.get(self.ctx.guild_id) for bot in self.bot.pool.get_all_bots())
+            apply_restrict_mode([p for p in players if p is not None], changes["enable_restrict_mode"])
 
         try:
             player: LavalinkPlayer = self.bot.music.players[self.ctx.guild_id]

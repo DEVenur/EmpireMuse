@@ -42,7 +42,11 @@ UNCHANGED = {
     "dj_limit": "player.control.dj_limit",
     "already_requested": "player.requests.already",
 }
-NO_ROOM = {"own_requests": "player.requests.own_limit", "requests": "player.requests.limit"}
+NO_ROOM = {
+    "own_requests": "player.requests.own_limit",
+    "requests": "player.requests.limit",
+    "queue_cap": "player.queue.cap",
+}
 SIMPLE = {
     "no_free_bot": "player.there_are_no_bots_available",
     "not_seekable": "playback.seek.livestream",
@@ -129,7 +133,9 @@ def placement_note(tr: Translate, done: Done, player: Any, *, asked: bool = Fals
         notes.append(tr("player.control.already_queued"))
     elif asked and done.fields["placed"] == "queue" and player.current is not None:
         notes.append(tr("player.control.placed_at_end"))
-    if done.fields["skipped"]:
+    if "cap" in done.fields:
+        notes.append(tr("player.control.queue_cap", count=done.fields["added"], limit=done.fields["cap"]))
+    elif done.fields["skipped"]:
         notes.append(tr("player.control.queue_skipped", count=done.fields["skipped"]))
     return "".join(f"\n-# {note}" for note in notes)
 

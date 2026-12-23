@@ -61,15 +61,13 @@ async def test_only_a_real_dj_plays_now_or_picks_the_place(place, placed, queue,
     world = queue_world(who, restrict_mode=restricted)
     before = set(world.player.dj)
     result = await world.do.enqueue(ME, new(), **place)
-    if restricted and who in ("requester", "nobody"):  # quem já é DJ da sessão continua pedindo, no fim da fila
-        assert kind(result) == "refused:forbidden:restricted" and queue_of(world) == "abcd"
-        return
     if who not in REAL:
         placed, queue, playing = "queue", "abcdx", "atual"
     assert result.fields["placed"] == placed and queue_of(world) == queue
     assert world.player.current.unique_id == playing == result.track_id
     assert result.queue_version == world.player.queue.version and not world.player.votes.ballots
-    assert world.player.dj == before | ({1} if who in ("nobody", "requester") else set())
+    promoted = who in ("nobody", "requester") and not restricted  # no modo restrito pedir não promove ninguém
+    assert world.player.dj == before | ({1} if promoted else set())
 
 
 @pytest.mark.parametrize("who", ["real_dj", "nobody"])
@@ -348,11 +346,10 @@ async def test_every_door_refuses_the_song_after_the_technical_ceiling(door):
 
 
 @pytest.mark.parametrize("door", list(DOORS))
-async def test_every_door_refuses_a_restricted_player(door):
+async def test_every_door_takes_a_song_on_a_restricted_player(door):
     world = queue_world("nobody", restrict_mode=True)
-    with pytest.raises(GenericError):
-        await DOORS[door][0](world)
-    assert queue_of(world) == "abcd"
+    await DOORS[door][0](world)
+    assert (world.player.current.unique_id, queue_of(world)) == PLACES["end"] and world.player.dj == set()
 
 
 async def embed_button(world, control, uid, clicked=None):
