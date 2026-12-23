@@ -913,7 +913,7 @@
         },
         {
             "name": "URL do painel externo",
-            "description": "URL pública https do painel externo. Preencher qualquer EXTERNAL_PANEL_* liga o modo externo e exige todas as obrigatórias; vazias, vale o painel do bot.",
+            "description": "URL pública https do painel externo. Preencher qualquer EXTERNAL_PANEL_* liga o modo externo e exige todas as obrigatórias, além de RUN_RPC_SERVER=true (sem ele o bot sobe, mas a API não); vazias, vale o painel do bot.",
             "env_variable": "EXTERNAL_PANEL_URL",
             "default_value": "",
             "user_viewable": true,
