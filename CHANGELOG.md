@@ -8,6 +8,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Adicionado
+- Tela Início, "Rádios ao vivo" (T-1229): `GET /api/v1/player/radios`, no painel e na Activity, também fora de uma call, traz as favoritas do servidor, as estrelas da pessoa e as estações em alta do país do servidor, com o que ela pode fazer agora (`play` e `reason`). `radio_play` aceita também `rb:<uuid>` (as em alta), e `/player/covers/s/<uuid>` serve o logo.
 - Activity (T-1214): ao abrir o player em uma call de voz, um bot livre tenta entrar sem tocar música. Se já houver um player no servidor, ele fica onde está.
 - Playlists pessoais (T-1212): descrição opcional de até 160 caracteres na criação, edição, leitura, cópia e exportação.
 - API para painéis externos, silenciar (T-1211): a ação `volume` aceita `0`, que silencia o som na call, com a mesma regra de DJ do volume; de 1 a 4 e acima de 150 continuam recusados. O comando `/volume` segue de 5 a 150.

@@ -416,3 +416,15 @@ async def test_a_deafened_person_opens_no_vote(monkeypatch):
     world.members[10] = deaf = member(10, world.channel, deaf=True)
     world.channel.members[0] = deaf
     assert await by_service(world) == "refused:forbidden:not_eligible" and player.radio_vote is None
+
+
+@pytest.mark.parametrize(
+    ("who", "restrict", "expected"),
+    [("staff", False, ("yes", None)), ("nobody", False, ("vote", None)), ("nobody", True, ("no", "restricted"))],
+)
+async def test_radio_access_says_what_radio_play_would_do_without_doing_it(monkeypatch, who, restrict, expected):
+    world, player = radio_world(monkeypatch, who=who, restrict=restrict)
+
+    world.radio.hub.premium.get = world.radio.hub.premium.fresh
+    assert await world.pool.player_control.radio_access(ME) == expected
+    assert player.radio_mode is None and player.radio_vote is None

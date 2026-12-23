@@ -21,6 +21,7 @@ PLAYER_ACTIONS_BURST, PLAYER_ACTIONS_WINDOW_S = (
 )  # 120 por minuto, no máximo 20 seguidas (o volume arrastado conta)
 PLAYER_QUEUE_PER_MINUTE = 20
 PLAYER_RADIO_PER_MINUTE = 10
+PLAYER_RADIOS_PER_MINUTE = 30  # a prateleira de rádios da tela Início
 PLAYER_ENGINES_PER_MINUTE = 30
 PLAYER_SEARCH_PER_MINUTE = 15
 PLAYER_RESOLVE_PER_MINUTE = 15
@@ -75,6 +76,7 @@ class ApiLimits:
         self.player_queue = RateLimiter(PLAYER_QUEUE_PER_MINUTE, clock=clock)
         # tocar rádio não passa pelo ``control_lock`` nem pela vaga de uma ação por pessoa: além do balde das ações, tem o próprio
         self.player_radio = RateLimiter(PLAYER_RADIO_PER_MINUTE, clock=clock)
+        self.player_radios = RateLimiter(PLAYER_RADIOS_PER_MINUTE, clock=clock)
         self.player_engines = RateLimiter(PLAYER_ENGINES_PER_MINUTE, clock=clock)
         self.player_search = RateLimiter(PLAYER_SEARCH_PER_MINUTE, clock=clock)
         self.player_resolve = RateLimiter(PLAYER_RESOLVE_PER_MINUTE, clock=clock)

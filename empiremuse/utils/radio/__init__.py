@@ -29,6 +29,7 @@ from empiremuse.utils.radio.service import RadioService
 from empiremuse.utils.radio.setup import RadioSetup
 from empiremuse.utils.radio.stations import StationStore
 from empiremuse.utils.radio.store import RadioStore
+from empiremuse.utils.url_guard import ensure_public_url
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotPool
@@ -83,7 +84,7 @@ class RadioHub:
         self.setup = RadioSetup(self, pool)  # configurar e redefinir: o Discord e o painel web chamam esta mesma porta
         self.locations = load_locations()  # Região → país → estado → cidade (R4); ``None`` = filtro desligado
         self.directory = Directory(
-            state_index=self.locations.state_index if self.locations else None
+            state_index=self.locations.state_index if self.locations else None, stream_guard=ensure_public_url
         )  # Radio Browser (R3): busca, uuid -> estação, local, limites e cache
         self.user_favorites = UserRadioFavorites(pool, self)
         self.relay = RadioRelay(
