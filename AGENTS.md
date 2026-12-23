@@ -225,7 +225,7 @@ Uma funcionalidade, correção ou tarefa só é considerada **concluída** após
 ## 8. Segurança e Confidencialidade
 
 - **Segredos**: Nunca versione arquivos `.env`, `config.json`, bancos de dados locais (`local_database/`) ou credenciais reais. Variáveis novas devem ser adicionadas vazias e documentadas em `.example.env`.
-- **Backlog Privado de Vulnerabilidades**: O catálogo detalhado de vulnerabilidades conhecidas é mantido **estritamente em ambiente privado**, em `.local/security.md` (fora do git, modo 600). Detalhes técnicos exploráveis **nunca** devem ser inseridos em arquivos públicos do repositório, issues ou discussões públicas.
+- **Backlog Privado de Vulnerabilidades**: O catálogo detalhado de vulnerabilidades conhecidas é mantido **estritamente em ambiente privado**, em `.local/security.md` da árvore principal do clone (fora do git, modo 600). As worktrees não recebem esse arquivo: leia e grave sempre a cópia da árvore principal e nunca o recrie dentro de uma worktree. Detalhes técnicos exploráveis **nunca** devem ser inseridos em arquivos públicos do repositório, issues ou discussões públicas.
 - **Relato Responsável**: Siga as diretrizes públicas estabelecidas em [`.github/SECURITY.md`](.github/SECURITY.md).
 
 ---
