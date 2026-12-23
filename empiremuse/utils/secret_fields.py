@@ -77,9 +77,15 @@ def field_aad(collection: str, db_name: str, doc_id: object, path: Path) -> byte
     return associated_data(f"{collection}.{db_name}", doc_id, "\0".join(path))
 
 
-def _label(path: Path) -> str:
-    """O nome do campo para o log: nunca a chave do mapa (o e-mail da conta do YouTube)."""
-    return path[0] if path[0] == YOUTUBE_MAP else ".".join(path)
+def log_label(path: Path) -> str:
+    """O nome do campo para o log, sempre um literal fixo: nada do caminho (a chave do mapa do YouTube é o e-mail da conta) vai ao log."""
+    if path[0] == YOUTUBE_MAP:
+        return "refresh_tokens"
+    if path == ("token",):
+        return "token"
+    if path == ("lastfm", "sessionkey"):
+        return "lastfm.sessionkey"
+    return "outro campo"
 
 
 class UnreadableSecret(str):
@@ -136,7 +142,7 @@ class SecretCodec:
                 return value  # legado em texto puro: vale até ser regravado (cifrado)
             logger.warning(
                 "Token em texto puro fora de um banco legado (campo %s): tratado como ausente e nunca cifrado.",
-                _label(path),
+                log_label(path),
             )
             return UnreadableSecret(
                 value
@@ -146,7 +152,7 @@ class SecretCodec:
         except DecryptFailed as error:
             logger.warning(
                 "Token guardado não decifrado (campo %s, motivo %s): tratado como ausente e mantido no banco como está.",
-                _label(path),
+                log_label(path),
                 error.reason,
             )
             return UnreadableSecret(value)
@@ -176,7 +182,7 @@ class SecretCodec:
         if not self.cipher.available:
             logger.error(
                 "Token não guardado (campo %s): EMPIREMUSE_DATA_KEY não configurada; texto puro nunca vai ao banco.",
-                _label(path),
+                log_label(path),
             )
             raise DataKeyMissing("EMPIREMUSE_DATA_KEY não configurada")
         return self.cipher.encrypt(value, field_aad(collection, db_name, doc_id, path))

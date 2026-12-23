@@ -36,6 +36,7 @@ from empiremuse.utils.secret_fields import (
     YOUTUBE_SCOPE,
     field_aad,
     get_path,
+    log_label,
     secret_paths,
 )
 from empiremuse.utils.secret_store import MARKER_DOC_ID as MARKER_ID
@@ -80,10 +81,6 @@ def _values(scope: tuple[str, str], doc: Optional[dict]) -> list[tuple[str, tupl
         if isinstance(value, str) and value:
             found.append((id_, path, value))
     return found
-
-
-def _label(path: tuple[str, ...]) -> str:
-    return YOUTUBE_MAP if path[0] == YOUTUBE_MAP else ".".join(path)
 
 
 # --- marca de migração ---------------------------------------------------------------------------------------------------------------
@@ -202,7 +199,7 @@ async def unreadable_counts(store: SecretStore, cipher: DataCipher) -> Counter[s
         try:
             cipher.decrypt(value, field_aad(*scope, id_, path))
         except DecryptFailed:
-            counts[f"{_label(path)} (não confere, na amostra)"] += 1
+            counts[f"{log_label(path)} (não confere, na amostra)"] += 1
     return +counts  # só os positivos
 
 
