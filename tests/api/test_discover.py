@@ -1,6 +1,7 @@
 """``/discover/...`` (contrato do player, I8 e I8b): o número nunca sai, os ``refs`` das listas não tiram os da busca e são de quem pediu, e o
 apagamento de dados os leva (PT-33, PT-35)."""
 
+import asyncio
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
@@ -16,7 +17,7 @@ from empiremuse.utils.db import LocalDatabase
 from empiremuse.utils.deezer_gate import REST_S, DeezerDown, DeezerGate
 from empiremuse.utils.radio.lastfm_feed import LastFmUnavailable
 from empiremuse.utils.track_counts import hidden_target
-from empiremuse.utils.url_guard import UnsafeUrl
+from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url
 from tests.api.support import ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, load_spec
 from tests.support.live_world import LiveWorld, tune
@@ -98,6 +99,26 @@ class DiscoverListsTest(DiscoverCase):
     async def guard_url(self, url, **_):
         if "interno." in url:
             raise UnsafeUrl("interno")
+
+    @pytest.mark.regression
+    def test_top_reaproveita_so_dns_aprovado_por_um_minuto(self):
+        self.count(*range(15, 26))
+        replies = iter([["93.184.215.14"], ["127.0.0.1"], ["93.184.215.14"]])
+
+        def lookup(host, port):
+            answer = asyncio.get_running_loop().create_future()
+            answer.set_result(next(replies))
+            return answer
+
+        guard = AsyncMock(wraps=ensure_public_url)
+        with patch.multiple(self.ctx.player_search, _guard=guard, _saved_lookup=lookup):
+            assert len(self.items("top")) == 11
+            self.clock.advance(59)
+            assert len(self.items("top")) == 11
+            assert guard.await_count == 2
+            self.clock.advance(1)
+            assert self.items("top") == []
+            assert len(self.items("top")) == 11
 
     def test_as_mais_tocadas_saem_na_ordem_sem_o_numero_e_tocam_pelo_ref(self):
         self.count(*[15] * 10, 47, 14)

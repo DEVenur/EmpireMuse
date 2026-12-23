@@ -1400,6 +1400,7 @@
   "jukebox.select.server.description_none": "Gêneros prontos para tocar na sua call.",
   "jukebox.select.server.description_one": "Gêneros prontos e a estação deste servidor.",
   "jukebox.select.server.description_other": "Gêneros prontos e as {count} estações deste servidor.",
+  "jukebox.station.picker.empty": "Sem faixas agora",
   "jukebox.station.picker.title": "🎙️ Escolha uma estação do servidor ou um gênero pronto.",
   "jukebox.station.picker.placeholder": "Escolha uma estação",
   "jukebox.station.picker.back": "Voltar",

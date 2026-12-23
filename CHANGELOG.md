@@ -7,6 +7,27 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+- Jukebox: sem player na call, uma carga de estação que falha ou vem vazia também impõe a espera curta antes da próxima tentativa.
+- Apagamento de dados: se o desligamento corta um apagamento, ele é refeito na subida seguinte; com sessões no MongoDB, depois do login dos bots, e a pendência fica enquanto um bot não subir.
+- Apagamento de dados: a pendência só sai quando todos os passos terminaram em todos os bots; um apagamento parcial (ao vivo ou retomado) guarda exatamente os passos que faltam e a subida seguinte refaz só eles, um pedido novo recomeça a pendência inteira, a espera pelo login dos bots tem prazo e uma pendência parcial nunca é desistida.
+- Apagamento de dados: o desligamento durante a leitura da pendência não deixa a retomada apagar; uma falha ao ler o perfil para a segunda passada não devolve à pendência um passo já apagado e conferido; a subida conta mesmo com um bot fora quando falta outro passo; uma pendência que não pode ser gravada nunca deixa no lugar uma mais estreita (o pedido novo sem a pendência inteira gravada não apaga nada e pede para tentar mais tarde).
+- Apagamento de dados: o pedido recusado porque a pendência não pôde ser gravada não marca a pessoa como apagada e devolve a vaga do limite global, com a falha no log como erro; uma pendência terminada que não pôde ser removida fica marcada como terminada e a subida seguinte só a remove, sem refazer o apagamento.
+- Apagamento de dados: a pendência é atualizada a cada passo conferido, antes da espera seguinte; uma queda no meio não faz a subida seguinte apagar de novo o que a pessoa recriou.
+- Jukebox: a espera depois de uma estação vazia mantém o seletor de "Rádios do Servidor" aberto para tentar de novo.
+- Servidor web: um upgrade de WebSocket recusado também fecha a conexão.
+- Encerramento: o conjunto dos serviços tem um teto, para que as gravações finais sempre tenham prazo.
+- Servidor web: as rotas existentes também respondem uma requisição por conexão no listener público (WebSockets seguem abertos).
+- Player ao vivo: todas as abas recusadas de uma pessoa recebem o aviso, mesmo quando são muitas de uma vez.
+- Player: se a resposta pública já não existe, a recusa privada é enviada assim mesmo.
+- Encerramento: o gravador de sessões do painel é encerrado mesmo quando o prazo da etapa vence.
+- Rádio ao vivo: a troca de estação aplica o volume também no servidor de música.
+- API do painel: o bot tenta revogar também os tokens de logins concluídos durante o encerramento.
+- Encerramento: cada etapa tem prazo próprio para que um atraso não impeça o fechamento dos bots, das capas e do Lavalink.
+- Encerramento: o bot espera os apagamentos em andamento e salva as sessões de reprodução antes de desconectar.
+- Player ao vivo: avisos de abas com sessão inválida e de abas com identificador repetido têm filas separadas, com um aviso por aba.
+- Player: se a preparação da mensagem ou da conversa falhar, o pedido libera o player ocioso que criou.
+
 ### Adicionado
 - Tela Início, "Rádios ao vivo" (T-1229): `GET /api/v1/player/radios`, no painel e na Activity, também fora de uma call, traz as favoritas do servidor, as estrelas da pessoa e as estações em alta do país do servidor, com o que ela pode fazer agora (`play` e `reason`). `radio_play` aceita também `rb:<uuid>` (as em alta), e `/player/covers/s/<uuid>` serve o logo.
 - Activity (T-1214): ao abrir o player em uma call de voz, um bot livre tenta entrar sem tocar música. Se já houver um player no servidor, ele fica onde está.
@@ -107,6 +128,20 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Ajuda por prefixo (T-1223): um subcomando inválido gera um aviso em vez de exibir a ajuda do último comando válido.
+- Jukebox (T-1223): o bot confere as faixas da estação e reconfirma a permissão de DJ antes de entrar na call.
+- Jukebox (T-1223): a lista indica estações sem faixas assim que identifica uma fonte vazia.
+- Rádio (T-1223): a retomada preserva alterações no autoplay feitas durante a conexão.
+- Servidor web (T-1223): o listener público encerra a conexão HTTP após responder a uma rota inexistente para evitar que pedidos em sequência atrasem outros clientes.
+- Descobrir (T-1223): a lista das mais tocadas reaproveita por até um minuto o DNS aprovado de cada site e reconfere os IPs a cada pedido.
+- Player (T-1223, T-961): só quem usou o comando vê a recusa após uma espera. As confirmações públicas continuam no canal.
+- Testes (T-1223): a inicialização do pool no teste de comandos do dono não interfere mais nos testes de logs.
+- Player (T-1220): se a criação por comando falhar, o bot desfaz apenas o player que o pedido criou e que ninguém mais está usando.
+- API do painel (T-1220): o encerramento espera também pelas revogações dos logins em andamento, dentro do mesmo prazo.
+- Rádio ao vivo (T-1220): a reconexão preserva o volume escolhido na call, inclusive o silêncio.
+- Painel ao vivo (T-1220): avisos de abertura recusada têm limites por pessoa e por aba para que as recusas de uma não ocupem a fila das demais.
+- Encerramento (T-1220): após o SIGTERM, o bot limita a espera por tarefas presas depois de salvar os dados.
+- Lavalink local (T-1220): a saída do Java durante a parada do bot não inicia outro encerramento com código de erro.
 - Player (T-1216 e T-1217): até seis capas são baixadas em paralelo, mesmo com a Jukebox ocupada. Após três segundos, a tela pode tentar de novo enquanto o bot termina a busca. Cada música mantém a própria capa quando a playlist ou o álbum tem outra imagem.
 - O encerramento inclui revogações de login iniciadas durante a espera. O player só confirma promoções a DJ efetivadas, respeita o zero de `/loop_amount` quando o voto perde quórum e preserva a fila se a reconexão falhar. Na rádio, conexões descartadas deixam a saída ativa intacta.
 - Painel ao vivo: pedidos de abertura recusados (sessão encerrada ou pessoa banida) não gastam mais os da conexão nem a derrubam para todos.

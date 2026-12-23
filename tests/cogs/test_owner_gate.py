@@ -325,7 +325,11 @@ def test_a5_the_pool_logs_the_mode_once_in_setup_right_after_the_log_is_configur
 
     monkeypatch.setenv("OWNER_IDS", "1,2")
     caplog.set_level(logging.DEBUG)
+    shared = client.get_i18n()
+    previous_pool = shared.pool
+    monkeypatch.setattr(client, "get_i18n", type(shared))
     pool = BotPool()
+    assert shared.pool is previous_pool
     assert not [
         r for r in caplog.records if r.name == "empiremuse.utils.owner_gate"
     ]  # construir o pool (e os bots) não loga

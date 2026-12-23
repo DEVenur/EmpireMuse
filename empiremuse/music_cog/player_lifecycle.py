@@ -158,28 +158,44 @@ class PlayerLifecycleMixin:
     ):
         """O player novo de um comando: o ``build_player`` com o que só o ``inter`` sabe (a mensagem que vira o player)."""
         control = self.bot.pool.player_control
-        async with control.creating(guild.id):  # um player novo por vez no servidor
-            if (player := bot.music.players.get(guild.id)) is not None:
-                control.preparing.mark(player, request_of(inter))
-                return player
-            player = await self.build_player(inter.author, bot, guild, channel, guild_data=guild_data, node=node)
-            control.preparing.mark(player, request_of(inter), made=True)
+        request = request_of(inter)
+        created = None
 
-        if not player.static and player.text_channel:
-            if message_inter and inter.bot != bot:
-                player.message = message_inter
-            elif modal_message_id:
-                try:
-                    player.message = await player.text_channel.fetch_message(modal_message_id)
-                except Exception:
-                    pass
+        def remember(new: LavalinkPlayer) -> None:
+            nonlocal created
+            created = new
 
-            if not player.has_thread:
-                player.message = None
-            else:
-                await self.thread_jukebox(message_inter.thread, reopen=True, bot=bot)
+        try:
+            async with control.creating(guild.id):  # um player novo por vez no servidor
+                if (player := bot.music.players.get(guild.id)) is not None:
+                    control.preparing.mark(player, request)
+                    return player
+                player = await self.build_player(
+                    inter.author, bot, guild, channel, guild_data=guild_data, node=node, on_created=remember
+                )
+                control.preparing.mark(player, request, made=player is created)
 
-        return player
+            if not player.static and player.text_channel:
+                if message_inter and inter.bot != bot:
+                    player.message = message_inter
+                elif modal_message_id:
+                    try:
+                        player.message = await player.text_channel.fetch_message(modal_message_id)
+                    except Exception:
+                        pass
+
+                if not player.has_thread:
+                    player.message = None
+                else:
+                    await self.thread_jukebox(message_inter.thread, reopen=True, bot=bot)
+
+            return player
+        except BaseException:
+            # A remoção também toma a vaga de criação. Só o criador pode desfazer o player.
+            if created is not None:
+                control.preparing.mark(created, request, made=True)
+                await control.preparing.finish(request, refused=True)
+            raise
 
     async def build_player(
         self,

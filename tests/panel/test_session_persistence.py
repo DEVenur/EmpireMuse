@@ -536,3 +536,21 @@ async def test_login_durante_a_espera_do_revoke_user_nao_sobrevive(backend, cloc
 
     assert store.get_api(late, FP) is None and backend.docs == {}
     await store.close()
+
+
+@pytest.mark.regression
+async def test_um_drain_cortado_pelo_encerramento_nao_deixa_o_gravador_vivo(backend, clock):
+    store = await boot(backend, clock)
+    backend.hold["insert"] = asyncio.Event()  # o banco travou
+    store.create_api(USER, GUILDS, FP)
+    writer = store._persistence.writer
+    task = writer._task
+    closing = asyncio.create_task(store.close(timeout=60))
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    closing.cancel()
+    await asyncio.gather(closing, return_exceptions=True)
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert task.cancelled() and writer._task is None

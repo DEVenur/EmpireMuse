@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple, Optional, Union
+from typing import TYPE_CHECKING, NamedTuple, Optional
 
 import disnake
 from disnake.ext import commands
@@ -421,20 +421,11 @@ class HelpCog(commands.Cog, name="Ajuda"):
         return embed, btn_id, cmd_lst_new
 
     async def parse_direct(self, ctx: CustomContext, cmd_name: list):
-        # TODO: corrigir modo recursivo de subcommands
-        cmd: Union[commands.command, commands.Group] = None
-        for cname in cmd_name:
-            if cmd:
-                if hasattr(cmd, "commands"):
-                    c = cmd.get_command(cname)
-                    if not c:
-                        break
-                    else:
-                        cmd = c
-            else:
-                cmd = ctx.bot.get_command(cname)
-                if not hasattr(cmd, "commands"):
-                    break
+        cmd = ctx.bot.get_command(cmd_name[0])
+        for name in cmd_name[1:]:
+            cmd = cmd.get_command(name) if isinstance(cmd, commands.Group) else None
+            if cmd is None:
+                break
 
         if not cmd or (not await check_perms(ctx, cmd)):
             b = "`" if len(cmd_name) > 1 else ""

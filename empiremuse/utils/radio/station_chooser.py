@@ -32,7 +32,8 @@ BACK_VALUE = "f:back"
 GROUP_EMOJI = {"international": "🌎", "brazilian": "🇧🇷"}
 NAME_LIMIT = 80
 # recusas de UMA estação (sumiu do servidor ou está sem faixas): viram nota no mesmo seletor, que segue aberto para escolher outra
-STAY_OPEN = frozenset({"jukebox.station.not_found", "jukebox.station.empty"})
+# a espera depois de uma estação vazia também: o membro tenta de novo no mesmo seletor quando ela passar
+STAY_OPEN = frozenset({"jukebox.station.not_found", "jukebox.station.empty", "jukebox.radio.switch_wait"})
 
 Preview = Callable[
     [disnake.MessageInteraction], Awaitable[tuple[bool, bool, Optional[str]]]
@@ -57,6 +58,7 @@ class StationChooser(disnake.ui.View):
         ordered = sorted(stations, key=lambda s: (s.id not in wanted, s.name_norm))
         self.stations = list(ordered)[:STATIONS_SHOWN]
         self.favorites = wanted
+        self.empty_refs = {s.id for s in self.stations if not s.source.get(s.kind)}
         self.groups = {group: list(ids) for group, ids in genre_groups if group in GROUPS}
         self.level: Optional[str] = None  # ``None`` = o primeiro nível; senão o grupo de gêneros aberto
         self.chosen: Optional[str] = None
@@ -73,7 +75,12 @@ class StationChooser(disnake.ui.View):
                 label=fit(external_text(s.name, NAME_LIMIT, markdown=False) or "—", 100),
                 value=s.id,
                 emoji="⭐" if s.id in self.favorites else None,
-                description=fit(self.tr(f"radio.station.kind.{s.kind}"), 100),
+                description=fit(
+                    self.tr(
+                        "jukebox.station.picker.empty" if s.id in self.empty_refs else f"radio.station.kind.{s.kind}"
+                    ),
+                    100,
+                ),
             )
             for s in self.stations
         ]
@@ -92,9 +99,14 @@ class StationChooser(disnake.ui.View):
         options = [
             disnake.SelectOption(label=fit(self.tr("jukebox.station.picker.back"), 100), value=BACK_VALUE, emoji="◀️")
         ]
+        empty_hint = fit(self.tr("jukebox.station.picker.empty"), 100)
         for genre in self.groups.get(self.level or "", [])[:24]:
             options.append(
-                disnake.SelectOption(label=fit(self.tr(f"radio.genre.{genre}"), 100), value=genre_ref(genre))
+                disnake.SelectOption(
+                    label=fit(self.tr(f"radio.genre.{genre}"), 100),
+                    value=genre_ref(genre),
+                    description=empty_hint if genre_ref(genre) in self.empty_refs else None,
+                )
             )
         return options
 
@@ -221,6 +233,8 @@ class StationChooser(disnake.ui.View):
         self, interaction: disnake.MessageInteraction, key: str, fields: dict[str, Any], ref: str
     ) -> None:
         """A recusa entra como nota no lugar do título e o select volta; a estação recusada (``ref``) sai da lista se sumiu."""
+        if key == "jukebox.station.empty":
+            self.empty_refs.add(ref)
         if key == "jukebox.station.not_found":
             self.stations = [station for station in self.stations if station.id != ref]
         self.chosen = None

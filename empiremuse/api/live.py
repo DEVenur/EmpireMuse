@@ -51,6 +51,7 @@ MAX_LINKS = 4  # o painel usa uma; sobra para a troca de processo
 MAX_SUBSCRIPTIONS = 500
 MAX_PER_USER = 5
 MAX_PER_SESSION = 3
+MAX_ANON_REFUSALS = 5_000  # recusas sem pessoa à espera da rodada, uma por aba
 MAX_USED_IDS = 5_000  # ids já vistos na conexão, e nenhum abre de novo; no teto ela fecha e o painel abre outra
 MAX_IDS_PER_USER, USER_IDS_WINDOW_S = 60, 600  # quantos ids novos cada pessoa gasta: uma só não esgota os da conexão
 CLOSE_SESSION, CLOSE_BAD_MESSAGE, CLOSE_TRY_AGAIN = 4401, 1008, 1013
@@ -193,7 +194,9 @@ class LiveLink:
         self._used: set[str] = set()  # ids já vistos
         self._user_ids = RateLimiter(MAX_IDS_PER_USER, USER_IDS_WINDOW_S, clock=ctx.clock)
         self._sending: Optional[asyncio.Task[Any]] = None
-        self._notices: list[dict[str, Any]] = []
+        self._notices: dict[tuple[int, bool], dict[str, dict[str, Any]]] = {}
+        self._detached: dict[str, dict[str, Any]] = {}
+        self._reused: dict[str, dict[str, Any]] = {}
         self._pong_due = False
         self._stopped: Optional[int] = None
         self._heard_at = self._pinged_at = ctx.clock()
@@ -248,23 +251,36 @@ class LiveLink:
             return
         user_id = int(session.user.id)
         if not self._user_ids.allow(str(user_id)):  # o id não é gasto: nunca abriu
-            self._notice(sub, type="error", code="limit")
+            self._notice(sub, user_id, type="error", code="limit")
             return
         self._used.add(sub)
         own = [other for other in self.subs.values() if other.user_id == user_id]
         same = [other for other in own if other.session_id == session_id]
         if len(self.subs) >= MAX_SUBSCRIPTIONS or len(own) >= MAX_PER_USER or len(same) >= MAX_PER_SESSION:
-            self._notice(sub, type="error", code="limit")
+            self._notice(sub, user_id, type="error", code="limit")
             return
         guild_id = session.place.guild_id if session.place is not None else None
         self.subs[sub] = Subscription(sub, session_id, user_id, guild_id)
         if session.place is not None and (activity := getattr(self.ctx, "activity", None)) is not None:
             activity.recheck_soon(session_id, session)  # a aba já abre; quem saiu da instância é tirado em seguida
 
-    def _notice(self, sub: str, **message: Any) -> None:
-        """Aviso de recusa. Com a fila cheia ele é descartado: as recusas de um nunca derrubam a conexão de todos."""
-        if len(self._notices) < MAX_SUBSCRIPTIONS:
-            self._notices.append({"to": [sub], **message})
+    def _notice(self, sub: str, user_id: int | None = None, **message: Any) -> None:
+        """Uma recusa por aba. Sem sessão válida ou com id repetido, usa uma fila à parte."""
+        if user_id is None:
+            # Ids repetidos e ids sem sessão em filas separadas: um não desaloja o outro.
+            pending = self._reused if sub in self._used else self._detached
+            limit = MAX_ANON_REFUSALS
+        else:
+            # ids que passaram do limitador (``_used``) têm a própria fila, do tamanho do limitador: as recusas do excesso não os desalojam
+            key = (user_id, sub in self._used)
+            if key not in self._notices and len(self._notices) >= MAX_SUBSCRIPTIONS:
+                return
+            pending = self._notices.setdefault(key, {})
+            limit = MAX_IDS_PER_USER if key[1] else MAX_PER_USER
+        pending.pop(sub, None)
+        if len(pending) >= limit:
+            del pending[next(iter(pending))]
+        pending[sub] = {"to": [sub], **message}
 
     # ------------------------------------------------------------------ conferências
 
@@ -351,10 +367,12 @@ class LiveLink:
             feed.failed = error is not None
 
     async def _housekeeping(self) -> None:
-        for _ in range(
-            len(self._notices)
-        ):  # o que chegar durante os envios fica para a próxima: os players não esperam
-            await self._deliver(dumps(self._notices.pop(0)))
+        # O que chegar durante os envios fica para a próxima rodada: os players não esperam.
+        notices = [self._reused, self._detached, *self._notices.values()]
+        self._reused, self._detached, self._notices = {}, {}, {}
+        for pending in notices:
+            for notice in pending.values():
+                await self._deliver(dumps(notice))
         if self._pong_due:
             self._pong_due = False
             await self._deliver('{"type":"pong"}')

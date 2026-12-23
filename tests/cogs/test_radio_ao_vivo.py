@@ -800,6 +800,22 @@ class TestLiveLoadsOnlyOnTheLocalNode:
         return w, ports
 
     @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize("volume", [0, 37])
+    async def test_reopening_the_stream_keeps_the_call_volume(self, volume):
+        w, ports = await self.world_with_player()
+        ports.volume = 85
+        try:
+            assert await ports.connect()
+            await ports.play_live()
+            assert w.player.volume == 85
+            w.player.volume = volume
+            await ports.play_live()
+            assert w.player.volume == volume
+        finally:
+            await w.hub.relay.close()
+
+    @pytest.mark.asyncio
     async def test_the_stream_is_loaded_by_the_exact_local_url_on_the_local_node_only(self):
         import re
 
@@ -1319,3 +1335,21 @@ class TestRadioStaysOutOfTheRpc:
             assert "127.0.0.1" not in str(queued.info)
         finally:
             await w.hub.relay.close()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_changing_the_station_sends_its_volume_to_the_node():
+    from unittest.mock import AsyncMock
+
+    w, ports = await TestLiveLoadsOnlyOnTheLocalNode().world_with_player()
+    w.player.set_volume = AsyncMock()
+    ports._release = AsyncMock()
+    ports.update_panel = lambda view: None
+    try:
+        assert await ports.connect()
+        await ports.apply_station(ports.radio)
+
+        w.player.set_volume.assert_awaited_once_with(ports.volume)
+    finally:
+        await w.hub.relay.close()

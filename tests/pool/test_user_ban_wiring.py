@@ -106,3 +106,17 @@ async def test_a_non_timeout_load_failure_at_boot_still_starts_the_bots_with_the
     assert pool.start_bot.await_count == 2
     assert not pool.user_bans.loaded and pool.user_bans._retry_task is not None  # nova tentativa em segundo plano
     pool.user_bans.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_run_bots_resumes_the_pending_erasures_before_any_bot_connects():
+    ordem = []
+    pool = BotPool.__new__(BotPool)
+    pool.user_bans = MagicMock(boot=AsyncMock())
+    pool.erasure = MagicMock(resume_pending=AsyncMock(side_effect=lambda: ordem.append("apagamentos")))
+    pool.start_bot = AsyncMock(side_effect=lambda bot: ordem.append(bot))
+
+    await BotPool.run_bots(pool, ["a"])
+
+    assert ordem == ["apagamentos", "a"]

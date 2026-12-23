@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
+import os
 import signal
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Optional
+from functools import partial
+from typing import Any, TYPE_CHECKING, Optional
 
 import aiohttp
 import disnake
@@ -108,6 +112,14 @@ def _status_loader() -> tornado.template.Loader:
     if _status_loader_cache is None:
         _status_loader_cache = tornado.template.Loader(str(paths.PACKAGE_DIR / "templates"))
     return _status_loader_cache
+
+
+@tornado.web.stream_request_body
+class MissingRoute(tornado.web.ErrorHandler):
+    """Responde 404 já nos cabeçalhos. Ao terminar antes do corpo, o Tornado fecha o socket após a escrita."""
+
+    def set_default_headers(self) -> None:
+        self.set_header("Connection", "close")
 
 
 class IndexHandler(tornado.web.RequestHandler):
@@ -756,7 +768,39 @@ class ClientIpRouter(tornado.routing.Router):
             if request.remote_ip == UNKNOWN_PEER and not self._warned_unknown_peer:
                 self._warned_unknown_peer = True
                 logger.warning("Não foi possível ler o IP do par TCP; o IP do visitante fica como %s.", UNKNOWN_PEER)
-        return self.inner.find_handler(request, **kwargs)
+        delegate = self.inner.find_handler(request, **kwargs)
+        _one_request_per_connection(request, delegate)
+        return delegate
+
+
+def _one_request_per_connection(request: tornado.httputil.HTTPServerRequest, delegate: object) -> None:
+    """Uma resposta por conexão no listener público: um lote de requisições no mesmo socket para na primeira. O upgrade de WebSocket
+    que se completa fica de fora (``no_keep_alive`` do servidor quebraria o ``101``); o recusado fecha como os demais."""
+    handler = getattr(delegate, "handler_class", None)
+    upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
+    if upgrade and isinstance(handler, type) and issubclass(handler, tornado.websocket.WebSocketHandler):
+        delegate.handler_class = _closing_when_refused(handler)  # type: ignore[attr-defined]
+        return
+    _close_after_response(request)
+
+
+def _close_after_response(request: tornado.httputil.HTTPServerRequest) -> None:
+    if (connection := getattr(request, "connection", None)) is not None:
+        # o Tornado não tem chave pública por requisição; o teste com servidor real confere a cada versão
+        connection._disconnect_on_finish = True
+
+
+@functools.cache
+def _closing_when_refused(handler: type[tornado.websocket.WebSocketHandler]) -> type:
+    """O upgrade aceito termina com ``101``; toda recusa (400, 403, 426, erro) termina com outro status."""
+
+    class ClosingWhenRefused(handler):  # type: ignore[valid-type,misc]
+        def finish(self, *args: Any, **kwargs: Any) -> Any:
+            if self.get_status() != 101:
+                _close_after_response(self.request)
+            return super().finish(*args, **kwargs)
+
+    return ClosingWhenRefused
 
 
 def _build_panel(pool: BotPool, config: dict, trusted_networks: tuple[IPNetwork, ...]):
@@ -854,6 +898,8 @@ def run_app(pool: BotPool, config: dict = None):
                 },
             ),
         ],
+        default_handler_class=MissingRoute,
+        default_handler_args={"status_code": 404},
         websocket_max_message_size=MAX_MESSAGE_SIZE,
         websocket_ping_interval=WEBSOCKET_PING_INTERVAL,
         websocket_ping_timeout=WEBSOCKET_PING_TIMEOUT,
@@ -871,12 +917,16 @@ def run_app(pool: BotPool, config: dict = None):
     return panel_app
 
 
+# Serviços (10,5 s) + gravações (2 s) e folga. No total, com painel, API e a saída forçada, até 20,6 s.
+POOL_SHUTDOWN_S = 13.5
+
+
 def _shutdown_panel(panel_app) -> None:
     """Cancela as tarefas do painel em andamento (setup/reset da Jukebox) ao encerrar o servidor."""
     if panel_app is None:
         return
     try:
-        tornado.ioloop.IOLoop.current().run_sync(panel_app.settings["task_runner"].shutdown, timeout=5)
+        tornado.ioloop.IOLoop.current().run_sync(panel_app.settings["task_runner"].shutdown, timeout=2)
     except Exception as exc:
         logging.getLogger(__name__).warning("Falha ao encerrar as tarefas do painel (%s)", type(exc).__name__)
 
@@ -889,19 +939,33 @@ def _shutdown_external_api(pool: BotPool, panel_app) -> None:
         from empiremuse.api.discord_token import close_revocations  # só com a API: importar o bot não a carrega
 
         try:
-            tornado.ioloop.IOLoop.current().run_sync(close_revocations, timeout=5)
+            # No SIGTERM o ``pool.shutdown`` vem depois e confere de novo: até lá nenhuma revogação é cancelada.
+            close = partial(close_revocations, cancel=not getattr(pool, "terminating", False))
+            tornado.ioloop.IOLoop.current().run_sync(close, timeout=2.5)
         except Exception as exc:
             logging.getLogger(__name__).warning("Falha ao encerrar as revogações (%s)", type(exc).__name__)
     runner = getattr(pool, "panel_tasks", None)
     # API e genérico compartilham um único TaskRunner; com genérico, _shutdown_panel já o encerrou.
     if panel_app is None and runner is not None:
         try:
-            tornado.ioloop.IOLoop.current().run_sync(runner.shutdown, timeout=5)
+            tornado.ioloop.IOLoop.current().run_sync(runner.shutdown, timeout=2)
         except Exception as exc:
             logging.getLogger(__name__).warning("Falha ao encerrar as tarefas do painel (%s)", type(exc).__name__)
 
 
-def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop) -> None:
+def _finish_revocations(pool: BotPool) -> None:
+    """Depois do ``pool.shutdown``: espera um pouco os logins que terminaram durante ele e cancela o que sobrar."""
+    if getattr(pool, "panel_api_server", None) is None:
+        return
+    from empiremuse.api.discord_token import close_revocations
+
+    try:
+        tornado.ioloop.IOLoop.current().run_sync(partial(close_revocations, wait_s=0.5), timeout=0.6)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Falha ao encerrar as revogações (%s)", type(exc).__name__)
+
+
+def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop, pool: BotPool) -> None:
     """O SIGTERM (parada ou reinício pelo systemd ou Docker) para o laço, como o Ctrl-C, e o ``finally`` do ``start`` roda.
 
     Um segundo SIGTERM volta a matar o processo na hora. O laço do Windows não tem ``add_signal_handler``.
@@ -912,6 +976,8 @@ def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop) -> None:
 
     def stop() -> None:
         loop.remove_signal_handler(signal.SIGTERM)
+        pool.terminating = True
+        pool.killing_state = True
         ioloop.stop()
 
     loop.add_signal_handler(signal.SIGTERM, stop)
@@ -921,12 +987,26 @@ def start(pool: BotPool, config: dict = None):
     if not config:
         config = load_config()
     panel_app = run_app(pool, config=config)
-    _stop_on_sigterm(tornado.ioloop.IOLoop.instance())
+    loop = tornado.ioloop.IOLoop.instance()
+    pool.terminating = False
+    _stop_on_sigterm(loop, pool)
     try:
-        tornado.ioloop.IOLoop.instance().start()
+        loop.start()
     finally:
+        pool.killing_state = True
         _shutdown_panel(panel_app)
         _shutdown_external_api(pool, panel_app)
+        if pool.terminating:
+            try:
+                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=POOL_SHUTDOWN_S)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Falha ao encerrar o bot (%s)", type(exc).__name__)
+            _finish_revocations(pool)
+            # Mesmo com shutdown(wait=False), o Python espera pelas threads ao sair.
+            # Só depois das gravações, limite a espera final por trabalhos presos.
+            fallback = threading.Timer(2, os._exit, args=(pool.exit_code,))
+            fallback.daemon = True
+            fallback.start()
 
 
 if __name__ == "__main__":

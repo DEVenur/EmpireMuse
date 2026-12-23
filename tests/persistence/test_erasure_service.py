@@ -921,3 +921,130 @@ async def test_erasing_a_banned_user_keeps_the_ban_record_and_the_block(mundo):
     assert bans.is_blocked(ALVO)
     reinicio = UserBans(mundo.pool, owners=frozenset({dono}))
     assert await reinicio.ensure_loaded() and reinicio.is_blocked(ALVO)  # e sobrevive a um reinício
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_shutdown_waits_for_active_erasure(mundo, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(uid, **_kwargs):
+        entered.set()
+        await release.wait()
+        raise ErasureBusy
+
+    monkeypatch.setattr(mundo.service, "_run", blocked)
+    task = asyncio.create_task(apagar(mundo))
+    await entered.wait()
+    asyncio.get_running_loop().call_soon(release.set)
+    try:
+        await mundo.service.drain()
+        assert task.done()
+        with pytest.raises(ErasureBusy):
+            await apagar(mundo, ALVO + 1)
+    finally:
+        with pytest.raises(ErasureBusy):
+            await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("how", ["cancelled", "partial_while_closing"])
+async def test_an_erasure_cut_by_the_shutdown_runs_again_on_the_next_boot(mundo, tmp_path, monkeypatch, how):
+    await semear_membro(mundo, ALVO)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stuck(user_id):
+        entered.set()
+        await release.wait()
+        raise RuntimeError("banco fechado")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(mundo.service, "_snapshot", stuck)
+        task = asyncio.create_task(apagar(mundo))
+        await entered.wait()
+        if how == "cancelled":
+            task.cancel()
+        else:
+            draining = asyncio.create_task(mundo.service.drain())
+            await asyncio.sleep(0)
+            release.set()
+            await draining
+        await asyncio.gather(task, return_exceptions=True)
+    assert await existe(mundo, "global", "users", ALVO)
+
+    seguinte = montar_mundo(tmp_path)  # processo novo sobre os mesmos bancos
+    await seguinte.service.resume_pending()
+
+    assert not await existe(seguinte, "global", "users", ALVO)
+    assert not await existe(seguinte, "scrobbles", "users", ALVO, local=True)
+    assert await seguinte.local.find_doc(ALVO, db_name="pending", collection="erasure") is None
+    assert seguinte.pool.erasure_tombstones.erased_for_resume(ALVO)
+    for tarefa in list(seguinte.service._tasks):
+        tarefa.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_finished_erasure_leaves_nothing_to_resume(mundo):
+    await semear_membro(mundo, ALVO)
+    await apagar(mundo)
+
+    assert await mundo.local.find_doc(ALVO, db_name="pending", collection="erasure") is None
+
+
+def bot_mongo(mundo):
+    bot = SimpleNamespace(config={"MONGO": "x"}, user=None)
+    mundo.pool.get_all_bots = lambda: [bot]
+    return bot
+
+
+async def pendencia(mundo):
+    return await mundo.local.find_doc(ALVO, db_name="pending", collection="erasure")
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_resumed_erasure_marks_the_mongo_sessions_after_the_login(mundo, monkeypatch):
+    await semear_membro(mundo, ALVO)
+    await mundo.service.pending.save(ALVO, {"source": "slash"})
+    bot, marcados = bot_mongo(mundo), []
+
+    async def marcar(bot_, user_id):
+        marcados.append((bot_.user.id, user_id))
+        return 1
+
+    async def entrar(_segundos):
+        bot.user = SimpleNamespace(id=BOT)
+
+    monkeypatch.setattr("empiremuse.cogs.player_resume.forget_in_mongo_sessions", marcar)
+    monkeypatch.setattr(mundo.service, "_sleep", entrar)
+
+    await mundo.service.resume_pending()
+    assert mundo.pool.erasure_tombstones.erased_for_resume(ALVO)  # antes do login
+    await mundo.service._resume_task
+
+    assert marcados == [(BOT, ALVO)]
+    assert not await existe(mundo, "global", "users", ALVO)
+    assert await pendencia(mundo) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_bot_that_did_not_start_keeps_the_pending_erasure_without_repeating_the_rest(mundo):
+    await semear_membro(mundo, ALVO)
+    await mundo.service.pending.save(ALVO, {"source": "slash"})
+    mundo.pool.failed_bots, mundo.pool.config = {"BOT": "token"}, {"MONGO": "x"}
+
+    for _ in range(4):  # mais que o limite de subidas
+        await mundo.service.resume_pending()
+    assert (await pendencia(mundo))["steps"] == ["player_sessions"]
+    assert (await pendencia(mundo))["boots"] == 0
+
+    await semear_membro(mundo, ALVO)  # o que a pessoa criou depois fica
+    await mundo.service.resume_pending()
+    assert await existe(mundo, "global", "users", ALVO)
+
+    mundo.pool.failed_bots = {}
+    await mundo.service.resume_pending()
+    assert await pendencia(mundo) is None

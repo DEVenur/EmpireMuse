@@ -21,6 +21,7 @@ from empiremuse.rules.erasure import (
     ERASE_CONCURRENCY,
     ERASE_RECHECK_S,
     ERASE_TOMBSTONE_S,
+    ERASURE_STEPS,
     INTERNAL_KEY,
     MEMORY_KEY,
     PLAYER_SESSIONS_KEY,
@@ -36,7 +37,9 @@ from empiremuse.rules.erasure import (
     build_report,
     custom_favorite_key_matches,
     fingerprint,
+    missing_steps,
     only_defaults,
+    pending_steps,
     read_is_stale,
     reset_to_default,
     resurrected_paths,
@@ -45,6 +48,7 @@ from empiremuse.rules.erasure import (
 from empiremuse.utils.music import session_store
 from empiremuse.rules.user_cleanup import UserCleanupError
 from empiremuse.utils.db import stored_rev
+from empiremuse.utils.erasure_pending import PendingErasures, ResumesPending
 from empiremuse.utils.music.audio_sources import spotify_profile
 
 if TYPE_CHECKING:
@@ -221,7 +225,7 @@ def _close_rpc(user_id: int) -> bool:
     return close_rpc_for(user_id)
 
 
-class ErasureService:
+class ErasureService(ResumesPending):
     def __init__(
         self,
         pool: BotPool,
@@ -237,12 +241,17 @@ class ErasureService:
         self._sleep = sleep
         self._rpc_closer = rpc_closer
         self._running = 0
+        self._closing = False
+        self._idle = asyncio.Event()
+        self._idle.set()
         self._ok: dict[int, list[float]] = {}
         self._tries: dict[int, list[float]] = {}
         self._global_runs: list[
             float
         ] = []  # execuções (OK e PARTIAL) de todos: o teto global conta execuções, não só sucessos
         self._tasks: set[asyncio.Task] = set()
+        self._resume_task: Optional[asyncio.Task] = None
+        self.pending = PendingErasures(lambda: pool.local_database)
         # o ``created_at`` mais novo apagado nesta execução: piso do corte da passada 2
         self._newest_ms: dict[int, int] = {}
 
@@ -251,6 +260,11 @@ class ErasureService:
         return self.pool.erasure_tombstones
 
     # ------------------------------------------------------------------ entrada
+
+    async def drain(self) -> None:
+        """Impede novas exclusões e espera as que já começaram, sem cancelar seus chamadores."""
+        self._closing = True
+        await self._idle.wait()
 
     async def erase_user(
         self,
@@ -263,7 +277,7 @@ class ErasureService:
     ) -> ErasureReport:
         """Apaga tudo o que é do membro (§2 do contrato) e devolve o relatório.
 
-        Levanta ``ErasureRateLimited`` e ``ErasureBusy`` (nada é apagado). Falha de armazenamento e erro inesperado em qualquer passo nunca
+        Levanta ``ErasureRateLimited`` e ``ErasureBusy`` (nada é apagado; também quando a pendência inteira não pôde ser gravada). Falha de armazenamento e erro inesperado em qualquer passo nunca
         levantam: viram ``PARTIAL`` (``failed=("internal",)`` no segundo caso) e a auditoria e a contagem de limite ainda rodam.
         ``still_valid`` reconfere a sessão sob o lock antes de qualquer execução; falso ou exceção levanta ``ErasureSessionRevoked``.
         Agenda a passada 2 a ``ERASE_RECHECK_S``. ``source="owner"`` exige ``owner_id`` e ``grant_id`` não vazios (vão para a auditoria).
@@ -283,16 +297,31 @@ class ErasureService:
                     valid = False
                 if valid is not True:
                     raise ErasureSessionRevoked
+            if self._closing:
+                raise ErasureBusy
             self._check_limits(user_id)
             if self._running >= ERASE_CONCURRENCY:
                 raise ErasureBusy
+            self._idle.clear()
             self._running += 1
             started = self._clock()
             self._global_runs.append(started)  # reserva antes do primeiro await, inclusive em cancelamento
             try:
-                snapshot, report = await self._run(user_id)
+                origin = {"source": source, "owner_id": owner_id, "grant_id": grant_id}
+                # cortado pelo desligamento antes do fim, fica a pendência inteira e a próxima subida refaz tudo. Sem ela gravada nada
+                # é apagado (uma pendência anterior, mais estreita, ficaria no lugar se este apagamento terminasse parcial): nem a
+                # sepultura sai, e a vaga do teto global volta
+                if not await self.pending.reset(user_id, origin):
+                    self._global_runs.remove(started)
+                    raise ErasureBusy
+                self._mark_quietly(user_id)  # a sepultura vem antes de qualquer outra espera
+                progress = partial(self.pending.progress, user_id, origin, boots=0)
+                snapshot, report, missing = await self._run(user_id, progress=progress)
+                await self.pending.settle(user_id, origin, missing, boots=0)
             finally:
                 self._running -= 1
+                if not self._running:
+                    self._idle.set()
             self._record(user_id, report.status)
             self._audit(user_id, source, report, owner_id, grant_id, max(0, int((self._clock() - started) * 1000)))
             self._schedule_recheck(user_id, snapshot)
@@ -324,32 +353,59 @@ class ErasureService:
 
     # ------------------------------------------------------------------ passos 1 a 6
 
-    async def _run(self, user_id: int) -> tuple[_Snapshot, ErasureReport]:
+    async def _run(
+        self,
+        user_id: int,
+        steps: Optional[frozenset[str]] = None,
+        progress: Optional[Callable[[frozenset[str]], Awaitable[Any]]] = None,
+    ) -> tuple[_Snapshot, ErasureReport, frozenset[str]]:
+        """Os passos 1 a 6; ``steps`` limita aos que uma pendência ainda pede (``None``: todos, com as impressões da passada 2).
+
+        Devolve também os passos que faltam: os que falharam e os que um erro inesperado deixou sem rodar. ``progress`` recebe os que
+        faltam a cada passo conferido, antes da próxima espera: um corte (queda ou cancelamento) não deixa na pendência um passo já
+        feito, que a próxima subida refaria sobre o que a pessoa criou depois."""
+        wanted = ERASURE_STEPS if steps is None else steps
         snapshot = _Snapshot(secrets.token_bytes(16), {}, ok=False)
+        results: dict[str, StoreResult] = {}
+
+        async def done(key: str, result: StoreResult) -> None:
+            results[key] = result
+            if result.ok and progress is not None:
+                await progress(missing_steps(wanted, results))
+
         try:
             self.tombstones.mark(user_id)  # passo 1: antes de qualquer outro
             self._newest_ms.pop(user_id, None)
-            snapshot = await self._snapshot(user_id)
-            memory = await self._clear_memory(user_id)
-            step3 = {store.key: await self._erase_store(store, user_id) for store in STORES}
-            step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
-            results = {store.key: await self._verify_store(store, user_id, step3[store.key]) for store in STORES}
-            results[SAVED_QUEUE_KEY] = await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY])
-            results[PLAYER_SESSIONS_KEY] = await self._mark_stored_sessions(user_id)
-            if not snapshot.ok:  # sem as impressões a passada 2 não confere ``users``: não dá para garantir o resultado
-                results[USERS.key] = StoreResult(results[USERS.key].count, ok=False)
+            if steps is None:
+                snapshot = await self._snapshot(user_id)
+            memory = await self._clear_memory(user_id) if MEMORY_KEY in wanted else StoreResult()
+            stores = [store for store in STORES if store.key in wanted]
+            step3 = {store.key: await self._erase_store(store, user_id) for store in stores}
+            if SAVED_QUEUE_KEY in wanted:
+                step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
+            for store in stores:
+                await done(store.key, await self._verify_store(store, user_id, step3[store.key]))
+            if SAVED_QUEUE_KEY in wanted:
+                await done(SAVED_QUEUE_KEY, await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY]))
+            if PLAYER_SESSIONS_KEY in wanted:
+                await done(PLAYER_SESSIONS_KEY, await self._mark_stored_sessions(user_id))
             self.tombstones.mark(user_id)  # passo 5: ``erased_at`` passa a ser o FIM da exclusão
             self._clear_caches(user_id)
-            late = await self._close_connections(
-                user_id
-            )  # RPC e sessões do painel de novo (uma criada durante a execução)
-            self._forget_in_players(user_id)  # um pedido feito no Discord durante a execução
-            results[MEMORY_KEY] = StoreResult(memory.count + late.count, memory.ok and late.ok)
-            return snapshot, build_report(results)
+            if MEMORY_KEY in wanted:
+                # RPC e sessões do painel de novo (uma criada durante a execução) e um pedido feito no Discord durante ela
+                late = await self._close_connections(user_id)
+                self._forget_in_players(user_id)
+                results[MEMORY_KEY] = StoreResult(memory.count + late.count, memory.ok and late.ok)
+            # sem as impressões a passada 2 não confere ``users``: o relatório diz parcial, mas o passo foi apagado e conferido e não
+            # volta à pendência (refazê-lo levaria o que a pessoa criou depois)
+            shown = results
+            if steps is None and not snapshot.ok:
+                shown = {**results, USERS.key: StoreResult(results[USERS.key].count, ok=False)}
+            return snapshot, build_report(shown), missing_steps(wanted, results)
         except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log; ``erase_user`` nunca levanta por erro inesperado
             logger.warning("Apagamento: erro inesperado (%s)", type(exc).__name__)
             self._mark_quietly(user_id)
-            return snapshot, ErasureReport(ErasureStatus.PARTIAL, {}, (INTERNAL_KEY,))
+            return snapshot, ErasureReport(ErasureStatus.PARTIAL, {}, (INTERNAL_KEY,)), missing_steps(wanted, results)
 
     def _settle_quietly(self) -> None:
         """Um bot que não retoma sessões não chama ninguém: o apagamento confere a subida (S-60)."""

@@ -128,7 +128,8 @@ async def test_a_refused_radio_removes_the_player_it_created(monkeypatch, door):
         assert await RADIOS[door][0](world, 1) == "refused:radio_unavailable:not_found"
     except RadioRefused:
         assert door != "service"
-    assert world.player.done == [("connect", 50), "destroy"] and world.bot.music.players == {}
+    expected = [] if door == "station" else [("connect", 50), "destroy"]
+    assert world.player.done == expected and world.bot.music.players == {}
 
 
 @pytest.mark.parametrize("arrives", ["before_the_removal", "during_the_removal"])
@@ -410,4 +411,22 @@ async def test_the_creation_goes_to_the_newest_live_mark_not_to_an_abandoned_one
     assert world.player.done == []
     world.now += PREPARING_S - 60  # a abandonada venceu, a nova ainda vale
     await preparing_.finish("novo", refused=True)
+    assert world.player.done == ["destroy"]
+
+
+async def test_thread_setup_failure_releases_new_player():
+    world = World(people=2)
+    build, music = world.without_player().build_player, world.cog(Music)
+
+    async def threaded(*args, **kwargs):
+        player = await build(*args, **kwargs)
+        player.has_thread = True
+        return player
+
+    music.build_player = threaded
+    music.thread_jukebox = AsyncMock(side_effect=RuntimeError("thread"))
+    with pytest.raises(RuntimeError, match="thread"):
+        await music.create_player(
+            world.inter(1), world.bot, world.guild, NS(id=3), guild_data={}, message_inter=NS(thread=1)
+        )
     assert world.player.done == ["destroy"]

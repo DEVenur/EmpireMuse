@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from empiremuse.rules.radio_mode import SWITCH_COOLDOWN_S
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.music import jukebox_ui
@@ -406,10 +407,10 @@ async def test_the_station_count_is_cached_for_30s_and_forgotten_on_change():
 # ---------------------------------------------------------------------- o seletor "Rádios do Servidor" (A5)
 
 
-def chooser(*, preview=(False, False, None), favorites=()):
+def chooser(*, preview=(False, False, None), favorites=(), playlists=("Alfa",)):
     stations = [
-        NS(id="b" * 24, name="Zeta", name_norm="zeta", kind="artists"),
-        NS(id="c" * 24, name="Alfa", name_norm="alfa", kind="playlists"),
+        NS(id="b" * 24, name="Zeta", name_norm="zeta", kind="artists", source={"artists": ["Zeta"]}),
+        NS(id="c" * 24, name="Alfa", name_norm="alfa", kind="playlists", source={"playlists": list(playlists)}),
     ]
     jukebox = NS(request_station=AsyncMock(return_value=("jukebox.station.started_now", {"station": "Alfa"})))
     view = StationChooser(
@@ -474,7 +475,10 @@ async def test_a_ref_the_chooser_never_offered_is_ignored_and_another_member_can
 @pytest.mark.critical
 @pytest.mark.regression
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("key", "left"), [("jukebox.station.empty", 2), ("jukebox.station.not_found", 1)])
+@pytest.mark.parametrize(
+    ("key", "left"),
+    [("jukebox.station.empty", 2), ("jukebox.station.not_found", 1), ("jukebox.radio.switch_wait", 2)],
+)
 async def test_a_station_that_cannot_play_becomes_a_note_and_the_chooser_stays_open(key, left):
     """Bússola (T-J2B-TEXTS, desvio 1): a recusa de UMA estação não fecha o seletor; a que sumiu do servidor sai da lista."""
     view, jukebox = chooser()
@@ -589,3 +593,75 @@ async def test_going_from_the_live_radio_to_a_station_clears_the_votes_of_the_ra
     assert player.radio_vote is None and player.radio_mode is None and player.votes == SongVotes()
     await settle()
     vote.message.edit.assert_awaited()  # a mensagem do voto fecha
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_an_empty_station_never_connects_a_free_bot(world, monkeypatch):
+    world.guild.me.voice = None
+    no_tracks(world)
+    create = AsyncMock(side_effect=AssertionError("entrou na call"))
+    monkeypatch.setattr(world.radio, "_create_player", create)
+    with pytest.raises(Refused) as refused:
+        await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert refused.value.key == "jukebox.station.empty"
+    create.assert_not_awaited()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_chooser_marks_only_the_station_found_empty():
+    view, jukebox = chooser()
+    jukebox.request_station.side_effect = Refused("jukebox.station.empty")
+    view.render()
+    await view._on_select(pick("c" * 24))
+    empty, other = view.children[0].options[:2]
+    assert empty.description == "jukebox.station.picker.empty"
+    assert other.description == "radio.station.kind.artists"
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_station_without_sources_is_marked_on_first_render():
+    view, _ = chooser(playlists=())
+    view.render()
+    assert view.children[0].options[0].description == "jukebox.station.picker.empty"
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_dj_permission_revoked_during_station_load_prevents_join(world, monkeypatch):
+    world.guild.me.voice = None
+    create = AsyncMock(side_effect=AssertionError("entrou sem permissão"))
+    monkeypatch.setattr(world.radio, "_create_player", create)
+    load = world.radio._station_pool
+
+    async def revoke(*args):
+        result = await load(*args)
+        monkeypatch.setattr(world.radio, "check_dj", AsyncMock(side_effect=Refused("dj_only")))
+        return result
+
+    monkeypatch.setattr(world.radio, "_station_pool", revoke)
+    with pytest.raises(Refused) as refused:
+        await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert refused.value.key == "dj_only"
+    create.assert_not_awaited()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_failed_load_without_a_player_waits_before_loading_again(world, monkeypatch):
+    world.guild.me.voice = None
+    no_tracks(world)
+    clock = [1000.0]
+    monkeypatch.setattr(world.radio, "now", lambda: clock[0])
+    load = AsyncMock(side_effect=world.radio._station_pool)
+    monkeypatch.setattr(world.radio, "_station_pool", load)
+    keys = []
+    for step in (0.0, 0.0, SWITCH_COOLDOWN_S):
+        clock[0] += step
+        with pytest.raises(Refused) as refused:
+            await world.radio.request_station(world.inter(world.members[10]), ROCK)
+        keys.append(refused.value.key)
+    assert keys == ["jukebox.station.empty", "jukebox.radio.switch_wait", "jukebox.station.empty"]
+    assert load.await_count == 2

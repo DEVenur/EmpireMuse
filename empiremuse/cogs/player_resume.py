@@ -511,6 +511,8 @@ class PlayerSession(commands.Cog):
         pause: bool,
         position: int,
         has_members=None,
+        *,
+        radio_session=False,
     ):
         if not player.current:
             try:
@@ -518,7 +520,7 @@ class PlayerSession(commands.Cog):
             except IndexError:
                 pass
 
-            if not player.current and player.autoplay:
+            if not player.current and player.autoplay and not radio_session:
                 try:
                     player.current = await player.get_autoqueue_tracks()
                     position = 0
@@ -555,7 +557,7 @@ class PlayerSession(commands.Cog):
             await player.node.update_player(player.guild.id, data=data)
             if player.current:
                 player.queue.appendleft(player.current)
-            await player.process_next(start_position=position)
+            await player.process_next(start_position=position, skip_autoplay=radio_session)
 
     async def voice_check(self, voice_channel: Union[disnake.VoiceChannel, disnake.StageChannel], position: int = 0):
         wait_counter = 30
@@ -1001,27 +1003,21 @@ class PlayerSession(commands.Cog):
     async def _start_resumed(self, player, voice_channel, pause, start_position: int, check, *, radio_session: bool):
         """Volta a tocar o player retomado. A sessão gravada no modo rádio da Jukebox fica ociosa: nem a fila vazia nem o ``keep_connected`` chamam o
         autoplay (a rádio não volta, e uma recomendação no lugar dela tocaria sem ninguém pedir). As duas preferências são mantidas."""
-        saved = (player.autoplay, player.keep_connected) if radio_session else None
-        if radio_session:
-            player.autoplay = player.keep_connected = False
-        try:
-            if player.node.version > 3:
-                await self.update_player(
-                    player=player,
-                    voice_channel=voice_channel,
-                    pause=pause,
-                    position=start_position,
-                    has_members=check,
-                )
-            else:
-                await player.process_next(start_position=start_position)
-                if pause:
-                    await player.set_pause(True)
-                    if not check:
-                        player.start_members_timeout(check=False)
-        finally:
-            if saved is not None:
-                player.autoplay, player.keep_connected = saved
+        if player.node.version > 3:
+            await self.update_player(
+                player=player,
+                voice_channel=voice_channel,
+                pause=pause,
+                position=start_position,
+                has_members=check,
+                radio_session=radio_session,
+            )
+        else:
+            await player.process_next(start_position=start_position, skip_autoplay=radio_session)
+            if pause:
+                await player.set_pause(True)
+                if not check:
+                    player.start_members_timeout(check=False)
         if player.node.version > 3:
             await player.invoke_np()
 

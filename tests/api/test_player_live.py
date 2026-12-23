@@ -280,7 +280,26 @@ async def test_refused_subscribes_neither_spend_the_ids_nor_stop_the_link(monkey
     await panel.tick()
 
     assert panel.kinds(other) == ["snapshot"]
-    assert [len(panel.got(sub)) for sub in refused] == [1] * 3 + [0] * 7  # os avisos além do teto são descartados
+    assert [len(panel.got(sub)) for sub in refused] == [1] * 10  # cada aba recusada recebe o seu aviso
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("anonymous", [False, True])
+async def test_one_client_cannot_silence_another_tabs_refusal(monkeypatch, anonymous):
+    monkeypatch.setattr(live, "MAX_SUBSCRIPTIONS", 8)
+    monkeypatch.setattr(live, "MAX_PER_SESSION", 1)
+    panel = Panel(LiveWorld().pool)
+    first, other = panel.login(1), panel.login(2)
+    panel.open(first)
+    panel.open(other)
+    sub = panel.open("inventado" if anonymous else first)
+    for _ in range(10):
+        panel.open("inventado" if anonymous else first, sub if anonymous else None)
+    refused = panel.open("inventado" if anonymous else other)
+
+    await panel.tick()
+
+    assert panel.kinds(refused) == ["detached" if anonymous else "error"]
 
 
 async def test_a_tab_closed_while_a_message_leaves_gets_nothing_more():
@@ -949,3 +968,14 @@ async def test_the_message_about_the_person_with_requests_follows_the_contract()
 
     assert (me["type"], len(me["requests"])) == ("me", 2)
     SpecChecker(load_spec()).validate({"$ref": "#/components/schemas/PlayerStreamFrame"}, {"to": [sub], **me})
+
+
+@pytest.mark.regression
+async def test_every_refused_tab_of_a_person_hears_about_it():
+    panel = Panel(LiveWorld().pool)
+    token = panel.login(1)
+    subs = [panel.open(token) for _ in range(9)]
+
+    await panel.tick()
+
+    assert [len(panel.got(sub)) for sub in subs] == [1] * 9

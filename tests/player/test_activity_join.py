@@ -136,3 +136,14 @@ async def test_a_refusal_keeps_the_player_resumed_during_creation(world):
     await open_player(world)
     assert len(world.created) == 1 and world.bot.music.players[1] is world.player
     assert world.player.done == []
+
+
+@pytest.mark.regression
+async def test_failed_command_creation_removes_its_own_player(world, monkeypatch):
+    real_creation(world)
+    world.guild_data["default_player_volume"] = 50
+    monkeypatch.setattr(Player, "set_volume", AsyncMock(side_effect=OSError))
+    inter = world.inter(1)
+    with pytest.raises(OSError):
+        await world.bot.get_cog("Music").create_player(inter, world.bot, world.guild, inter.channel)
+    assert world.player.done == ["destroy"] and not world.bot.music.players
