@@ -15,6 +15,7 @@ from typing import Any, Optional
 from empiremuse.player.refs import RefStore
 from empiremuse.player.results import Refused
 from empiremuse.player.saved import track_of
+from empiremuse.player.search import PublicDNS
 from empiremuse.player.snapshot import found_item
 from empiremuse.rules.node_links import DEEZER
 from empiremuse.rules.user_playlists import Item
@@ -32,7 +33,7 @@ RETRY_AFTER_S = 60.0  # depois de uma falha o site só é chamado de novo passad
 TURN_WAIT_S = 5.0  # a resposta tem mais 5 s: alguém espera na tela
 RECENT_SHOWN = 10  # "Tocaram há pouco"
 
-UnsafeLinks = Callable[[int, Iterable[str]], Awaitable[frozenset[str] | Refused]]
+UnsafeLinks = Callable[[int, Iterable[str], PublicDNS], Awaitable[frozenset[str] | Refused]]
 Rows = list[dict[str, Any]]
 
 
@@ -71,6 +72,7 @@ class Discover:
     ) -> None:
         self._pool, self._counts, self._refs = pool, counts, refs
         self._unsafe_links, self._clock = unsafe_links, clock
+        self._dns = PublicDNS(clock)
         self._charting = asyncio.Lock()
         self._chart: Optional[tuple[Item, ...]] = None
         self._chart_until = float("-inf")
@@ -84,7 +86,7 @@ class Discover:
         except CountsUnavailable:
             raise DiscoverUnavailable from None
         tracks = [track for song in songs if (track := track_of(song, user_id)) is not None]
-        unsafe = await self._unsafe_links(user_id, (track.uri for track in tracks))  # o link veio do banco
+        unsafe = await self._unsafe_links(user_id, (track.uri for track in tracks), self._dns)  # o link veio do banco
         if isinstance(unsafe, Refused):  # a vez da pessoa não chegou: nenhum link foi conferido
             raise DiscoverUnavailable
         return [track for track in tracks if track.uri not in unsafe]

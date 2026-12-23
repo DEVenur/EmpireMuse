@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from typing import Any, NamedTuple, Optional, Union
 from urllib.parse import urlsplit
@@ -58,6 +59,30 @@ Job = Callable[[Running], Awaitable[Answer]]
 Location = Callable[[str], Awaitable[Optional[str]]]
 Guard = Callable[..., Awaitable[None]]
 Lookup = Callable[[str, int], asyncio.Future[list[str]]]
+
+
+class PublicDNS:
+    """Só para exibir as mais tocadas. Cada leitura ainda passa pelo filtro de IP."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._sites: OrderedDict[tuple[str, int], tuple[float, tuple[str, ...]]] = OrderedDict()
+
+    def get(self, key: tuple[str, int]) -> list[str] | None:
+        if (entry := self._sites.get(key)) is None:
+            return None
+        expires, addresses = entry
+        if self._clock() >= expires:
+            del self._sites[key]
+            return None
+        self._sites.move_to_end(key)
+        return list(addresses)
+
+    def keep(self, key: tuple[str, int], addresses: list[str]) -> None:
+        self._sites[key] = self._clock() + 60.0, tuple(addresses)
+        self._sites.move_to_end(key)
+        if len(self._sites) > 128:
+            self._sites.popitem(last=False)
 
 
 class Spot(NamedTuple):
@@ -237,7 +262,9 @@ class PlayerSearch:
         answer = await self._open(actor, url, keep, want_list=True)
         return answer if isinstance(answer, Refused) else opened[0]
 
-    async def unsafe_links(self, user_id: int, urls: Iterable[str]) -> frozenset[str] | Refused:
+    async def unsafe_links(
+        self, user_id: int, urls: Iterable[str], cache: PublicDNS | None = None
+    ) -> frozenset[str] | Refused:
         """Destes links, já lidos por ``rules/player_links``, os que o filtro de IP recusa e os que ele não conferiu a tempo. ``busy``: o prazo
         acabou sem nenhum aceito, e recusar os links seria dizer que são ruins sem ter olhado.
 
@@ -254,7 +281,7 @@ class PlayerSearch:
                         if not started:  # o prazo da conferência não corre enquanto a pessoa espera a vez
                             started = True
                             limit.reschedule(asyncio.get_running_loop().time() + self._links_wait_s)
-                        if await self._safe_site(group[0], looking):
+                        if await self._safe_site(group[0], looking, cache):
                             del bad[host]
                         elif not all(asked.done() for asked in looking):  # o filtro desistiu antes de o DNS responder
                             late = True
@@ -268,18 +295,27 @@ class PlayerSearch:
             return Refused("busy", {"reason": "timeout"})
         return frozenset(url for group in bad.values() for url in group)
 
-    async def _safe_site(self, url: str, looking: list[asyncio.Future[Any]]) -> bool:
+    async def _safe_site(self, url: str, looking: list[asyncio.Future[Any]], cache: PublicDNS | None) -> bool:
         """``looking`` recebe a consulta: a vaga só volta quando a thread dela termina, mesmo que o filtro já tenha desistido."""
 
+        fresh: tuple[tuple[str, int], list[str]] | None = None
+
         async def resolve(host: str, port: int) -> list[str]:
+            nonlocal fresh
+            key = (host, port)
+            if cache is not None and (addresses := cache.get(key)) is not None:
+                return addresses
             looking.append(asked := self._saved_lookup(host, port))
             await asyncio.wait({asked})  # não cancela a consulta: a thread não para no meio
-            return asked.result()
+            fresh = key, asked.result()
+            return fresh[1]
 
         try:
             await self._guard(url, resolve=resolve)
         except UnsafeUrl:
             return False
+        if cache is not None and fresh is not None:
+            cache.keep(*fresh)
         return True
 
     async def _open(
