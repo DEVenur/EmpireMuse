@@ -885,6 +885,24 @@
             "rules": "required|integer"
         },
         {
+            "name": "Sessões do painel sobrevivem ao reinício",
+            "description": "Guarda as sessões no banco. Só vale com um segredo fixo (PANEL_COOKIE_SECRET ou EXTERNAL_PANEL_SIGNING_SECRET). false desliga e apaga as guardadas no próximo início.",
+            "env_variable": "PANEL_SESSION_PERSIST",
+            "default_value": "true",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
+            "name": "Época das sessões do painel",
+            "description": "Subir o número desloga todo mundo no próximo início. Restaurou um backup do banco? Suba antes de ligar o bot.",
+            "env_variable": "PANEL_SESSION_EPOCH",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1|max:1000000"
+        },
+        {
             "name": "Confiar em proxy reverso no painel web",
             "description": "Interpretar cabeçalhos X-Forwarded-* de proxies reversos para obter IP real.",
             "env_variable": "PANEL_TRUST_PROXY",
@@ -976,7 +994,7 @@
         },
         {
             "name": "Redes aceitas pela API do painel externo",
-            "description": "Sub-rede (CIDR) do painel. Obrigatória fora do loopback; conexões de fora dela são fechadas.",
+            "description": "Só o IP do painel, com /32. Obrigatória fora do loopback; conexões de outros endereços são fechadas.",
             "env_variable": "EXTERNAL_PANEL_API_CIDRS",
             "default_value": "",
             "user_viewable": true,

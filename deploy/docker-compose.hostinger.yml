@@ -138,6 +138,8 @@ services:
       PANEL_BASE_URL: "https://muse.empirecommunity.org"
       PANEL_SESSION_TTL_HOURS: "12"
       PANEL_SESSION_IDLE_MINUTES: "60"
+      PANEL_SESSION_PERSIST: ${PANEL_SESSION_PERSIST:-true}
+      PANEL_SESSION_EPOCH: ${PANEL_SESSION_EPOCH:-1}
       PANEL_TRUST_PROXY: "true"
       # IP do Traefik na rede externa "proxy", com /32, no .env do projeto; sem ele o compose não sobe.
       PANEL_TRUSTED_PROXY_CIDRS: "${PANEL_TRUSTED_PROXY_CIDRS:?informe no .env o IP do Traefik com /32}"

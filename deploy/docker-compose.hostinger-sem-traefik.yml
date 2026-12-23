@@ -143,6 +143,8 @@ services:
       PANEL_BASE_URL: "${PANEL_BASE_URL:?defina PANEL_BASE_URL no .env com o endereço https público do seu proxy}"
       PANEL_SESSION_TTL_HOURS: "12"
       PANEL_SESSION_IDLE_MINUTES: "60"
+      PANEL_SESSION_PERSIST: ${PANEL_SESSION_PERSIST:-true}
+      PANEL_SESSION_EPOCH: ${PANEL_SESSION_EPOCH:-1}
       PANEL_TRUST_PROXY: "false"
       PANEL_INSECURE_COOKIES: "false"
       # Painel externo, player e Activity: desligados por padrão; ligue no .env (deploy/README.md, "Painel externo, player e Activity").
