@@ -43,6 +43,7 @@ from empiremuse.rules.radio_geo import (
     valid_coordinates,
 )
 from empiremuse.rules.radio_stations import Station, check_search_term, check_station, valid_mirror, valid_uuid
+from empiremuse.rules.text import external_text, stored_text
 from empiremuse.utils.radio.locations import LocNode
 from empiremuse.utils.radio.logo import LogoResult, LogoService
 from empiremuse.utils.server_playlists_fetch import PinnedResolver
@@ -76,6 +77,13 @@ REGION_POLL_S = 0.25
 REGION_MAX_ITEMS = 400  # itens de uma resposta que se examinam (o corpo já é limitado a 256 KiB)
 FAVICON_MEMORY = 4096  # estações cujo logo o diretório lembra (as de buscas recentes e as já vistas)
 FAVICON_TTL_S = 3600
+POPULAR_LIMIT = 40  # estações pedidas por país para a prateleira "Rádios ao vivo"
+SHELF_CACHE_SIZE = 64  # países
+DETAILS_CACHE_SIZE = 2048  # favoritas cujo país e logo a prateleira lembra
+SHELF_TTL_S = 1800
+SHELF_RETRY_S = 60  # uma leitura que falhou não se repete antes disto
+TAG_LIMIT = 30
+PLACE_LIMIT = 40
 GEO_SLACK = 1.05  # a distância devolvida pelo diretório é conferida contra o raio com esta folga
 
 Fetcher = Callable[[str, str, dict[str, str]], Awaitable[Any]]
@@ -116,6 +124,18 @@ class SearchResult(NamedTuple):
 
     stations: list[Station]
     reason: str | None = None
+
+
+class Popular(NamedTuple):
+    """Uma estação em alta de um país, com o gênero (a primeira etiqueta) e o lugar já tratados."""
+
+    station: Station
+    genre: str | None
+    place: str | None
+
+
+def _label(value: object, limit: int) -> str | None:
+    return external_text(value, limit, markdown=False) or None
 
 
 REASON_LIMITED = "limited"
@@ -246,6 +266,11 @@ class Directory:
             maxsize=FAVICON_MEMORY, ttl=FAVICON_TTL_S, timer=clock
         )  # uuid -> URL do logo, já limpa
         self.logos = logos or LogoService(self)
+        self._popular: TTLCache = TTLCache(maxsize=SHELF_CACHE_SIZE, ttl=SHELF_TTL_S, timer=clock)
+        self._popular_failed: TTLCache = TTLCache(maxsize=SHELF_CACHE_SIZE, ttl=SHELF_RETRY_S, timer=clock)
+        self._popular_lock = asyncio.Lock()
+        self._details: TTLCache = TTLCache(maxsize=DETAILS_CACHE_SIZE, ttl=SHELF_TTL_S, timer=clock)
+        self._details_failed: TTLCache = TTLCache(maxsize=DETAILS_CACHE_SIZE, ttl=SHELF_RETRY_S, timer=clock)
 
     # ------------------------------------------------------------------ espelhos e requisição
 
@@ -525,6 +550,58 @@ class Directory:
             return {}
         payload = await self._get("/json/stations/byuuid", {"uuids": ",".join(wanted)}, reserve=reserve)  # type: ignore[arg-type]
         return {station.uuid: station for station in self._stations(payload)}
+
+    # ------------------------------------------------------------------ prateleira "Rádios ao vivo"
+
+    async def popular(self, country: str) -> tuple[Popular, ...]:
+        """As estações mais tocadas do país (UMA consulta, guardada por 30 min; a falha, por 1 min). As que o diretório dá como fora do ar e os
+        nomes repetidos ficam de fora. Qualquer falha é lista vazia."""
+        async with self._popular_lock:  # a mesma leitura nunca sai duas vezes ao mesmo tempo
+            if (cached := self._popular.get(country)) is not None:
+                return cached
+            if country in self._popular_failed:
+                return ()
+            payload = await self._get(
+                "/json/stations/search",
+                {
+                    "countrycode": country,
+                    "hidebroken": "true",
+                    "order": "clickcount",
+                    "reverse": "true",
+                    "limit": str(POPULAR_LIMIT),
+                },
+                reserve=SEARCH_RESERVE,
+            )
+            if not isinstance(payload, list):
+                self._popular_failed[country] = True
+                return ()
+            found: dict[str, Popular] = {}
+            for item in payload[:POPULAR_LIMIT]:
+                station = check_station(item)
+                if isinstance(station, RuleError) or _check_ok(item.get("lastcheckok")) is False:
+                    continue
+                self._remember(station)
+                tags = item.get("tags")
+                genre = _label(tags.split(",")[0], TAG_LIMIT) if isinstance(tags, str) else None
+                place = _label(item.get("state"), PLACE_LIMIT) or stored_text(
+                    station.country, PLACE_LIMIT, markdown=False
+                )
+                found.setdefault(station.name.casefold(), Popular(station, genre, place or None))
+            self._popular[country] = tuple(found.values())
+            return self._popular[country]
+
+    async def details(self, uuids: Iterable[str]) -> dict[str, Station]:
+        """As estações das favoritas (país e logo): só as que não estão na memória, numa consulta só (até ``BYUUIDS_MAX``)."""
+        wanted = list(dict.fromkeys(uuids))
+        missing = [u for u in wanted if u not in self._details and u not in self._details_failed][:BYUUIDS_MAX]
+        if missing:
+            found = await self.by_uuids(missing)
+            for uuid in missing:
+                if found:
+                    self._details[uuid] = found.get(uuid)
+                else:  # falha ou nenhuma existe: tenta de novo depois
+                    self._details_failed[uuid] = True
+        return {u: station for u in wanted if (station := self._details.get(u)) is not None}
 
     # ------------------------------------------------------------------ logo (painel)
 

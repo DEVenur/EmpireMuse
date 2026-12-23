@@ -276,6 +276,27 @@ class JukeboxRadio(JukeboxStationMixin):
         if self.hub.health.unavailable(uuid):
             raise Refused("radio.refused.station_down")
 
+    async def live_access(self, member: Any, bot: Any, guild_id: int, channel_id: int, player: Any = None) -> Decision:
+        """O que um ``radio_play`` desta pessoa faria agora, sem efeito nenhum: ``DIRECT``, ``VOTE`` ou a recusa (``Refused``). A leitura do
+        premium usa o cache; quem toca confere tudo de novo."""
+        if await self.hub.premium.get(guild_id) is None:
+            raise Refused("radio.refused.no_premium")
+        if self.hub.manager.running_in(guild_id, channel_id):
+            raise Refused("jukebox.radio.has_24h")
+        try:
+            local_node(bot)
+        except LocalNodeUnavailable:
+            raise Refused("jukebox.radio.no_local_node") from None
+        if player is None:
+            await self.check_dj(member, bot, guild_id)
+            return Decision.DIRECT
+        decision, _ = await self._live_gate(member, player)
+        if decision.decision is Decision.DENY:
+            raise Refused(decision.reason)
+        if decision.decision is Decision.VOTE:
+            self._may_open_vote(player, member)
+        return decision.decision
+
     async def request_live(self, inter: Any, uuid: str, *, place_node: Optional[str] = None) -> Reply:
         """ "Tocar na minha call" (picker, busca, ``/fav_manager``): o texto de volta. ``Refused`` traz a recusa."""
         return await self._as_request(inter, self._request_live(inter, uuid, place_node))

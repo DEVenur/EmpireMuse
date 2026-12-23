@@ -33,6 +33,8 @@ def is_jukebox(path: str) -> bool:
 
 
 def is_radio(path: str) -> bool:
+    if path.startswith("/api/v1/player/"):
+        return False  # a prateleira do player tem o teste dela (test_player_radios.py)
     return "/radios" in path or "/radio-stations" in path
 
 
