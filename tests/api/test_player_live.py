@@ -283,6 +283,25 @@ async def test_refused_subscribes_neither_spend_the_ids_nor_stop_the_link(monkey
     assert [len(panel.got(sub)) for sub in refused] == [1] * 3 + [0] * 7  # os avisos além do teto são descartados
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize("anonymous", [False, True])
+async def test_one_client_cannot_silence_another_tabs_refusal(monkeypatch, anonymous):
+    monkeypatch.setattr(live, "MAX_SUBSCRIPTIONS", 8)
+    monkeypatch.setattr(live, "MAX_PER_SESSION", 1)
+    panel = Panel(LiveWorld().pool)
+    first, other = panel.login(1), panel.login(2)
+    panel.open(first)
+    panel.open(other)
+    sub = panel.open("inventado" if anonymous else first)
+    for _ in range(10):
+        panel.open("inventado" if anonymous else first, sub if anonymous else None)
+    refused = panel.open("inventado" if anonymous else other)
+
+    await panel.tick()
+
+    assert panel.kinds(refused) == ["detached" if anonymous else "error"]
+
+
 async def test_a_tab_closed_while_a_message_leaves_gets_nothing_more():
     world = LiveWorld((1, 2))
     panel = Panel(world.pool)
