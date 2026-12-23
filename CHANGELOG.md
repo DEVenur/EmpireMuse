@@ -8,6 +8,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Corrigido
+- Deploy: os dois compose da Hostinger, o `env.example.hostinger` e o egg do Pterodactyl passam as variáveis do painel externo, do player, da Activity e do relay das rádios (tudo desligado por padrão); o `deploy/README.md` diz como ligar.
 - Filtro de saída: a unit do filtro não declara mais `Before=empiremuse-host.service`, que impedia o bot de subir de novo depois de parado.
 - Rádio ao vivo: a estação é lida e conferida no DNS fora da trava do player, e uma falha passageira de DNS pede para tentar de novo sem contar contra a estação.
 - Rádio ao vivo: uma estação insegura ou que não resolve é recusada antes de criar o player ou abrir a votação.

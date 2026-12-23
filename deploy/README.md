@@ -21,6 +21,18 @@ Qual arquivo usar para cada tipo de implantação. Os guias em [`docs/guides/`](
 
 O `/update` só funciona com o proxy e um único `docker-compose.yml` na pasta do projeto, com a linha da imagem do bot fixa (`    image: empirecommunity/empiremuse:X.Y.Z@sha256:…`). O `docker-compose.yml` base não atende (a imagem vem de `${EMPIREMUSE_IMAGE:-…}`) e não há complemento por `-f` nem `include:`. Quem quer o `/update` parte de [`docker-compose.hostinger.yml`](docker-compose.hostinger.yml) ou [`docker-compose.hostinger-sem-traefik.yml`](docker-compose.hostinger-sem-traefik.yml) e segue [`auto-update.md`](../docs/guides/auto-update.md).
 
+## Painel externo, player e Activity (opcional)
+
+Tudo vem desligado. Nos dois compose da Hostinger, ligue assim:
+
+1. No `.env`, preencha `EXTERNAL_PANEL_URL` (https), `EXTERNAL_PANEL_API_SECRET` e `EXTERNAL_PANEL_SIGNING_SECRET` (duas chaves diferentes: `python -c "import secrets; print(secrets.token_hex(32))"` para cada uma), `EXTERNAL_PANEL_API_PORT=6100`, `EXTERNAL_PANEL_API_BIND=172.21.0.2` e `EXTERNAL_PANEL_API_CIDRS=172.21.0.0/24`. `PANEL_OAUTH_CLIENT_SECRET` também é obrigatória. Com qualquer uma errada ou faltando, nem a API nem o painel do bot sobem (o bot segue tocando).
+2. No compose, descomente a rede `bot-panel` (no serviço `bot` e no fim do arquivo) e ponha o painel nela com outro IP, `BOT_API_URL=http://172.21.0.2:6100` e `BOT_API_SECRET` igual a `EXTERNAL_PANEL_API_SECRET`. Nunca publique a porta 6100. Com o filtro de saída ligado, essa rede também precisa de um `mac_address` ([`COMPOSE.md`](egress-filter/COMPOSE.md)).
+3. No proxy, mande `/ws`, `/painel` e `/painel/` ao bot e o resto do domínio ao painel. No Traefik, a regra do bot vira ``Host(`seu-dominio`) && (Path(`/ws`) || Path(`/painel`) || PathPrefix(`/painel/`))``, com prioridade maior que a do painel.
+4. No portal do Discord, cadastre o redirect `<EXTERNAL_PANEL_URL>/auth/callback` (e `<EXTERNAL_PANEL_URL>/auth/connections/callback` para `LINKED_ACCOUNTS`).
+5. Ligue o que quiser com `true`: `USER_PLAYLISTS`, `LINKED_ACCOUNTS`, `PLAYER_DISCOVER` e `GROUP_TASTE` (dados pessoais: só com a sua Política de Privacidade dizendo isso) e `ACTIVITY_ENABLED`, com os servidores do `/player` em `ACTIVITY_COMMAND_GUILDS`. O [`.example.env`](../.example.env) explica cada uma.
+
+No Pterodactyl, as mesmas variáveis estão na aba **Startup**, mas o painel precisa alcançar a API por uma rede privada; esse arranjo não foi testado. O `docker-compose.yml` base lê tudo do `.env`.
+
 ## Retenção de logs (183 dias)
 
 Na instância hospedada (VPS com Docker Manager e Traefik compartilhado), o **`logrotate` é pré-requisito padrão do host** (instalação, o arquivo `host/logrotate-traefik-access` e a verificação estão no runbook). Quem hospeda por conta própria sem essa pilha **não precisa** dele.
