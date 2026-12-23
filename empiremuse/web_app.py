@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import signal
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Optional
@@ -901,7 +903,7 @@ def _shutdown_external_api(pool: BotPool, panel_app) -> None:
             logging.getLogger(__name__).warning("Falha ao encerrar as tarefas do painel (%s)", type(exc).__name__)
 
 
-def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop) -> None:
+def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop, pool: BotPool) -> None:
     """O SIGTERM (parada ou reinício pelo systemd ou Docker) para o laço, como o Ctrl-C, e o ``finally`` do ``start`` roda.
 
     Um segundo SIGTERM volta a matar o processo na hora. O laço do Windows não tem ``add_signal_handler``.
@@ -912,6 +914,8 @@ def _stop_on_sigterm(ioloop: tornado.ioloop.IOLoop) -> None:
 
     def stop() -> None:
         loop.remove_signal_handler(signal.SIGTERM)
+        pool.terminating = True
+        pool.killing_state = True
         ioloop.stop()
 
     loop.add_signal_handler(signal.SIGTERM, stop)
@@ -921,12 +925,25 @@ def start(pool: BotPool, config: dict = None):
     if not config:
         config = load_config()
     panel_app = run_app(pool, config=config)
-    _stop_on_sigterm(tornado.ioloop.IOLoop.instance())
+    loop = tornado.ioloop.IOLoop.instance()
+    pool.terminating = False
+    _stop_on_sigterm(loop, pool)
     try:
-        tornado.ioloop.IOLoop.instance().start()
+        loop.start()
     finally:
+        pool.killing_state = True
         _shutdown_panel(panel_app)
         _shutdown_external_api(pool, panel_app)
+        if pool.terminating:
+            try:
+                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=10)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Falha ao encerrar o bot (%s)", type(exc).__name__)
+            # Mesmo com shutdown(wait=False), o Python espera pelas threads ao sair.
+            # Só depois das gravações, limite a espera final por trabalhos presos.
+            fallback = threading.Timer(2, os._exit, args=(pool.exit_code,))
+            fallback.daemon = True
+            fallback.start()
 
 
 if __name__ == "__main__":
