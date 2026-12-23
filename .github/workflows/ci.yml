@@ -451,6 +451,7 @@ jobs:
         env:
           EMPIREMUSE_DOMAIN: example.invalid
           DOCKER_GID: "999"
+          PANEL_TRUSTED_PROXY_CIDRS: 192.0.2.0/24
           PANEL_BASE_URL: https://painel.exemplo.invalid
           RPC_PUBLIC_URL: wss://painel.exemplo.invalid/ws
         run: |
@@ -472,6 +473,7 @@ jobs:
         env:
           EMPIREMUSE_DOMAIN: example.invalid
           DOCKER_GID: "999"
+          PANEL_TRUSTED_PROXY_CIDRS: 192.0.2.0/24
           PANEL_BASE_URL: https://painel.exemplo.invalid
           RPC_PUBLIC_URL: wss://painel.exemplo.invalid/ws
         run: |
