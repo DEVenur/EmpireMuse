@@ -136,7 +136,7 @@ SERVER_PID=$!
 # O compose de produção do repositório, com a imagem de teste.
 mkdir -p "$PROJECT"
 sed "s|^    image: empirecommunity/empiremuse:.*|    image: $IMAGE:2.3.0@${DIGEST[2.3.0]}|" "$REPO/deploy/docker-compose.hostinger.yml" > "$COMPOSE"
-echo "DOCKER_GID=999" > "$PROJECT/.env"
+printf 'DOCKER_GID=999\nPANEL_TRUSTED_PROXY_CIDRS=192.0.2.0/24\n' > "$PROJECT/.env"
 uncomment() { # uncomment macs|lock   descomenta exatamente as linhas do bloco opt-in, como o COMPOSE.md manda
     python3 - "$COMPOSE" "$1" << 'PY'
 import re

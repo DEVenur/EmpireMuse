@@ -93,7 +93,9 @@ async def open_stream(
         await player.process_next()
         if not await relay.wait_flowing(token, flow_wait):
             # só "toca" quando o áudio chegou: fluxo mudo é falha, não estado. Se o relay chegou a abrir a estação, a culpa é dela
-            raise StationFailure if relay.reached(token) else RuntimeError("o fluxo não chegou ao Lavalink")
+            if relay.reached(token) and not relay.limited(token):
+                raise StationFailure
+            raise RuntimeError("o fluxo não chegou ao Lavalink")
         return track
     except BaseException as error:
         station_fault = (

@@ -209,6 +209,64 @@ async def test_songs_that_arrive_after_the_vote_opened_need_half_of_the_call(mon
         assert player.radio_mode.uuid == UUID
 
 
+@pytest.mark.regression
+@pytest.mark.parametrize("path", ["direct", "vote_passes", "resume", "retry"])
+async def test_the_station_is_read_outside_the_radio_lock(monkeypatch, path):
+    """O DNS do filtro de IP pode levar segundos: nenhuma leitura que o faz segura o ``radio_lock``."""
+    world, player = radio_world(monkeypatch, who="nobody" if path == "vote_passes" else "staff", current=None)
+    if path == "vote_passes":
+        player.current = "música"
+    locked = []
+    directory = world.hub.directory
+    for name in ("fresh_for_play", "playable"):
+
+        def spy(real):
+            async def read(uuid):
+                locked.append(player.radio_lock.locked())
+                return await real(uuid)
+
+            return read
+
+        setattr(directory, name, spy(getattr(directory, name)))
+    if path == "vote_passes":
+        assert await by_service(world) == "vote"
+        await world.radio.vote_click(world.inter(world.members[11]), player.radio_vote.nonce)
+    else:
+        assert await by_service(world) == "done"
+    if path == "resume":
+        await world.radio.resume_live(player)
+    elif path == "retry":
+        world.radio.on_stream_lost(player)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        world.sleeper.release()
+        for _ in range(20):
+            await asyncio.sleep(0)
+    assert player.radio_mode is not None and locked and not any(locked)
+    assert len(locked) == (1 if path == "direct" else 2)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("refusal", ["unsafe", "unresolvable"])
+async def test_a_station_the_guard_refuses_opens_no_vote(monkeypatch, refusal):
+    world, player = radio_world(monkeypatch)
+    world.hub.directory.playable = AsyncMock(
+        return_value=None, side_effect=DirectoryError("dns") if refusal == "unresolvable" else None
+    )
+    reason = "unavailable" if refusal == "unresolvable" else "not_found"
+    assert await by_service(world) == f"refused:radio_unavailable:{reason}"
+    assert player.radio_vote is None and player.current == "música"
+
+
+@pytest.mark.regression
+async def test_a_station_the_guard_refuses_is_refused_before_any_player(monkeypatch):
+    world, _ = radio_world(monkeypatch)
+    world.hub.directory.playable = AsyncMock(return_value=None)
+    with pytest.raises(RadioRefused) as refused:
+        await world.radio.find_station(10, UUID)
+    assert refused.value.key == "radio.live.not_found"
+
+
 # ---------------------------------------------------------------------- recusas e saída
 
 
@@ -395,7 +453,7 @@ async def test_a_refused_radio_removes_the_player_it_brought(monkeypatch, when, 
 async def test_a_refused_lookup_counts_for_the_wait_of_who_asked(monkeypatch, door, down):
     world, player = radio_world(monkeypatch, who="staff" if door == "direct" else "nobody")
     lookup = AsyncMock(return_value=None, side_effect=DirectoryError("network") if down else None)
-    world.hub.directory.by_uuid_strict = world.hub.directory.fresh_for_play = lookup
+    world.hub.directory.playable = world.hub.directory.fresh_for_play = lookup
 
     async def ask(uid=10):
         if door != "no_player":

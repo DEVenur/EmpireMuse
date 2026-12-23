@@ -865,6 +865,11 @@ def run_app(pool: BotPool, config: dict = None):
     trusted_networks, cidr_warnings = parse_trusted_proxy_cidrs(config.get("PANEL_TRUSTED_PROXY_CIDRS"))
     for warning in cidr_warnings:
         logger.warning("%s", warning)
+    if trusted and not str(config.get("PANEL_TRUSTED_PROXY_CIDRS") or "").strip():
+        logger.warning(
+            "PANEL_TRUST_PROXY ligado sem PANEL_TRUSTED_PROXY_CIDRS: só o loopback é confiável, e atrás de um proxy "
+            "em outra rede todo visitante vira o IP do proxy."
+        )
     panel_app = None
     panel_routes = None
     if external.server is not None:

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from empiremuse.utils.url_guard import UnsafeUrl
 from empiremuse.utils.radio.directory import AiohttpJsonFetcher, Directory, DirectoryError, TokenBucket
 
 pytestmark = pytest.mark.critical
@@ -566,3 +567,32 @@ class TestReserveAndPerServer:
         clock.now += 2
         await d.search("depois de 2 s", key=500)
         assert len(fetcher.calls) == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("read", ["fresh_for_play", "playable"])
+@pytest.mark.parametrize(
+    ("cause", "passing"),
+    [
+        (TimeoutError(), True),
+        (socket.gaierror(socket.EAI_AGAIN, "x"), True),
+        (socket.gaierror(socket.EAI_NONAME, "x"), False),
+        (None, False),  # endereço privado
+    ],
+)
+async def test_a_passing_dns_failure_is_not_the_station_fault(read, cause, passing):
+    async def guard(url):
+        raise UnsafeUrl("radio.example") from cause
+
+    d, _, _ = directory(
+        {"/json/stations/byuuid": [station()], f"/json/url/{UUID}": {"ok": True, "url": "http://new.example/s"}},
+        bucket=TokenBucket(rate=10, capacity=10),
+    )
+    d.stream_guard = guard
+
+    if passing:
+        with pytest.raises(DirectoryError):
+            await getattr(d, read)(UUID)
+    else:
+        assert await getattr(d, read)(UUID) is None

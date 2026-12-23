@@ -14,7 +14,8 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple, Optional
+from functools import partial
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 import disnake
 
@@ -57,6 +58,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 FLOW_WAIT_S = 25.0  # como a 24 h: o primeiro áudio tem de chegar ao Lavalink neste prazo
+
+
+class _Reading(NamedTuple):
+    """O que uma nova tentativa leu fora do lock."""
+
+    premium: bool = True
+    station: Optional[Station] = None
+    error: Optional[Exception] = None
 
 
 @dataclass
@@ -338,35 +347,47 @@ class JukeboxRadio(JukeboxStationMixin):
         """A rádio ao vivo no player da call de ``member`` (já conferida por ``check_live``): a porta, a votação ou o começo, tudo sob o lock."""
         guild_id, bot = player.guild_id, player.bot
         member = live_member(player, member.id) or member
-        async with player.radio_lock:
-            if player.is_closing:
-                raise Refused("jukebox.radio.player_closed")
-            # dentro do lock, de novo: quem pediu está AGORA na call deste player (Minor 3); a P12 olha essa call
-            channel_id = self._requester_channel(member, player)
-            wait = max(switch_wait(player.radio_switched_at, self.now()), self._lookup_wait(member.id))
-            if wait > 0:
-                raise Refused(
-                    "jukebox.radio.switch_wait", retry_after=wait
-                )  # [s1, S3]: vale também para começos seguidos
-            # antes das leituras: um pedido recusado, ou que só abre votação, não as gasta (S2)
-            if (opened := await self._live_decision(member, player, uuid, place_node)) is not None:
-                return opened
-            await self._entry_checks(
-                guild_id, channel_id, bot
-            )  # dentro do lock: nada do que valia antes de esperar vale agora
-            station = await self._look_up(member.id, uuid, self.hub.directory.fresh_for_play)
-            # a porta por último: músicas de outras pessoas podem ter entrado durante as leituras (o serviço usa outro lock). Entre ela e
-            # o descarte da fila não há espera
-            if (opened := await self._live_decision(member, player, uuid, place_node, station)) is not None:
-                return opened
-            await self._start(player, station, starter_id=member.id, place_node=place_node)
-        return "jukebox.radio.started", {"station": stored_text(station.name, 80)}
+        vetted: Optional[Station] = None  # conferida para abrir a votação
+        fresh: Optional[Station] = None  # relida para tocar agora
+        # as leituras da estação (diretório e DNS) ficam fora do lock; a cada volta tudo é conferido de novo
+        while True:
+            async with player.radio_lock:
+                if player.is_closing:
+                    raise Refused("jukebox.radio.player_closed")
+                # dentro do lock, de novo: quem pediu está AGORA na call deste player (Minor 3); a P12 olha essa call
+                channel_id = self._requester_channel(member, player)
+                wait = max(switch_wait(player.radio_switched_at, self.now()), self._lookup_wait(member.id))
+                if wait > 0:
+                    raise Refused(
+                        "jukebox.radio.switch_wait", retry_after=wait
+                    )  # [s1, S3]: vale também para começos seguidos
+                if fresh is not None:
+                    await self._entry_checks(guild_id, channel_id, bot)
+                # a porta por último: músicas de outras pessoas podem ter entrado durante as leituras (o serviço usa outro lock). Entre ela
+                # e o descarte da fila não há espera
+                opened = await self._live_decision(member, player, uuid, place_node, fresh or vetted)
+                if opened is Decision.VOTE:  # falta a estação para abrir a votação
+                    read, to_play = self.hub.directory.playable, False
+                elif opened is not None:
+                    return opened
+                elif fresh is not None:
+                    await self._start(player, fresh, starter_id=member.id, place_node=place_node)
+                    return "jukebox.radio.started", {"station": stored_text(fresh.name, 80)}
+                else:
+                    # antes da leitura: um pedido recusado não a gasta (S2)
+                    await self._entry_checks(guild_id, channel_id, bot)
+                    read, to_play = self.hub.directory.fresh_for_play, True
+            station = await self._look_up(member.id, uuid, read)
+            if to_play:
+                fresh = station
+            else:
+                vetted = station
 
     async def _live_decision(
-        self, member: Any, player: Any, uuid: str, place_node: Optional[str], station: Optional[Station] = None
-    ) -> Optional[Reply]:
-        """A porta da rádio ao vivo, sob o lock: recusa (``Refused``), voto aberto (a resposta) ou ``None`` (pode começar). Com a ``station``
-        já lida, o ``None`` vale para o estado de agora: nada espera depois de ele ser lido."""
+        self, member: Any, player: Any, uuid: str, place_node: Optional[str], station: Optional[Station]
+    ) -> Union[Reply, Decision, None]:
+        """A porta da rádio ao vivo, sob o lock: recusa (``Refused``), voto aberto (a resposta), ``Decision.VOTE`` (falta ler a ``station``
+        para abrir o voto) ou ``None`` (pode começar). O ``None`` vale para o estado de agora: nada espera depois de ele ser lido."""
         decision, songs = await self._live_gate(member, player)
         if player.is_closing:
             raise Refused("jukebox.radio.player_closed")
@@ -374,13 +395,13 @@ class JukeboxRadio(JukeboxStationMixin):
             raise Refused(decision.reason)
         if decision.decision is Decision.DIRECT:
             return None
-        self._may_open_vote(player, member)
-        if station is None:
-            station = await self._look_up(member.id, uuid, self.hub.directory.by_uuid_strict)
-        vote = self._new_vote(player, member, Target.LIVE, uuid, station.name, place_node=place_node)
+        name = station.name if station is not None else ""
+        vote = self._new_vote(player, member, Target.LIVE, uuid, name, place_node=place_node)
         vote.uncapped = songs
         # sozinho (ou o único elegível): n = 1, passa no ato e segue como DJ (Q1)
-        return None if self._passes(player, vote) else await self._post_vote(player, vote)
+        if self._passes(player, vote):
+            return None
+        return Decision.VOTE if station is None else await self._post_vote(player, vote)
 
     async def _live_gate(self, member: Any, player: Any) -> tuple[Gate, bool]:
         """A porta da rádio ao vivo e se ela entraria no lugar de músicas (então quem só começou o player não é DJ, núcleo 4b). O estado é
@@ -432,7 +453,7 @@ class JukeboxRadio(JukeboxStationMixin):
         """A estação existe e o diretório responde: conferido antes de criar um player para ela."""
         if (wait := self._lookup_wait(user_id)) > 0:
             raise Refused("jukebox.radio.switch_wait", retry_after=wait)
-        return await self._look_up(user_id, uuid, self.hub.directory.by_uuid_strict)
+        return await self._look_up(user_id, uuid, self.hub.directory.playable)
 
     async def _look_up(self, user_id: int, uuid: str, read: Callable[[str], Awaitable[Optional[Station]]]) -> Station:
         refused = "radio.live.not_found"
@@ -942,25 +963,30 @@ class JukeboxRadio(JukeboxStationMixin):
             if member.id in vote.voters:
                 return "jukebox.radio.vote.already", {}
             vote.voters.add(member.id)  # DJ ou admin que vota conta como 1 voto comum
-            if self._passes(player, vote):
-                await self._pass(player)
+            if not self._passes(player, vote):
+                await self._show_vote(player, vote)
                 return "jukebox.radio.vote.counted", {}
-            try:
-                await vote.message.edit(
-                    **self._vote_payload(player, vote), allowed_mentions=disnake.AllowedMentions.none()
-                )
-            except Exception as error:  # noqa: BLE001 - o voto contou mesmo assim; só o tipo vai ao log
-                logger.warning("Mensagem da votação do modo rádio não atualizada (%s)", type(error).__name__)
-            _changed(player)
-            return "jukebox.radio.vote.counted", {}
+            finish = await self._pass(player)
+        if finish is not None:
+            await finish()
+        return "jukebox.radio.vote.counted", {}
 
-    async def _pass(self, player: Any) -> None:
-        """Passou (sob o lock): lê e limpa o voto de uma vez e executa o alvo como DJ, refazendo TODAS as pré-condições (§2.3)."""
+    async def _show_vote(self, player: Any, vote: RadioVote) -> None:
+        """A contagem nova na mensagem do voto."""
+        try:
+            await vote.message.edit(**self._vote_payload(player, vote), allowed_mentions=disnake.AllowedMentions.none())
+        except Exception as error:  # noqa: BLE001 - o voto contou mesmo assim; só o tipo vai ao log
+            logger.warning("Mensagem da votação do modo rádio não atualizada (%s)", type(error).__name__)
+        _changed(player)
+
+    async def _pass(self, player: Any) -> Optional[Callable[[], Awaitable[None]]]:
+        """Passou (sob o lock): lê e limpa o voto de uma vez e executa o alvo como DJ, refazendo TODAS as pré-condições (§2.3). O ao vivo
+        devolve o resto do trabalho, que quem chama roda DEPOIS de soltar o lock (a releitura da estação faz rede e DNS)."""
         from empiremuse.utils.music import jukebox_ui
 
         vote = self._cancel_vote(player)
         if vote is None:
-            return
+            return None
         tr = self._tr(player)
         author = player.guild.get_member(vote.author_id)
         mention = getattr(author, "mention", f"<@{vote.author_id}>")
@@ -969,27 +995,47 @@ class JukeboxRadio(JukeboxStationMixin):
                 raise Refused("jukebox.radio.vote.expired")
             channel_id = self._player_channel_id(player)
             if vote.target is Target.LIVE and vote.uuid is not None:
-                await self._entry_checks(player.guild.id, channel_id, player.bot)
-                station = await self._look_up(vote.author_id, vote.uuid, self.hub.directory.fresh_for_play)
+                return partial(self._pass_live, player, vote, vote.uuid)
+            if vote.target is Target.STATION and vote.uuid is not None:
+                # premium, 24 h na call e a estação relida agora; o pool e o efeito saem do lock (o mixin fecha a mensagem)
+                await self._pass_station(player, vote, channel_id)
+                return None
+            await self._to_idle(player)
+            text = jukebox_ui.vote_passed_leave(tr, mention)
+        except Exception as error:  # noqa: BLE001 - banco ou diretório fora (S1): a mensagem fecha mesmo assim; só o tipo vai ao log
+            text = self._vote_failure(tr, error)
+        await self._close_vote_message(vote, text, mention_id=vote.author_id if vote.target is Target.LEAVE else None)
+        return None
+
+    async def _pass_live(self, player: Any, vote: RadioVote, uuid: str) -> None:
+        """A estação do voto relida sem o lock; com ele de volta, tudo é conferido de novo antes de a rádio começar."""
+        from empiremuse.utils.music import jukebox_ui
+
+        tr = self._tr(player)
+        try:
+            station = await self._look_up(vote.author_id, uuid, self.hub.directory.fresh_for_play)
+            async with player.radio_lock:
+                if vote.epoch != player.radio_epoch:
+                    raise Refused("jukebox.radio.vote.expired")
+                await self._entry_checks(player.guild.id, self._player_channel_id(player), player.bot)
                 await self._check_vote_allowed(player, vote)
                 if not self._passes(player, vote):
                     # durante as leituras alguém que votou saiu, ou entraram músicas que a call não votou tirar
                     raise Refused("jukebox.radio.vote.expired")
                 await self._start(player, station, starter_id=vote.author_id, place_node=vote.place_node)
-                text = jukebox_ui.vote_passed_live(tr, station.name)
-            elif vote.target is Target.STATION and vote.uuid is not None:
-                # premium, 24 h na call e a estação relida agora; o pool e o efeito saem do lock (o mixin fecha a mensagem)
-                await self._pass_station(player, vote, channel_id)
-                return
-            else:
-                await self._to_idle(player)
-                text = jukebox_ui.vote_passed_leave(tr, mention)
-        except Refused as refused:
-            text = jukebox_ui.vote_failed(tr, tr(refused.key, **refused.fields))
-        except Exception as error:  # noqa: BLE001 - banco ou diretório fora (S1): a mensagem fecha mesmo assim; só o tipo vai ao log
-            logger.warning("Votação do modo rádio passou, mas o efeito falhou (%s)", type(error).__name__)
-            text = jukebox_ui.vote_failed(tr, tr("radio.owner.unavailable"))
-        await self._close_vote_message(vote, text, mention_id=vote.author_id if vote.target is Target.LEAVE else None)
+            text = jukebox_ui.vote_passed_live(tr, station.name)
+        except Exception as error:  # noqa: BLE001 - como no ``_pass``
+            text = self._vote_failure(tr, error)
+        await self._close_vote_message(vote, text)
+
+    @staticmethod
+    def _vote_failure(tr: Any, error: Exception) -> str:
+        from empiremuse.utils.music import jukebox_ui
+
+        if isinstance(error, Refused):
+            return jukebox_ui.vote_failed(tr, tr(error.key, **error.fields))
+        logger.warning("Votação do modo rádio passou, mas o efeito falhou (%s)", type(error).__name__)
+        return jukebox_ui.vote_failed(tr, tr("radio.owner.unavailable"))
 
     async def _expire(self, player: Any, vote: RadioVote) -> None:
         from empiremuse.utils.music import jukebox_ui
@@ -1006,10 +1052,12 @@ class JukeboxRadio(JukeboxStationMixin):
             vote = player.radio_vote
             if vote is None or vote.nonce != nonce:
                 return
-            if vote.epoch == player.radio_epoch and self._passes(player, vote):
-                await self._pass(player)  # recalculado no prazo: quem saiu da call pode ter baixado o quórum
+            if vote.epoch != player.radio_epoch or not self._passes(player, vote):
+                await self._expire(player, vote)
                 return
-            await self._expire(player, vote)
+            finish = await self._pass(player)  # recalculado no prazo: quem saiu da call pode ter baixado o quórum
+        if finish is not None:
+            await finish()
 
     @staticmethod
     async def _close_vote_message(vote: RadioVote, text: str, *, mention_id: Optional[int] = None) -> None:
@@ -1057,10 +1105,13 @@ class JukeboxRadio(JukeboxStationMixin):
             mode.retry_at = self.wall() + retry.delay
             _changed(player)
             await self.sleep(retry.delay)
+            if player.radio_mode is not mode or player.radio_epoch != epoch or player.is_closing:
+                return
+            reading = await self._reread(player, mode)
             async with player.radio_lock:
                 if player.radio_mode is not mode or player.radio_epoch != epoch or player.is_closing:
                     return
-                if not await self._reopen(player, mode):
+                if not await self._reopen(player, mode, reading):
                     continue
                 return
 
@@ -1073,7 +1124,14 @@ class JukeboxRadio(JukeboxStationMixin):
             mode.track, mode.on_air = None, False
             _changed(player)
             await self._revoke(mode)
-            if await self._reopen(player, mode):
+            epoch = player.radio_epoch
+        reading = await self._reread(player, mode)
+        async with player.radio_lock:
+            if player.radio_mode is not mode or player.radio_epoch != epoch or player.is_closing:
+                return
+            if mode.track is not None:
+                return  # outra volta abriu o fluxo durante a leitura
+            if await self._reopen(player, mode, reading):
                 retry = mode.retry_task
                 if retry is not None and not retry.done() and retry is not asyncio.current_task():
                     retry.cancel()  # a volta pendente não abre um segundo fluxo depois desta (CodeRabbit, PR 270)
@@ -1084,13 +1142,26 @@ class JukeboxRadio(JukeboxStationMixin):
         if mode.retry_task is None or mode.retry_task.done():
             mode.retry_task = self._spawn(self._recover(player, mode, epoch))
 
-    async def _reopen(self, player: Any, mode: RadioMode) -> bool:
-        """Uma nova tentativa (sob o lock): premium de novo (Q4), estação relida (``fresh_for_play``) e ficha nova do relay."""
+    async def _reread(self, player: Any, mode: RadioMode) -> _Reading:
+        """Premium de novo (Q4) e a estação relida (``fresh_for_play``), SEM o lock: diretório e DNS podem demorar."""
         try:
             if await self.hub.premium.fresh(player.guild.id) is None:
+                return _Reading(premium=False)
+            return _Reading(station=await self.hub.directory.fresh_for_play(mode.uuid))
+        except Exception as error:  # noqa: BLE001 - quem trata é o ``_reopen``
+            return _Reading(error=error)
+
+    async def _reopen(self, player: Any, mode: RadioMode, reading: Optional[_Reading] = None) -> bool:
+        """Uma nova tentativa (sob o lock) com o que o ``_reread`` leu: ficha nova do relay."""
+        if reading is None:
+            reading = await self._reread(player, mode)
+        try:
+            if not reading.premium:
                 mode.attempt = len(LIVE_RETRY_S)  # sem premium a Jukebox para já, sem contar na saúde
                 return False
-            station = await self.hub.directory.fresh_for_play(mode.uuid)
+            if reading.error is not None:
+                raise reading.error
+            station = reading.station
             if station is None:
                 mode.fault = True
                 return False

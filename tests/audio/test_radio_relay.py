@@ -862,6 +862,21 @@ class TestFlowAndReach:
             assert r.reached(token) is True and await r.wait_flowing(token, 0.05) is False
 
     @pytest.mark.asyncio
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("errno", "passing"), [(socket.EAI_AGAIN, True), (socket.EAI_NONAME, False)])
+    async def test_a_passing_dns_failure_is_not_the_station_fault(self, errno, passing):
+        async def down(host, port):
+            raise socket.gaierror(errno, "x")
+
+        async with relay() as r:
+            r._resolve = down
+            token = r.register("http://radio.example:8000/live", codec="MP3", bitrate=128)
+
+            await fetch(r, token)
+
+            assert r.limited(token) is passing and r.refused(token) is True
+
+    @pytest.mark.asyncio
     async def test_a_409_from_the_consumer_limit_is_not_reaching_the_station(self):
         async with (
             Station(sends(b"HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n", MP3 + b"A" * 10)) as station,

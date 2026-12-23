@@ -16,15 +16,11 @@ from collections.abc import Mapping
 CLOUDFLARE_IP_HEADER = "CF-Connecting-IP"
 # IP no lugar de um par que não deu para ler: um valor só, que não é endereço de ninguém.
 UNKNOWN_PEER = "unknown"
-# Padrão de PANEL_TRUSTED_PROXY_CIDRS: o mínimo que mantém a hospedagem própria comum funcionando. Loopback (proxy no mesmo host, ou o
-# bot rodando direto no host) e 172.16.0.0/12, onde os pools padrão do Docker normalmente criam as redes de bridge e de compose (o proxy
-# do compose e o gateway de uma porta publicada só no loopback). Normalmente, não sempre: os pools passam para 192.168/16 quando
-# 172.17-31 se esgotam, o daemon.json pode mudar os pools, e Docker rootless e Podman usam 10.x. 10/8, 192.168/16 e fc00::/7 ficam de
-# fora: quem usa essas redes lista a do proxy em PANEL_TRUSTED_PROXY_CIDRS (de preferência só o IP do proxy).
+# Padrão de PANEL_TRUSTED_PROXY_CIDRS: só loopback (proxy no mesmo host, ou o bot rodando direto no host). Um proxy em outra rede (compose,
+# gateway do Docker, rede local) precisa estar em PANEL_TRUSTED_PROXY_CIDRS (de preferência só o IP dele).
 DEFAULT_TRUSTED_PROXY_CIDRS = (
     "127.0.0.0/8",
     "::1/128",
-    "172.16.0.0/12",
 )
 
 # Redes onde um proxy legítimo costuma ficar (RFC 1918, ULA e CGNAT/Tailscale) para o aviso de proxy fora da lista;
@@ -75,7 +71,7 @@ def client_ip_from_headers(headers: Mapping[str, str], trust_proxy: bool, fallba
 def parse_trusted_proxy_cidrs(raw: object) -> tuple[tuple[IPNetwork, ...], tuple[str, ...]]:
     """``PANEL_TRUSTED_PROXY_CIDRS`` (lista separada por vírgula) em redes e avisos (texto fixo, sem os valores digitados).
 
-    Vazio ou ausente usa o padrão (``DEFAULT_TRUSTED_PROXY_CIDRS``: loopback e ``172.16.0.0/12``). Com entradas, só elas valem (a lista SUBSTITUI o padrão); entrada inválida é ignorada e, se TODAS
+    Vazio ou ausente usa o padrão (``DEFAULT_TRUSTED_PROXY_CIDRS``: só loopback). Com entradas, só elas valem (a lista SUBSTITUI o padrão); entrada inválida é ignorada e, se TODAS
     forem inválidas, a lista fica VAZIA (nenhum proxy confiável: o IP do visitante cai para o IP do par), nunca o padrão. Avisa também de
     bits de host (``10.0.0.5/8`` vira ``10.0.0.0/8``) e de rede que cobre todo o endereçamento (``0.0.0.0/0``, ``::/0``).
     Uma tupla vazia significa o mesmo em todo o código: ninguém é confiável.
