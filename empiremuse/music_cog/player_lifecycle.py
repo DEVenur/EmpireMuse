@@ -174,28 +174,28 @@ class PlayerLifecycleMixin:
                     inter.author, bot, guild, channel, guild_data=guild_data, node=node, on_created=remember
                 )
                 control.preparing.mark(player, request, made=player is created)
+
+            if not player.static and player.text_channel:
+                if message_inter and inter.bot != bot:
+                    player.message = message_inter
+                elif modal_message_id:
+                    try:
+                        player.message = await player.text_channel.fetch_message(modal_message_id)
+                    except Exception:
+                        pass
+
+                if not player.has_thread:
+                    player.message = None
+                else:
+                    await self.thread_jukebox(message_inter.thread, reopen=True, bot=bot)
+
+            return player
         except BaseException:
             # A remoção também toma a vaga de criação. Só o criador pode desfazer o player.
             if created is not None:
                 control.preparing.mark(created, request, made=True)
                 await control.preparing.finish(request, refused=True)
             raise
-
-        if not player.static and player.text_channel:
-            if message_inter and inter.bot != bot:
-                player.message = message_inter
-            elif modal_message_id:
-                try:
-                    player.message = await player.text_channel.fetch_message(modal_message_id)
-                except Exception:
-                    pass
-
-            if not player.has_thread:
-                player.message = None
-            else:
-                await self.thread_jukebox(message_inter.thread, reopen=True, bot=bot)
-
-        return player
 
     async def build_player(
         self,

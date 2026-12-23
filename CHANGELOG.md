@@ -9,6 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 - Player ao vivo: avisos de abas com sessão inválida e de abas com identificador repetido têm filas separadas, com um aviso por aba.
+- Player: se a preparação da mensagem ou da conversa falhar, o pedido libera o player ocioso que criou.
 
 ### Adicionado
 - Activity (T-1214): ao abrir o player em uma call de voz, um bot livre tenta entrar sem tocar música. Se já houver um player no servidor, ele fica onde está.
