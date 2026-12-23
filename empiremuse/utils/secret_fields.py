@@ -9,7 +9,8 @@ Regras:
 - Valor que não decifra (chave desconhecida, adulterado, mal formado) vale ``""`` para o código, mas é ``UnreadableSecret``: a próxima
   gravação o devolve ao banco como estava (só um token novo ou um ``""`` explícito o substituem). O log conta, nunca mostra dado.
 - Sem chave: todo token lido é ilegível (vale ``""``) e gravar um token novo levanta ``DataKeyMissing`` (texto puro nunca vai ao banco).
-- Depois da migração da subida, texto puro num campo de token vale ``""`` (``trust_plaintext``).
+- Texto puro num campo de token só vale num banco legado (sem marca de migração e sem nada cifrado, ``utils/data_secrets.py``); fora
+  dele é ilegível (vale ``""``, nunca é cifrado; ``trust_plaintext``), de uma subida para outra.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ Path = tuple[str, ...]
 
 # (banco, coleção) no vocabulário de ``utils/db.py``: ``collection``, ``db_name``
 USERS_SCOPE = ("global", "users")
+# ATENÇÃO: um token ilegível chega ao código como ``UnreadableSecret`` (vale ``""``). Qualquer operação de ``str`` sobre ele antes de
+# gravar de volta (``strip``, f-string, ``json`` ida e volta, ``str(v)``, ``v or ""``) devolve um ``""`` comum, e a gravação seguinte
+# apaga o token que outra chave lê. Copie o valor como está (``deepcopy``/``dict`` preservam) ou troque-o de propósito.
 USER_SECRET_FIELDS: tuple[Path, ...] = (("token",), ("lastfm", "sessionkey"))
 USER_SECRET_TOPS = tuple(dict.fromkeys(path[0] for path in USER_SECRET_FIELDS))  # os campos de topo que guardam token
 YOUTUBE_SCOPE = ("global", "global")
@@ -79,11 +83,16 @@ def _label(path: Path) -> str:
 
 
 class UnreadableSecret(str):
-    """Um token guardado que este processo não consegue ler (sem chave, chave desconhecida, adulterado, texto puro sem chave).
+    """Um token guardado que este processo não consegue ler (sem chave, chave desconhecida, adulterado, texto puro fora de
+    um banco legado).
 
     Para o código vale ``""`` (é uma ``str`` vazia: falsa e igual a ``""``), mas carrega o valor cru: a próxima gravação do documento o
     devolve ao banco como estava, para uma gravação sem relação (``last_tracks``, prefixo) nunca destruir um token que outra chave lê.
     Trocar o campo por um token novo ou por ``""`` explícito (desligar, apagar dados) substitui o valor. O ``repr`` não mostra o cru.
+
+    ATENÇÃO: toda operação de ``str`` (``strip``, concatenação, f-string, ``str(v)``, ``v or ""``, ``json.dumps``/``loads``) devolve uma
+    ``str`` comum, sem o ``raw``: se esse resultado for gravado, o token some (é o caminho de perda que esta classe fecha). Passe adiante o
+    próprio objeto; ``copy``/``deepcopy``/``pickle`` o preservam (``__reduce__``).
     """
 
     raw: str
@@ -99,13 +108,20 @@ class UnreadableSecret(str):
         return (UnreadableSecret, (self.raw,))
 
 
+def unreadable_paths(doc: Mapping[str, Any]) -> list[str]:
+    """Os campos de token (caminho com ponto) de um documento aberto de ``global.users`` que este processo não lê."""
+    return [".".join(path) for path in USER_SECRET_FIELDS if isinstance(get_path(doc, path), UnreadableSecret)]
+
+
 class SecretCodec:
-    """``trust_plaintext``: texto puro legado vale até a migração da subida terminar; depois, texto puro num campo de token é
-    tratado como ausente (pode ter sido plantado por quem escreve no banco) e some na próxima gravação."""
+    """``trust_plaintext``: texto puro vale só num banco legado, até a migração terminar. A subida o decide pela marca de migração
+    persistida (``data_secrets.plan_store``) antes de qualquer leitura; fora disso, texto puro num campo de token é tratado como ausente
+    (pode ter sido plantado por quem escreve no banco): vale ``""``, nunca é cifrado e fica no banco como está (``UnreadableSecret``).
+    Começa ``False``: sem a decisão, não vale."""
 
     def __init__(self, cipher: DataCipher) -> None:
         self.cipher = cipher
-        self.trust_plaintext = True
+        self.trust_plaintext = False
 
     applies = staticmethod(applies)
 
@@ -119,10 +135,12 @@ class SecretCodec:
             if self.trust_plaintext:
                 return value  # legado em texto puro: vale até ser regravado (cifrado)
             logger.warning(
-                "Token em texto puro depois da migração (campo %s): tratado como ausente e removido na próxima gravação.",
+                "Token em texto puro fora de um banco legado (campo %s): tratado como ausente e nunca cifrado.",
                 _label(path),
             )
-            return ""
+            return UnreadableSecret(
+                value
+            )  # preservado: se a marca não pôde ser lida nesta subida, o legado não se perde
         try:
             return self.cipher.decrypt(value, field_aad(collection, db_name, doc_id, path))
         except DecryptFailed as error:

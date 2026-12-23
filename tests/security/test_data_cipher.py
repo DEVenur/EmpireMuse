@@ -27,7 +27,8 @@ from empiremuse.utils.data_cipher import (
     key_id,
     parse_key,
 )
-from empiremuse.utils.data_secrets import MIGRATION_BATCH, boot_check, migrate, run_migration
+from empiremuse.utils.data_migration import MIGRATION_BATCH, migrate, run_migration
+from empiremuse.utils.data_secrets import StorePlan, boot_check
 from empiremuse.utils.db import LocalDatabase, MongoDatabase
 from empiremuse.utils.secret_fields import USERS_SCOPE, YOUTUBE_DOC_ID, SecretCodec, UnreadableSecret, field_aad
 from empiremuse.utils.secret_store import LocalSecretStore, MongoSecretStore
@@ -53,9 +54,20 @@ def _seal_user(cipher: DataCipher, doc_id: str, doc: Optional[dict] = None) -> d
     return SecretCodec(cipher).seal_doc(doc or _user(), doc_id, *USERS)
 
 
-def _local(tmp_path, cipher: DataCipher) -> LocalDatabase:
+def _codec(cipher: DataCipher, *, legacy: bool = True) -> SecretCodec:
+    """``legacy``: o banco ainda não tem marca de migração nem cifrado (a subida decidiria ``trust_plaintext`` assim)."""
+    codec = SecretCodec(cipher)
+    codec.trust_plaintext = legacy
+    return codec
+
+
+def _plan(store, trust: Optional[bool] = True) -> list[StorePlan]:
+    return [StorePlan(store, trust, True)]
+
+
+def _local(tmp_path, cipher: DataCipher, *, legacy: bool = True) -> LocalDatabase:
     database = LocalDatabase(str(tmp_path / "db"))
-    database.install_secret_codec(SecretCodec(cipher))
+    database.install_secret_codec(_codec(cipher, legacy=legacy))
     return database
 
 
@@ -85,6 +97,7 @@ class FakeStore:
         self.fail = fail
         self.pages: list[Optional[str]] = []
         self.before_replace = None  # gancho: simula uma gravação concorrente
+        self.marker: Optional[dict] = None
 
     def _check(self) -> None:
         if self.fail:
@@ -126,6 +139,21 @@ class FakeStore:
             return False
         target[field] = deepcopy(new)
         return True
+
+    async def count_matching(self, pattern):
+        self._check()
+        regex = re.compile(pattern)
+        values = {"token": [d.get("token") for d in self.users.values()]}
+        values["lastfm.sessionkey"] = [(d.get("lastfm") or {}).get("sessionkey") for d in self.users.values()]
+        return {field: sum(1 for v in vs if isinstance(v, str) and regex.match(v)) for field, vs in values.items()}
+
+    async def marker_doc(self):
+        self._check()
+        return deepcopy(self.marker)
+
+    async def put_marker(self, fields):
+        self._check()
+        self.marker = {"_id": "data_secrets_migrated", **(self.marker or {}), **deepcopy(fields)}
 
 
 def _stored_values(store: FakeStore) -> list[str]:
@@ -404,8 +432,8 @@ async def test_local_migration_primitives_round_trip(tmp_path):
     table.insert_one({"_id": "1", **_user()})
     table.insert_one({"_id": "2", **_user(token="", sessionkey="")})
 
-    report = await migrate(LocalSecretStore(database), DataCipher(KEY_A), sleep=_no_sleep)
-    again = await migrate(LocalSecretStore(database), DataCipher(KEY_A), sleep=_no_sleep)
+    report = await migrate(LocalSecretStore(database), DataCipher(KEY_A), trust_plaintext=True, sleep=_no_sleep)
+    again = await migrate(LocalSecretStore(database), DataCipher(KEY_A), trust_plaintext=True, sleep=_no_sleep)
 
     assert (report.encrypted, report.batches) == (2, 1)
     assert again.batches == 0  # a página só traz o que não está na chave atual
@@ -437,11 +465,11 @@ async def test_migration_encrypts_legacy_and_rotates_old_key_and_is_idempotent(c
         youtube={"_id": YOUTUBE_DOC_ID, "refresh_tokens": {EMAIL: REFRESH}},
     )
     cipher = DataCipher(KEY_B, KEY_A)
-    codec = SecretCodec(cipher)
+    codec = _codec(cipher)
 
     with caplog.at_level(logging.DEBUG):
-        await run_migration([store], codec)
-        second = await migrate(store, cipher, sleep=_no_sleep)
+        await run_migration(_plan(store), codec)
+        second = await migrate(store, cipher, trust_plaintext=True, sleep=_no_sleep)
 
     assert "3 cifrado(s), 2 recifrado(s)" in caplog.text
     assert codec.trust_plaintext is False  # terminou sem teto: texto puro deixa de valer
@@ -452,10 +480,10 @@ async def test_migration_encrypts_legacy_and_rotates_old_key_and_is_idempotent(c
 
 
 @pytest.mark.asyncio
-async def test_plaintext_planted_after_the_migration_reads_as_absent_and_is_dropped(tmp_path, caplog):
+async def test_plaintext_planted_after_the_migration_reads_as_absent_and_is_never_sealed(tmp_path, caplog):
     database = _local(tmp_path, DataCipher(KEY_A))
     database._connect["global"]["users"].insert_one({"_id": "1", **_user()})
-    await run_migration([LocalSecretStore(database)], database.secret_codec)
+    await run_migration(_plan(LocalSecretStore(database)), database.secret_codec)
     planted = "plantado-por-quem-escreve-no-banco"
     database._connect["global"]["users"].update_one({"_id": "1"}, {"$set": {"token": planted}})
 
@@ -464,18 +492,18 @@ async def test_plaintext_planted_after_the_migration_reads_as_absent_and_is_drop
     await database.update_data("1", doc, db_name="users", collection="global")
 
     assert doc["token"] == "" and doc["lastfm"]["sessionkey"] == SESSION_KEY
-    assert _raw(database, "1")["token"] == ""
-    assert "texto puro depois da migração" in caplog.text
+    assert _raw(database, "1")["token"] == planted  # nunca cifrado (nunca vira um token que o bot usa)
+    assert "fora de um banco legado" in caplog.text
     _assert_no_secret_in(caplog.text, planted)
 
 
 @pytest.mark.asyncio
 async def test_a_capped_or_failed_migration_keeps_trusting_legacy_plaintext():
     capped = FakeStore({str(i): _user() for i in range(10, 10 + MIGRATION_BATCH * 2)})
-    codec = SecretCodec(DataCipher(KEY_A))
+    codec = _codec(DataCipher(KEY_A))
 
-    await run_migration([capped], codec, max_batches=1, sleep=_no_sleep)
-    await run_migration([FakeStore({}, fail=True)], codec)
+    await run_migration(_plan(capped), codec, max_batches=1, sleep=_no_sleep)
+    await run_migration(_plan(FakeStore({}, fail=True)), codec)
 
     assert codec.trust_plaintext is True
 
@@ -488,7 +516,7 @@ async def test_migration_is_bounded_and_pages_forward():
     async def sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
-    report = await migrate(store, DataCipher(KEY_A), batch_size=2, max_batches=2, sleep=sleep)
+    report = await migrate(store, DataCipher(KEY_A), batch_size=2, max_batches=2, trust_plaintext=True, sleep=sleep)
 
     assert report.capped and report.batches == 2 and report.encrypted == 8  # 2 lotes x 2 documentos x 2 campos
     assert store.pages == [None, "11"]  # nunca relê a mesma página
@@ -502,7 +530,7 @@ async def test_migration_skips_unreadable_values_and_concurrent_writes():
     store = FakeStore({"1": deepcopy(foreign), "2": _user()})
     store.before_replace = lambda id_: store.users["2"].__setitem__("token", "novo-gravado-no-meio")
 
-    report = await migrate(store, DataCipher(KEY_A), sleep=_no_sleep)
+    report = await migrate(store, DataCipher(KEY_A), trust_plaintext=True, sleep=_no_sleep)
 
     assert report.unreadable == 2 and store.users["1"] == foreign  # nunca destrói o que não decifra
     assert store.users["2"]["token"] == "novo-gravado-no-meio"  # a gravação do meio vence
@@ -513,7 +541,7 @@ async def test_migration_skips_unreadable_values_and_concurrent_writes():
 async def test_migration_without_key_does_nothing():
     store = FakeStore({"1": _user()})
 
-    report = await migrate(store, DataCipher(None), sleep=_no_sleep)
+    report = await migrate(store, DataCipher(None), trust_plaintext=True, sleep=_no_sleep)
 
     assert report.batches == 0 and store.users["1"]["token"] == RPC_TOKEN
 

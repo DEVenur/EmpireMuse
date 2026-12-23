@@ -1,44 +1,55 @@
-"""Subida e migração dos tokens cifrados (ADR-0009): ``global.users`` e o refresh token do YouTube em ``global.global``.
+"""Subida dos tokens cifrados (ADR-0009): ``global.users`` e o refresh token do YouTube em ``global.global``.
 
 ``boot_check``: decide se o bot pode subir.
 - Sem chave: só sem nenhum token guardado (instalação nova); com qualquer token (cifrado ou legado) ou sem resposta do banco, não sobe.
 - Com chave: não sobe se algum valor foi cifrado por uma chave que este processo não tem, ou se uma amostra do que ele deveria ler não
-  decifra (chave trocada por engano, adulteração). Sem resposta do banco sobe com um aviso: a gravação nunca destrói o que não lê.
+  decifra (chave trocada por engano, adulteração). ``EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE`` (recuperação do operador) deixa subir com um
+  ERROR que conta os valores por campo; eles ficam preservados e valem como ausentes. Sem resposta do banco sobe com um aviso: a gravação
+  nunca destrói o que não lê.
 
-``migrate``: uma passada idempotente, em lotes limitados, que cifra o texto puro legado e recifra com a chave atual o que a chave antiga
-cifrou. Cada troca é condicional ("só se o valor ainda é o lido"): nunca cria documento (um apagamento de dados no meio vence) e nunca
-desfaz uma gravação feita no meio. O log leva só contagens. Terminada sem teto em todos os bancos, o texto puro deixa de valer.
+``plan_store``: decide se o texto puro de um banco ainda é legado legítimo. A marca (``global.global``, id ``data_secrets_migrated``) é
+um AES-GCM de um rótulo fixo ("migrando" ou "migrado") com AAD do próprio id: só quem tem a chave a forja. É legado o banco com a marca
+"migrando" válida (uma migração que parou no teto ou caiu) ou SEM marca e SEM nenhum valor cifrado. Com a marca "migrado", uma marca
+inválida, ou sem marca e com valor cifrado, texto puro num campo de token nunca vale, de uma subida para outra.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
-from empiremuse.utils.data_cipher import KEY_ENV, DataCipher, DecryptFailed, is_encrypted
+from empiremuse.utils.data_cipher import (
+    ALLOW_UNREADABLE_ENV,
+    KEY_ENV,
+    DataCipher,
+    DecryptFailed,
+    associated_data,
+    is_encrypted,
+)
 from empiremuse.utils.secret_fields import (
     USERS_SCOPE,
+    YOUTUBE_MAP,
     YOUTUBE_SCOPE,
-    SecretCodec,
     field_aad,
     get_path,
     secret_paths,
-    with_path,
 )
+from empiremuse.utils.secret_store import MARKER_DOC_ID as MARKER_ID
 from empiremuse.utils.secret_store import SecretStore
 
 logger = logging.getLogger(__name__)
 
-MIGRATION_BATCH = 200  # documentos por consulta
-MIGRATION_MAX_BATCHES = 5_000  # teto por subida (1 milhão de documentos com token); o que sobrar fica para a próxima
-MIGRATION_PAUSE_S = 0.05  # entre lotes, para não monopolizar o banco nem o laço de eventos
 BOOT_SAMPLE = 5  # documentos cifrados com uma chave conhecida que a subida tenta decifrar
+MARKER_FIELD = "proof"
+MIGRATING, DONE = "migrating", "done"
+_MARKER_LABELS = {MIGRATING: "empiremuse/data-secrets/migrating/v1", DONE: "empiremuse/data-secrets/migrated/v1"}
 
 BootStatus = Literal["ok", "warn", "fail"]
+MarkerPhase = Literal["absent", "invalid", "migrating", "done"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +57,16 @@ class BootDecision:
     start: bool
     status: BootStatus
     detail: str
+
+
+@dataclass(frozen=True)
+class StorePlan:
+    """``trust``: ``True`` = banco legado (a migração cifra o texto puro); ``False`` = texto puro nunca vale; ``None`` = não deu para
+    saber (o banco não respondeu): a migração não roda nesta subida e o texto puro não vale."""
+
+    store: SecretStore
+    trust: Optional[bool]
+    primary: bool
 
 
 def _values(scope: tuple[str, str], doc: Optional[dict]) -> list[tuple[str, tuple[str, ...], str]]:
@@ -59,6 +80,65 @@ def _values(scope: tuple[str, str], doc: Optional[dict]) -> list[tuple[str, tupl
         if isinstance(value, str) and value:
             found.append((id_, path, value))
     return found
+
+
+def _label(path: tuple[str, ...]) -> str:
+    return YOUTUBE_MAP if path[0] == YOUTUBE_MAP else ".".join(path)
+
+
+# --- marca de migração ---------------------------------------------------------------------------------------------------------------
+
+
+def _marker_aad() -> bytes:
+    return associated_data(".".join(YOUTUBE_SCOPE), MARKER_ID, MARKER_FIELD)
+
+
+def seal_marker(cipher: DataCipher, phase: str) -> dict[str, Any]:
+    return {MARKER_FIELD: cipher.encrypt(_MARKER_LABELS[phase], _marker_aad())}
+
+
+def read_marker(cipher: DataCipher, doc: Optional[dict]) -> tuple[MarkerPhase, bool]:
+    """A fase da marca e se ela já está na chave atual. Sem a prova certa (forjada, outra chave, adulterada), ``invalid``."""
+    if doc is None:
+        return "absent", False
+    proof = doc.get(MARKER_FIELD)
+    if not isinstance(proof, str) or not is_encrypted(proof):
+        return "invalid", False
+    try:
+        label = cipher.decrypt(proof, _marker_aad())
+    except DecryptFailed:
+        return "invalid", False
+    phase: MarkerPhase = (
+        "migrating" if label == _MARKER_LABELS[MIGRATING] else "done" if label == _MARKER_LABELS[DONE] else "invalid"
+    )
+    return phase, cipher.is_current(proof)
+
+
+async def _has_ciphertext(store: SecretStore) -> bool:
+    if await store.users_matching("^enc:", 1):
+        return True
+    return any(is_encrypted(value) for _, _, value in _values(YOUTUBE_SCOPE, await store.youtube_doc()))
+
+
+async def plan_store(store: SecretStore, cipher: DataCipher, *, primary: bool) -> StorePlan:
+    try:
+        phase, _current = read_marker(cipher, await store.marker_doc())
+        if phase != "absent":
+            return StorePlan(store, phase == "migrating", primary)
+        if await _has_ciphertext(store):
+            return StorePlan(store, False, primary)
+        # Legado: a marca "migrando" vai ao banco antes de o bot gravar o primeiro token cifrado; sem ela, uma queda logo depois
+        # deixaria o banco "sem marca e com cifrado" e o resto do legado deixaria de valer na subida seguinte.
+        await store.put_marker(seal_marker(cipher, MIGRATING))
+        return StorePlan(store, True, primary)
+    except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
+        logger.warning(
+            "Tokens cifrados: a marca de migração não pôde ser lida (%s); texto puro não vale.", type(exc).__name__
+        )
+        return StorePlan(store, None, primary)
+
+
+# --- subida --------------------------------------------------------------------------------------------------------------------------
 
 
 async def _boot_without_key(store: SecretStore) -> BootDecision:
@@ -86,47 +166,64 @@ async def _boot_without_key(store: SecretStore) -> BootDecision:
     )
 
 
-def _kids_pattern(kids: Sequence[str]) -> str:
-    return "|".join(re.escape(kid) for kid in kids)
-
-
-async def _boot_with_key(store: SecretStore, cipher: DataCipher) -> BootDecision:
-    kids = _kids_pattern(cipher.known_kids)
+async def unreadable_counts(store: SecretStore, cipher: DataCipher) -> Counter[str]:
+    """Quantos valores este processo não lê, por campo e motivo (``"token (chave desconhecida)"``); nunca o valor."""
+    kids = "|".join(re.escape(kid) for kid in cipher.known_kids)
+    unknown, known = re.compile(f"^enc:(?!v1:(?:{kids}):)"), re.compile(f"^enc:v1:(?:{kids}):")
+    counts: Counter[str] = Counter()
+    if await store.users_matching(
+        unknown.pattern, 1
+    ):  # a contagem varre a coleção: só quando já se sabe que há o que contar
+        for field, count in (await store.count_matching(unknown.pattern)).items():
+            counts[f"{field} (chave desconhecida)"] += count
     youtube = _values(YOUTUBE_SCOPE, await store.youtube_doc())
-    unknown = re.compile(f"^enc:(?!v1:(?:{kids}):)")
-    if await store.users_matching(unknown.pattern, 1) or any(unknown.match(value) for _, _, value in youtube):
-        return BootDecision(
-            False,
-            "fail",
-            f"o banco tem tokens cifrados com uma chave que não está em {KEY_ENV} nem na _OLD: configure a chave certa e suba de novo",
-        )
-    known = re.compile(f"^enc:v1:(?:{kids}):")
+    counts[f"{YOUTUBE_MAP} (chave desconhecida)"] += sum(1 for _, _, value in youtube if unknown.match(value))
     sample = [
         (USERS_SCOPE, v)
         for doc in await store.users_matching(known.pattern, BOOT_SAMPLE)
         for v in _values(USERS_SCOPE, doc)
     ]
-    sample += [(YOUTUBE_SCOPE, v) for v in youtube]
-    for scope, (id_, path, value) in sample:
+    for scope, (id_, path, value) in sample + [(YOUTUBE_SCOPE, v) for v in youtube]:
         if not known.match(value):
             continue
         try:
             cipher.decrypt(value, field_aad(*scope, id_, path))
         except DecryptFailed:
-            return BootDecision(
-                False,
-                "fail",
-                "um token cifrado do banco não confere com a chave (adulterado ou chave errada): nada foi alterado",
-            )
+            counts[f"{_label(path)} (não confere, na amostra)"] += 1
+    return +counts  # só os positivos
+
+
+def _describe(counts: Counter[str]) -> str:
+    return ", ".join(f"{field}: {count}" for field, count in sorted(counts.items()))
+
+
+async def _boot_with_key(store: SecretStore, cipher: DataCipher, allow_unreadable: bool) -> BootDecision:
+    counts = await unreadable_counts(store, cipher)
     old = " e a chave antiga (só leitura)" if cipher.has_old_key else ""
-    return BootDecision(True, "ok", f"tokens cifrados com AES-256-GCM; chave atual{old} carregada e conferida no banco")
+    if not counts:
+        return BootDecision(
+            True, "ok", f"tokens cifrados com AES-256-GCM; chave atual{old} carregada e conferida no banco"
+        )
+    if allow_unreadable:
+        return BootDecision(
+            True,
+            "fail",
+            f"{ALLOW_UNREADABLE_ENV} ligada: subindo com tokens que nenhuma chave lê ({_describe(counts)}); eles ficam no banco como "
+            "estão e valem como ausentes (recuperação na ADR-0009)",
+        )
+    return BootDecision(
+        False,
+        "fail",
+        f"tokens que esta chave não lê ({_describe(counts)}): configure a chave certa (ou a antiga em {KEY_ENV}_OLD); para subir "
+        f"assim mesmo, preservando-os, {ALLOW_UNREADABLE_ENV}=1 (recuperação na ADR-0009). Nada foi alterado",
+    )
 
 
-async def boot_check(store: SecretStore, cipher: DataCipher) -> BootDecision:
+async def boot_check(store: SecretStore, cipher: DataCipher, *, allow_unreadable: bool = False) -> BootDecision:
     if not cipher.available:
         return await _boot_without_key(store)
     try:
-        return await _boot_with_key(store, cipher)
+        return await _boot_with_key(store, cipher, allow_unreadable)
     except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
         return BootDecision(
             True,
@@ -135,114 +232,6 @@ async def boot_check(store: SecretStore, cipher: DataCipher) -> BootDecision:
         )
 
 
-@dataclass
-class MigrationReport:
-    encrypted: int = 0  # texto puro legado que foi cifrado
-    rotated: int = 0  # cifrado com a chave antiga, recifrado com a atual
-    unreadable: int = 0  # cifrado com chave desconhecida ou adulterado: fica como está (lido como ausente)
-    changed: int = 0  # mudou entre a leitura e a troca: quem gravou já cifrou
-    batches: int = 0
-    capped: bool = False  # parou no teto de lotes: o resto fica para a próxima subida
-
-
-def _plain_for_migration(cipher: DataCipher, value: str, aad: bytes, report: MigrationReport) -> Optional[str]:
-    """O texto puro a recifrar; ``None`` (contado como ilegível) se é cifrado e não decifra: fica como está."""
-    if not is_encrypted(value):
-        return value
-    try:
-        return cipher.decrypt(value, aad)
-    except DecryptFailed:
-        report.unreadable += 1
-        return None
-
-
-async def _migrate_doc(
-    store: SecretStore, cipher: DataCipher, scope: tuple[str, str], doc: dict, report: MigrationReport
-) -> None:
-    """Cifra o legado e recifra o da chave antiga num documento cru; cada campo de topo mudado é trocado só se ainda é o lido."""
-    collection, db_name = scope
-    id_ = str(doc.get("_id"))
-    new_doc = doc
-    kinds: dict[str, list[bool]] = {}  # campo de topo -> [era cifrado?] de cada valor trocado nele
-    for path in secret_paths(collection, db_name, id_, doc):
-        value = get_path(doc, path)
-        if not isinstance(value, str) or not value or cipher.is_current(value):
-            continue
-        aad = field_aad(collection, db_name, id_, path)
-        plain = _plain_for_migration(cipher, value, aad, report)
-        if plain is None:
-            continue
-        new_doc = with_path(new_doc, path, cipher.encrypt(plain, aad))
-        kinds.setdefault(path[0], []).append(is_encrypted(value))
-    for top, was_encrypted in kinds.items():
-        if not await store.replace_field_if_unchanged(scope, id_, top, doc[top], new_doc[top]):
-            report.changed += len(was_encrypted)
-            continue
-        report.rotated += sum(was_encrypted)
-        report.encrypted += len(was_encrypted) - sum(was_encrypted)
-
-
-async def migrate(
-    store: SecretStore,
-    cipher: DataCipher,
-    *,
-    batch_size: int = MIGRATION_BATCH,
-    max_batches: int = MIGRATION_MAX_BATCHES,
-    pause_s: float = MIGRATION_PAUSE_S,
-    sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
-) -> MigrationReport:
-    """Cifra o legado e recifra o da chave antiga: o documento do YouTube e depois ``global.users`` em páginas de ``batch_size`` por
-    ordem de ``_id`` (nunca relê a mesma página)."""
-    report = MigrationReport()
-    if not cipher.available:
-        return report
-    if (youtube := await store.youtube_doc()) is not None:
-        await _migrate_doc(store, cipher, YOUTUBE_SCOPE, youtube, report)
-    after: Optional[str] = None
-    while True:
-        if report.batches >= max_batches:
-            report.capped = True
-            break
-        docs = await store.user_page(after, batch_size, skip_kid=cipher.current_kid)
-        if not docs:
-            break
-        report.batches += 1
-        for doc in docs:
-            await _migrate_doc(store, cipher, USERS_SCOPE, doc, report)
-        if len(docs) < batch_size:
-            break
-        after = str(docs[-1].get("_id"))
-        await sleep(pause_s)
-    return report
-
-
-async def run_migration(stores: Iterable[SecretStore], codec: SecretCodec, **options: Any) -> None:
-    """A tarefa da subida: roda uma vez em cada banco, loga só contagens e nunca derruba o bot (falha tenta de novo na próxima subida).
-    Só quando todos terminam sem teto o codec deixa de confiar em texto puro (``trust_plaintext``)."""
-    complete = True
-    for store in stores:
-        try:
-            report = await migrate(store, codec.cipher, **options)  # ``options``: os de ``migrate`` (testes)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
-            logger.error(
-                "Migração dos tokens cifrados falhou (%s); tenta de novo na próxima subida.", type(exc).__name__
-            )
-            complete = False
-            continue
-        complete = complete and not report.capped
-        level = logging.WARNING if report.unreadable or report.capped else logging.INFO
-        logger.log(
-            level,
-            "Migração dos tokens cifrados: %d cifrado(s), %d recifrado(s) com a chave atual, %d ilegível(is), %d mudado(s) no meio, "
-            "%d lote(s)%s.",
-            report.encrypted,
-            report.rotated,
-            report.unreadable,
-            report.changed,
-            report.batches,
-            "; parou no teto, o resto fica para a próxima subida" if report.capped else "",
-        )
-    if complete:
-        codec.trust_plaintext = False
+def plans_trust(plans: Sequence[StorePlan]) -> bool:
+    """O ``trust_plaintext`` inicial do codec: o do banco em uso (o primeiro plano)."""
+    return any(plan.primary and plan.trust is True for plan in plans)

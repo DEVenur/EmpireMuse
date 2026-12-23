@@ -92,6 +92,7 @@ module = [
     "empiremuse.rules.*",
     # ADR-0009: a cifra dos tokens guardados.
     "empiremuse.utils.data_cipher",
+    "empiremuse.utils.data_migration",
     "empiremuse.utils.data_secrets",
     "empiremuse.utils.secret_fields",
 ]

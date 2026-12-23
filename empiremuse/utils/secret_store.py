@@ -21,6 +21,8 @@ from empiremuse.utils.secret_fields import (
     get_path,
 )
 
+MARKER_DOC_ID = "data_secrets_migrated"  # em ``global.global``, ao lado do ``youtube_data`` (``utils/data_secrets.py``)
+
 Scope = tuple[str, str]
 _V1 = f"{ENCRYPTED_PREFIX}v1:"
 
@@ -33,6 +35,12 @@ class SecretStore(Protocol):
     async def youtube_doc(self) -> Optional[dict]: ...
 
     async def replace_field_if_unchanged(self, scope: Scope, id_: str, field: str, old: Any, new: Any) -> bool: ...
+
+    async def count_matching(self, pattern: str) -> dict[str, int]: ...
+
+    async def marker_doc(self) -> Optional[dict]: ...
+
+    async def put_marker(self, fields: dict[str, Any]) -> None: ...
 
 
 def _pending(value: object, skip_kid: Optional[str]) -> bool:
@@ -88,6 +96,26 @@ class LocalSecretStore:
         table.update_one({"_id": id_}, {"$set": {field: new}})
         return True
 
+    async def count_matching(self, pattern: str) -> dict[str, int]:
+        regex = re.compile(pattern)
+        counts = dict.fromkeys((".".join(path) for path in USER_SECRET_FIELDS), 0)
+        for doc in self._table(USERS_SCOPE).find({}):
+            for path in USER_SECRET_FIELDS:
+                if isinstance(value := get_path(doc, path), str) and regex.match(value):
+                    counts[".".join(path)] += 1
+        return counts
+
+    async def marker_doc(self) -> Optional[dict]:
+        doc = self._table(YOUTUBE_SCOPE).find_one({"_id": MARKER_DOC_ID})
+        return deepcopy(doc) if doc else None
+
+    async def put_marker(self, fields: dict[str, Any]) -> None:
+        table = self._table(YOUTUBE_SCOPE)
+        if table.find_one({"_id": MARKER_DOC_ID}):
+            table.update_one({"_id": MARKER_DOC_ID}, {"$set": fields})
+        else:
+            table.insert_one({"_id": MARKER_DOC_ID, **fields})
+
 
 class MongoSecretStore:
     def __init__(self, database: MongoDatabase, *, physical: str = USERS_SCOPE[0]) -> None:
@@ -121,6 +149,19 @@ class MongoSecretStore:
         de campos, e a leitura crua a preserva."""
         result = await self._collection(scope).update_one({"_id": id_, field: old}, {"$set": {field: new}})
         return result.modified_count == 1
+
+    async def count_matching(self, pattern: str) -> dict[str, int]:
+        collection = self._collection(USERS_SCOPE)
+        return {
+            ".".join(path): await collection.count_documents({".".join(path): {"$regex": pattern}})
+            for path in USER_SECRET_FIELDS
+        }
+
+    async def marker_doc(self) -> Optional[dict]:
+        return await self._collection(YOUTUBE_SCOPE).find_one({"_id": MARKER_DOC_ID})
+
+    async def put_marker(self, fields: dict[str, Any]) -> None:
+        await self._collection(YOUTUBE_SCOPE).update_one({"_id": MARKER_DOC_ID}, {"$set": fields}, upsert=True)
 
 
 def secret_store(database: Union[LocalDatabase, MongoDatabase]) -> SecretStore:

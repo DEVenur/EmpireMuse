@@ -72,8 +72,9 @@ from empiremuse.utils.erasure_grants import OwnerGrants
 from empiremuse.utils.owner_gate import log_owner_gate_boot
 from empiremuse.utils.user_locks import UserLocks
 from empiremuse.utils.user_connections import UserConnections, expire_forever
-from empiremuse.utils.data_cipher import DataCipher, InvalidDataKey
-from empiremuse.utils.data_secrets import boot_check, run_migration
+from empiremuse.utils.data_cipher import ALLOW_UNREADABLE_ENV, DataCipher, InvalidDataKey
+from empiremuse.utils.data_migration import run_migration
+from empiremuse.utils.data_secrets import boot_check, plan_store, plans_trust
 from empiremuse.utils.secret_fields import SecretCodec
 from empiremuse.utils.secret_store import secret_store
 from empiremuse.utils.app_profile import sync_app_profile
@@ -1225,12 +1226,18 @@ class BotPool:
         for database in (self.mongo_database, self.local_database):
             if database is not None:
                 database.install_secret_codec(codec)
-        decision = self.loop.run_until_complete(boot_check(secret_store(self.database), cipher))
+        allow = bool(self.config.get(ALLOW_UNREADABLE_ENV))
+        decision = self.loop.run_until_complete(boot_check(secret_store(self.database), cipher, allow_unreadable=allow))
         boot.step("Chave dos dados", decision.status, decision.detail)
         if decision.start and cipher.available:
             # Com o Mongo, o TinyMongo local também é migrado: um ``global.users`` de antes do Mongo não fica em texto puro no disco.
-            stores = [secret_store(db) for db in dict.fromkeys((self.database, self.local_database)) if db is not None]
-            self.data_secrets_task = self.loop.create_task(run_migration(stores, codec))
+            databases = [db for db in dict.fromkeys((self.database, self.local_database)) if db is not None]
+            plans = [
+                self.loop.run_until_complete(plan_store(secret_store(db), cipher, primary=db is self.database))
+                for db in databases
+            ]
+            codec.trust_plaintext = plans_trust(plans)  # antes de qualquer leitura: texto puro só vale num banco legado
+            self.data_secrets_task = self.loop.create_task(run_migration(plans, codec))
         return decision.start
 
     def _open_fixed_relay(self, boot: BootReport, lavalink_servers: dict, start_local: bool) -> bool:

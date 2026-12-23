@@ -25,8 +25,8 @@ texto puro, e o cache guarda o texto puro, nunca o cifrado.
   `DataKeyMissing`. Com qualquer token no banco (cifrado ou legado), ou sem resposta do banco, **não sobe**. Texto puro nunca mais vai ao
   banco.
 - **Chave errada**: com a chave, a subida também **não sobe** se algum valor foi cifrado por uma chave que ela não tem (nem a atual, nem a
-  `_OLD`, ou versão desconhecida), ou se uma amostra de até 5 documentos cifrados com uma chave conhecida não decifra. Sem resposta do banco,
-  sobe com um aviso.
+  `_OLD`, ou versão desconhecida), ou se uma amostra de até 5 documentos cifrados com uma chave conhecida não decifra. O ERROR conta os
+  valores por campo e motivo, nunca o valor. Sem resposta do banco, sobe com um aviso. Recuperação: ver "Valor ilegível que trava a subida".
 - **Nunca destruir o que não se lê**: um valor que este processo não decifra (ou qualquer token, sem chave) chega ao código como
   `UnreadableSecret`, uma `str` vazia que carrega o valor cru. Uma gravação sem relação com ele (`last_tracks`, prefixo) devolve o valor ao
   banco como estava. Só um token novo ou um `""` explícito (desligar, apagar dados) o substituem. O log traz o campo e o motivo, nunca o
@@ -37,9 +37,32 @@ texto puro, e o cache guarda o texto puro, nunca o cifrado.
   fora da chave atual, com pausa entre lotes e teto de 5.000 lotes por subida. Cada troca é condicional (só se o valor ainda é o lido),
   então nunca cria documento, nunca volta atrás de uma gravação feita no meio e nunca recria um documento apagado. O que não decifra fica
   como está. O log traz só contagens.
-- **Texto puro depois da migração**: quando a passada termina sem teto em todos os bancos, o texto puro num campo de token deixa de valer
-  (vale vazio e some na próxima gravação, com um aviso sem o valor). Antes disso ele ainda é legado legítimo. Motivo: quem só escreve no
-  banco não consegue plantar um token que o bot passaria a usar e a cifrar como se fosse da pessoa.
+- **Texto puro só num banco legado (marca de migração)**: cada banco guarda em `global.global` o documento `data_secrets_migrated`, cuja
+  prova é um AES-GCM de um rótulo fixo ("migrando" ou "migrado") com AAD do próprio documento: só quem tem a chave a forja. A subida lê a
+  marca antes de qualquer leitura de token. É legado (texto puro vale e a passada o cifra) só o banco com a marca "migrando" válida (uma
+  passada que parou no teto ou caiu) ou o banco **sem marca e sem nenhum valor cifrado**. A marca "migrando" é gravada antes do primeiro
+  valor cifrado e vira "migrado" quando a passada termina sem teto; na troca de chave ela é recifrada com a chave atual. Com a marca
+  "migrado", uma marca inválida (forjada, de outra chave, adulterada) ou sem marca e com valor cifrado, texto puro num campo de token
+  **nunca** vale, de uma subida para outra: vale vazio, nunca é cifrado, fica no banco como está e a passada o conta como "recusado".
+  Sem resposta do banco ao ler a marca, nada é confiado e a passada fica para a próxima subida. Motivo: quem só escreve no banco, com o bot
+  rodando ou parado, não consegue plantar um token que o bot passaria a usar e a cifrar como se fosse da pessoa.
+- **Apagamento de dados**: a passada 2 do apagamento (`_recheck_users`) remove de propósito um token ilegível que voltou (um token ilegível
+  nunca é uso novo: o membro só grava na chave atual), em vez de ele sumir calado numa cópia JSON.
+
+### Valor ilegível que trava a subida (recuperação)
+
+Um valor cifrado que nenhuma chave configurada lê (chave perdida, valor corrompido) faz a subida recusar, de propósito: subir com a chave
+errada destruiria vínculos. Para recuperar:
+
+1. Leia o ERROR da etapa "Chave dos dados": ele conta os valores por campo e motivo, por exemplo `token (chave desconhecida): 1`,
+   `lastfm.sessionkey (não confere, na amostra): 1` ou `refresh_tokens (chave desconhecida): 1`. Nenhum valor aparece no log.
+2. Se a chave certa existe, configure-a (`EMPIREMUSE_DATA_KEY`, ou a antiga em `EMPIREMUSE_DATA_KEY_OLD`) e suba de novo.
+3. Se a chave se perdeu, há dois caminhos:
+   - Subir assim mesmo com `EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE=1` (lida só pelo `config_loader`): o bot sobe com um ERROR que conta os
+     valores por campo; eles ficam no banco como estão (nunca sobrescritos) e valem como ausentes, e cada pessoa liga de novo o vínculo
+     (o token novo substitui o ilegível). Desligue a variável quando o ERROR não contar mais nada.
+   - Ou esvaziar de propósito só o campo contado, no banco (por exemplo `token` ou `lastfm.sessionkey` com valor `""` nos documentos cujo
+     valor começa por `enc:` e não pelo `kid` atual), e subir sem a variável.
 
 ## Modelo de ameaças
 
@@ -50,8 +73,9 @@ texto puro, e o cache guarda o texto puro, nunca o cifrado.
 | Vazamento por log | Nenhum log traz token, valor cifrado ou chave; a chave também é mascarada pelo redator (nome com `KEY`). |
 | Vazamento da chave | Troca: nova chave em `EMPIREMUSE_DATA_KEY` e a antiga em `EMPIREMUSE_DATA_KEY_OLD`; a migração recifra tudo e depois a antiga sai. |
 | Adulteração ou troca de valores entre pessoas | A tag do GCM e o AAD falham: o valor vale vazio (e é preservado), nunca o de outra pessoa. |
-| Chave errada configurada | A subida confere kids e uma amostra e não sobe; nada é sobrescrito. |
-| Token plantado em texto puro | Depois da migração, texto puro vale vazio e é removido na próxima gravação. |
+| Chave errada configurada | A subida confere kids e uma amostra e não sobe; nada é sobrescrito. A recuperação explícita (`EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE=1`) sobe preservando os valores. |
+| Token plantado em texto puro | Fora de um banco legado (marca "migrado", marca inválida, ou sem marca e com cifrado), texto puro vale vazio e nunca é cifrado, de uma subida para outra. Forjar a marca exige a chave. |
+| Marca de migração apagada | Com algum valor cifrado no banco, sem marca não é legado: texto puro continua sem valer. |
 | Rebaixamento para texto puro | Sem chave, nada é gravado; com qualquer token no banco e sem chave, o bot não sobe. |
 
 Fora do escopo: quem lê a memória ou o ambiente do processo (já tem a chave e o token do bot), e quem tem escrita no banco e apaga valores.
@@ -88,5 +112,9 @@ Fora do escopo: quem lê a memória ou o ambiente do processo (já tem a chave e
 ### Riscos e Mitigações
 - **Risco**: subir sem a chave depois de ter cifrado.
   - **Mitigação**: o bot não sobe, e o log diz qual variável configurar.
+- **Risco**: um valor corrompido trava toda subida.
+  - **Mitigação**: o ERROR conta por campo; a recuperação acima (chave certa, `EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE=1` ou esvaziar o campo).
+- **Risco**: a marca de migração não é gravada (falha do banco no fim da passada).
+  - **Mitigação**: a passada roda de novo na próxima subida; com a marca "migrando" válida, o legado restante ainda migra.
 - **Risco**: a chave antiga fica configurada para sempre.
   - **Mitigação**: o log da migração conta o que foi recifrado; com zero ilegíveis e zero recifrados, apague `EMPIREMUSE_DATA_KEY_OLD`.

@@ -84,6 +84,15 @@
             "rules": "nullable|string"
         },
         {
+            "name": "Subir com tokens ilegíveis (recuperação)",
+            "description": "Só para recuperação (ADR-0009): true sobe mesmo com tokens que nenhuma chave lê; eles ficam no banco como estão e valem como ausentes. Desligue depois.",
+            "env_variable": "EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false"
+        },
+        {
             "name": "Sessões de reprodução no MongoDB",
             "description": "Salvar sessões de tocadores ativos no MongoDB em vez do armazenamento em arquivo local.",
             "env_variable": "PLAYER_SESSIONS_MONGODB",

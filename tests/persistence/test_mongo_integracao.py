@@ -359,9 +359,11 @@ def test_mongo_track_counts_add_up_and_expire_against_a_real_mongod(monkeypatch)
 
 async def _ciclo_tokens_cifrados():
     """ADR-0009 contra o mongod real: a página da migração (``$type``/``$gt``/``$or`` e a chave atual em ``$not``/``$regex``), a troca
-    condicional do subdocumento ``lastfm`` (ordem dos campos preservada), o regex da subida e o documento do YouTube."""
+    condicional do subdocumento ``lastfm`` (ordem dos campos preservada), o regex da subida, a contagem por campo, a marca de migração
+    e o documento do YouTube."""
     from empiremuse.utils.data_cipher import DataCipher, key_id
-    from empiremuse.utils.data_secrets import boot_check, migrate
+    from empiremuse.utils.data_migration import migrate, run_migration
+    from empiremuse.utils.data_secrets import DONE, StorePlan, boot_check, plan_store, read_marker
     from empiremuse.utils.secret_fields import USERS_SCOPE, SecretCodec, field_aad
     from empiremuse.utils.secret_store import MongoSecretStore
 
@@ -400,21 +402,40 @@ async def _ciclo_tokens_cifrados():
             USERS_SCOPE, "a", "lastfm", {**cru["lastfm"], "scrobble": False}, {}
         )
 
-        relatorio = await migrate(store, cifra, sleep=noop)
-        assert (relatorio.encrypted, relatorio.changed) == (3, 0)  # token e sessão do "a" e o refresh token
+        assert (
+            await plan_store(store, cifra, primary=True)
+        ).trust is False  # sem marca, mas já há cifrado: não é legado
+        codec = SecretCodec(cifra)
+        await run_migration(
+            [StorePlan(store, True, True)], codec, sleep=noop
+        )  # o legado dele, como numa primeira subida
+        assert read_marker(cifra, await store.marker_doc()) == (DONE, True) and codec.trust_plaintext is False
+        assert (
+            await plan_store(store, cifra, primary=True)
+        ).trust is False  # a marca persiste: a próxima subida não confia
+        relatorio = await migrate(store, cifra, trust_plaintext=False, sleep=noop)
+        assert (relatorio.encrypted, relatorio.batches) == (0, 0)  # token e sessão do "a" e o refresh token
         guardado = await users.find_one({"_id": "a"})
         assert guardado["lastfm"]["username"] == "fulano" and guardado["lastfm"]["scrobble"] is True
         assert cifra.decrypt(
             guardado["lastfm"]["sessionkey"], field_aad(*USERS_SCOPE, "a", ("lastfm", "sessionkey"))
         ) == ("sessao-legada")
-        assert (await migrate(store, cifra, sleep=noop)).batches == 0  # idempotente: nada fora da chave atual
         assert (await boot_check(store, cifra)).start is True
 
         # chave desconhecida: o regex com lookahead da subida acha e recusa
         estranho = SecretCodec(DataCipher(outra)).seal_doc(usuario("rpc-outra-chave", ""), "e", *USERS_SCOPE)
         await users.insert_one({"_id": "e", **estranho})
         assert [d["_id"] for d in await store.users_matching(f"^enc:(?!v1:(?:{key_id(chave)}):)", 5)] == ["e"]
+        assert await store.count_matching(f"^enc:(?!v1:(?:{key_id(chave)}):)") == {"token": 1, "lastfm.sessionkey": 0}
         assert (await boot_check(store, cifra)).start is False
+        liberada = await boot_check(
+            store, cifra, allow_unreadable=True
+        )  # recuperação do operador: sobe, conta, não toca
+        assert (liberada.start, liberada.status) == (
+            True,
+            "fail",
+        ) and "token (chave desconhecida): 1" in liberada.detail
+        assert (await users.find_one({"_id": "e"}))["token"] == estranho["token"]
         assert (await boot_check(store, DataCipher(None))).start is False  # sem chave e com tokens: não sobe
     finally:
         await banco._connect.drop_database(nome)

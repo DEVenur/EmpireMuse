@@ -88,6 +88,8 @@ DEFAULT_CONFIG = {
     # ADR-0009: base64 de 32 bytes aleatórios; cifra os tokens de terceiros guardados por pessoa. A _OLD só decifra (troca de chave).
     "EMPIREMUSE_DATA_KEY": "",
     "EMPIREMUSE_DATA_KEY_OLD": "",
+    # Recuperação (ADR-0009): sobe mesmo com tokens que nenhuma chave lê; eles ficam preservados e valem como ausentes.
+    "EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE": False,
     "SENSITIVE_INFO_WARN": True,
     #########################
     ### Sistema de música ###
@@ -329,6 +331,11 @@ def load_config():
         CONFIG["GIT_DIR"] = str(paths.RUNTIME_DIR / ".git")
 
     CONFIG["EMBED_COLOR"] = parse_embed_color(CONFIG["EMBED_COLOR"])
+    # A recuperação da ADR-0009 aceita também 1/0 (o documentado é EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE=1).
+    if str(CONFIG["EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE"]).strip() in ("1", "0"):
+        CONFIG["EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE"] = (
+            str(CONFIG["EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE"]).strip() == "1"
+        )
 
     # converter strings que requer número int.
     for i in [
@@ -433,6 +440,7 @@ def load_config():
         "PLAYER_DISCOVER",
         "GROUP_TASTE",
         "ACTIVITY_ENABLED",
+        "EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE",
     ]:
         if isinstance(
             CONFIG[i], bool
