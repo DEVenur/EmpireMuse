@@ -57,6 +57,11 @@ def _position(value: Any) -> bool:
     return _integer(value) and value >= 0
 
 
+def _station(value: Any) -> bool:
+    """O uuid da estação (favorita) ou ``rb:<uuid>`` (em alta no diretório); nunca um endereço."""
+    return isinstance(value, str) and valid_uuid(value.removeprefix("rb:"))
+
+
 def _items(value: Any) -> bool:
     return (
         isinstance(value, list)
@@ -94,7 +99,7 @@ ACTIONS: dict[str, Schema] = {
     "queue_shuffle": _schema(**QUEUE),
     "queue_clear": _schema(**QUEUE),
     "queue_undo": _schema(undo_id=_id),
-    "radio_play": _schema(station=valid_uuid),
+    "radio_play": _schema(station=_station),
     "radio_leave": _schema(),
     "stop": _schema(**SONG),
 }

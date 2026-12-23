@@ -12,10 +12,13 @@ from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, Optional, Union
 
 from empiremuse.player.bring import bring_player, join, join_voice
-from empiremuse.player.call import Call, look, resolve_call, voice_guild
+from empiremuse.player.call import Call, look, resolve_call, voice_channel, voice_guild
 from empiremuse.player.next_state import state_of
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
+from empiremuse.rules.radio_mode import Decision
+
+DIRECTORY_PREFIX = "rb:"  # estação "em alta" do diretório, como a prateleira a anuncia
 
 VOTE_OPENED = "jukebox.radio.vote.opened"
 
@@ -82,18 +85,57 @@ class RadioOps:
         )
 
     async def radio_play(self, actor: Actor, station: str) -> Result:
-        """Toca a estação ao vivo (só o uuid; o resto é relido) na call de quem pediu, e traz o bot se ele não está lá."""
+        """Toca a estação ao vivo (``<uuid>`` ou ``rb:<uuid>``; o resto é relido) na call de quem pediu, e traz o bot se ele não está lá."""
         from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 
         request, refused = object(), True
         try:
-            result = await self._bring_and_play(actor, station, request)
+            result = await self._bring_and_play(actor, station.removeprefix(DIRECTORY_PREFIX), request)
             refused = isinstance(result, Refused)
         except RadioRefused as error:
             return radio_refusal(error)
         finally:
             await self.preparing.finish(request, refused=refused)
         return result
+
+    async def radio_access(self, actor: Actor) -> tuple[str, Optional[str]]:
+        """``(play, motivo)`` para a tela: ``yes``, ``vote`` ou ``no`` e o código, pelas mesmas portas do ``radio_play`` e sem efeito. A rádio
+        não tem pedido ao DJ: com a aprovação ligada, quem não é DJ recebe ``no``/``not_dj``."""
+        from empiremuse.utils.music.checks import has_radio_player, is_radio_only, pick_request_bot
+        from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
+
+        guild_id = actor.guild_id if actor.guild_id is not None else voice_guild(self.pool, actor.user_id)
+        call: Any = resolve_call(self.pool, actor.user_id, actor.guild_id)
+        if isinstance(call, Call):
+            place = look(call, actor.user_id)
+            if isinstance(place, str):
+                return "no", place
+            guild_id, bot, channel_id, player = call.guild_id, call.bot, call.channel_id, call.player
+            member = place.member
+        else:
+            if call not in ("no_player", "not_in_voice"):
+                return "no", call
+            if guild_id is None:
+                return "no", "not_in_voice"
+            seen = [b for b in self.pool.get_all_bots() if b.user and voice_channel(b, guild_id, actor.user_id)]
+            if not seen:
+                return "no", "not_in_voice"
+            bot = pick_request_bot(self.pool, guild_id, seen[0].get_guild(guild_id).get_member(actor.user_id))
+            voice = None if bot is None else voice_channel(bot, guild_id, actor.user_id)
+            if voice is None or is_radio_only(bot) or has_radio_player(bot, guild_id):
+                return "no", "no_free_bot"
+            if not bot.gateway_up(guild_id):
+                return "no", "bot_unavailable"
+            member, channel_id = bot.get_guild(guild_id).get_member(actor.user_id), voice.id
+            player = bot.music.players.get(guild_id)
+        try:
+            decision = await self.pool.radio.jukebox.live_access(member, bot, guild_id, channel_id, player)
+        except RadioRefused as error:
+            refused = radio_refusal(error)
+            if refused.code == "cooldown":
+                return "no", "vote_cooldown"
+            return "no", refused.fields.get("reason") or refused.code
+        return ("vote" if decision is Decision.VOTE else "yes"), None
 
     async def _bring_and_play(self, actor: Actor, station: str, request: Hashable) -> Result:
         """Um player só nasce ou entra depois de a estação ser achada."""

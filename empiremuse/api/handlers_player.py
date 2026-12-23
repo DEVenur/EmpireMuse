@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, replace
 from typing import Any, Optional
+
+from PIL import Image
 
 from empiremuse.api.base import AUTH_SESSION, ApiHandler
 from empiremuse.api.data import IDEMPOTENCY_HEADER, DataHandler
@@ -29,6 +33,7 @@ from empiremuse.player.call import call_songs, look, others_in_queue, read_guild
 from empiremuse.player.results import Actor, Done, Refused, Result
 from empiremuse.player.saved import saved_cover
 from empiremuse.player.snapshot import clock_section, common_sections, cover_link, me_section, queue_section, read_scene
+from empiremuse.rules.radio_stations import valid_uuid
 from empiremuse.rules.search_engines import LABELS
 from empiremuse.utils.music.player_covers import SIDES
 from empiremuse.utils.user_playlists import COVER_FIELDS, PlaylistNotFound, PlaylistsUnavailable
@@ -38,6 +43,13 @@ logger = logging.getLogger(__name__)
 COVER_SIZES = {str(side): side for side in SIDES}
 COVER_CACHE = "private, max-age=86400"
 _OFFSET = re.compile(r"[0-9]{1,5}", re.ASCII)
+
+
+def _webp(png: bytes) -> bytes:
+    out = io.BytesIO()
+    with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+        image.save(out, "WEBP")
+    return out.getvalue()
 
 
 class PlayerHandler(ApiHandler):
@@ -263,6 +275,9 @@ class PlayerCoverHandler(PlayerWriteHandler):
         sizes = self.get_query_arguments("s", strip=False)
         if len(sizes) != 1 or sizes[0] not in COVER_SIZES:
             raise validation_failed("s")
+        if kind == "s":
+            await self._station_logo(ident)
+            return
         if kind == "p":
             link = await self._saved(ident)
         else:
@@ -283,6 +298,22 @@ class PlayerCoverHandler(PlayerWriteHandler):
         self.set_header("Content-Type", "image/webp")
         self.set_header("Cache-Control", COVER_CACHE)
         self.finish(cover.webp)
+
+    async def _station_logo(self, uuid: str) -> None:
+        """O logo de uma estação do diretório (``s/<uuid>``): o PNG que o ``LogoService`` já baixou e conferiu, em WEBP. Só de estação que o
+        diretório já mostrou a este bot; nunca há um endereço no pedido."""
+        hub = getattr(self.ctx.pool, "radio", None)
+        found = await hub.directory.logo_png(uuid) if hub is not None and valid_uuid(uuid) else None
+        if not self.session_alive():
+            raise ApiError(401, SESSION_EXPIRED)
+        if found is not None and found.transient:
+            raise refusal(Refused("busy", {"reason": "loading"}))
+        if found is None or found.png is None:
+            raise not_found()
+        webp = await asyncio.to_thread(_webp, found.png)
+        self.set_header("Content-Type", "image/webp")
+        self.set_header("Cache-Control", COVER_CACHE)
+        self.finish(webp)
 
     async def _saved(self, ident: str) -> Optional[str]:
         """A capa de ``<playlist>.<música>``, só da dona da playlist."""

@@ -3457,7 +3457,7 @@ paths:
       description: |
         Só existe com `player-actions` em `/meta.features`. Aceita a sessão do painel e a da Activity.
 
-        `t/<id>`: uma música da call em que a pessoa está agora (a atual, uma da fila ou a de um pedido que espera o DJ e que ela pode ver). `r/<ref>`: uma que ela achou pela busca ou por link. `p/<playlist>.<item_id>`: uma guardada numa playlist dela, ou em `favorites` (só com `player-playlists`). O `ref` do desfazer também vale em `r/`. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
+        `t/<id>`: uma música da call em que a pessoa está agora (a atual, uma da fila ou a de um pedido que espera o DJ e que ela pode ver). `r/<ref>`: uma que ela achou pela busca ou por link. `p/<playlist>.<item_id>`: uma guardada numa playlist dela, ou em `favorites` (só com `player-playlists`). `s/<uuid>`: o logo de uma estação ao vivo que `GET /player/radios` anunciou (o campo `logo`); sem logo é `404`, e enquanto ele não chega, `409 busy`. O `ref` do desfazer também vale em `r/`. Todo o resto, inclusive a música de outra call e o `ref` de outra pessoa, é o mesmo `404`; sem capa também é `404`.
 
         A imagem é quadrada, sai já convertida e tem até `s` pixels de lado: uma capa menor não é ampliada. Se a capa ainda não estiver pronta após 3 segundos, a busca continua em segundo plano. Nesse caso, ou com 8 capas da pessoa já em andamento, a API responde `409 busy` com `Retry-After`. Limite: 240 por minuto por pessoa.
       security:
@@ -3469,7 +3469,7 @@ paths:
         - name: kind
           in: path
           required: true
-          description: "`t` (id de uma música da call), `r` (um `ref`) ou `p` (uma música de uma playlist da pessoa)."
+          description: "`t` (id de uma música da call), `r` (um `ref`), `p` (uma música de uma playlist da pessoa) ou `s` (o logo de uma estação)."
           schema: {type: string, pattern: "^[a-z]$"}
         - name: id
           in: path
@@ -3507,6 +3507,59 @@ paths:
           $ref: "#/components/responses/PlayerRefused"
         "429":
           $ref: "#/components/responses/PlayerWait"
+        "500":
+          $ref: "#/components/responses/Unexpected"
+        "503":
+          $ref: "#/components/responses/NotReady"
+  /api/v1/player/radios:
+    get:
+      tags:
+        - Player
+      operationId: getPlayerRadios
+      summary: A prateleira "Rádios ao vivo"
+      description: |
+        Aceita a sessão do painel e a da Activity, dentro ou fora de uma call. O servidor é o da Activity ou o da call em que os gateways veem a pessoa; fora de uma call, no painel, o `guild_id` pedido, só se ela é membro dele (senão `404`, como um que não existe). Na Activity, um `guild_id` diferente do dela também é `404`. Sem servidor nenhum, saem as estrelas da pessoa e as em alta do Brasil.
+
+        `live` traz as favoritas do servidor, depois as estrelas da pessoa (até 24 de cada) e, enquanto houver menos de 12, as estações em alta do país do idioma do servidor (sem ele, Brasil), do diretório público, guardadas por 30 minutos.
+
+        Ids de `live`, os que `radio_play` aceita em `station`: `<uuid>` (favorita ou estrela) e `rb:<uuid>` (em alta). Os dois são relidos no diretório a cada play; o de `rb:` ainda tem o endereço do fluxo conferido. O app nunca manda um endereço.
+
+        `play` é o que `radio_play` faria agora para esta pessoa: `yes`, `vote` (abre uma votação) ou `no`, com o código em `reason`. A rádio não tem pedido ao DJ: com a aprovação do DJ ligada, quem não é DJ recebe `no` com `not_dj`, e `ask` não sai por enquanto. É uma prévia; quem decide é o `radio_play`.
+
+        Limite: 30 por minuto por pessoa.
+      security:
+        - ServiceKey: []
+          SessionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/SessionToken"
+        - name: guild_id
+          in: query
+          required: false
+          description: O servidor que o painel mostra; só vale fora de uma call.
+          schema: {type: string, pattern: "^[0-9]{1,20}$"}
+      responses:
+        "200":
+          description: As rádios e o que a pessoa pode fazer.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/ContentTypeOptions"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestIdOut"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlayerRadios"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/Unexpected"
         "503":
@@ -7680,7 +7733,7 @@ components:
           required: [op, station]
           properties:
             op: {enum: [radio_play]}
-            station: {type: string, description: O uuid da estação no diretório.}
+            station: {type: string, pattern: "^(rb:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", description: "O uuid da estação no diretório, com `rb:` nas em alta de `GET /player/radios`."}
         - type: object
           additionalProperties: false
           required: [op]
@@ -7796,6 +7849,28 @@ components:
         autoplay: {type: boolean}
         url: {type: [string, "null"]}
         ref: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+    PlayerRadios:
+      type: object
+      additionalProperties: false
+      required: [live, play, reason]
+      properties:
+        live: {type: array, items: {$ref: "#/components/schemas/PlayerLiveRadio"}}
+        play: {enum: ["yes", "ask", "vote", "no"]}
+        reason:
+          type: [string, "null"]
+          description: "Só com `play: no`: `not_in_voice`, `ambiguous_call`, `other_call`, `no_player`, `no_free_bot`, `bot_unavailable`, `node_unavailable`, `no_premium`, `has_24h`, `not_dj`, `restricted`, `not_eligible`, `vote_running` ou `vote_cooldown`."
+    PlayerLiveRadio:
+      type: object
+      additionalProperties: false
+      required: [id, name, genre, place, logo, origin, starred]
+      properties:
+        id: {type: string, description: "`<uuid>` ou `rb:<uuid>`."}
+        name: {type: string}
+        genre: {type: [string, "null"]}
+        place: {type: [string, "null"]}
+        logo: {type: [string, "null"], description: "O caminho `/api/v1/player/covers/s/<uuid>` (pedir com `?s=`); nunca uma URL de fora."}
+        origin: {enum: [server, mine, popular]}
+        starred: {type: boolean}
     PlayerRecent:
       type: object
       additionalProperties: false
