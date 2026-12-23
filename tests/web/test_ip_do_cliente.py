@@ -28,7 +28,7 @@ class Interno(tornado.routing.Router):
         return "handler"
 
 
-PADRAO = parse_trusted_proxy_cidrs("")[0]
+REDE_DO_PROXY = parse_trusted_proxy_cidrs("172.16.0.0/12")[0]
 
 
 def conexao_com_par(par: Any) -> SimpleNamespace:
@@ -43,7 +43,7 @@ def conexao_com_par(par: Any) -> SimpleNamespace:
 
 
 def passar_pelo_roteador(
-    trust_proxy: bool, cabecalhos: dict[str, str], par: Any = (PROXY, 40000), redes: Any = PADRAO
+    trust_proxy: bool, cabecalhos: dict[str, str], par: Any = (PROXY, 40000), redes: Any = REDE_DO_PROXY
 ) -> tuple[str | None, Any]:
     interno = Interno()
     requisicao = tornado.httputil.HTTPServerRequest(
@@ -103,7 +103,7 @@ def test_lista_vazia_significa_ninguem_confiavel() -> None:
 )
 def test_par_ilegivel_usa_o_valor_fixo_e_avisa_uma_vez(par: Any, caplog: pytest.LogCaptureFixture) -> None:
     interno = Interno()
-    roteador = ClientIpRouter(interno, True, PADRAO)
+    roteador = ClientIpRouter(interno, True, REDE_DO_PROXY)
     for _ in range(2):
         requisicao = tornado.httputil.HTTPServerRequest(
             method="GET",
@@ -125,7 +125,7 @@ def test_conexao_sem_stream_nao_e_confiavel() -> None:
         method="GET", uri="/", headers=tornado.httputil.HTTPHeaders({"CF-Connecting-IP": VISITANTE})
     )
     requisicao.remote_ip = BORDA
-    ClientIpRouter(interno, True, PADRAO).find_handler(requisicao)
+    ClientIpRouter(interno, True, REDE_DO_PROXY).find_handler(requisicao)
 
     assert interno.ips == [UNKNOWN_PEER]
 

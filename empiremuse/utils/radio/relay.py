@@ -41,6 +41,7 @@ from empiremuse.rules.radio_stations import (
 from empiremuse.utils.radio.stream_client import (
     PublicCheck,
     Resolve,
+    DNS_UNAVAILABLE,
     StreamRefused,
     StreamResponse,
     open_stream,
@@ -148,7 +149,7 @@ class RelaySession:
     flow_after: int = 0  # só o áudio de uma conexão DEPOIS desta conta como "chegou" (o loadtracks do Lavalink não prova que o play abriu)
     closed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)  # o token foi revogado
     exhausted: bool = False  # a 7ª reconexão: o token não aceita mais nada
-    limited: bool = False  # o relay recusou o Lavalink por política: não é falha da estação
+    limited: bool = False  # o relay recusou por política ou o DNS falhou de passagem: não é falha da estação
     last_refusal_log: float | None = None
     output: asyncio.StreamWriter | None = field(default=None, repr=False)
     task: asyncio.Task | None = field(default=None, repr=False)
@@ -356,6 +357,8 @@ class RadioRelay:
             await self._pump(session, upstream, writer)
         except StreamRefused as refusal:
             session.refused = True
+            if refusal.reason == DNS_UNAVAILABLE:
+                session.limited = True  # nem a saúde da estação nem a rádio 24 h contam esta
             logger.warning(
                 "Estação recusada pelo relay [%s] (%s)", safe_station_url_for_log(session.url), refusal.reason
             )

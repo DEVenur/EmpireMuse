@@ -303,16 +303,22 @@ class TestTlsIsChecked:
 class TestReviewFindings:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "error", [socket.gaierror("Name or service not known"), UnicodeError("label too long"), TimeoutError()]
+        ("error", "reason"),
+        [
+            (socket.gaierror(socket.EAI_NONAME, "Name or service not known"), "address"),
+            (UnicodeError("label too long"), "address"),
+            (socket.gaierror(socket.EAI_AGAIN, "try again"), "dns"),
+            (TimeoutError(), "dns"),
+        ],
     )
-    async def test_a_dns_failure_is_a_refusal_not_a_raw_exception(self, error):
+    async def test_a_dns_failure_is_a_refusal_not_a_raw_exception(self, error, reason):
         async def failing(host, port):
             raise error
 
         with pytest.raises(StreamRefused) as refusal:
             await open_stream("http://radio.example:8000/live", resolve=failing)
 
-        assert refusal.value.reason == "address"
+        assert refusal.value.reason == reason
 
     @pytest.mark.asyncio
     async def test_a_slow_dns_is_cut_by_the_resolve_timeout(self, monkeypatch):
@@ -324,7 +330,7 @@ class TestReviewFindings:
         with pytest.raises(StreamRefused) as refusal:
             await open_stream("http://radio.example:8000/live", resolve=hangs)
 
-        assert refusal.value.reason == "address"
+        assert refusal.value.reason == "dns"
 
     @pytest.mark.asyncio
     async def test_only_three_addresses_are_tried_but_every_one_was_checked(self, monkeypatch):

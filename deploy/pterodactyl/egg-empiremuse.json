@@ -895,7 +895,7 @@
         },
         {
             "name": "Proxies confiáveis do painel web (CIDR)",
-            "description": "Redes (CIDR, separadas por vírgula) de quem pode enviar o CF-Connecting-IP, com a confiança em proxy ligada. Vazio usa loopback e 172.16.0.0/12; uma lista preenchida substitui o padrão.",
+            "description": "Redes (CIDR, separadas por vírgula) de quem pode enviar o CF-Connecting-IP, com a confiança em proxy ligada. Vazio usa só o loopback; uma lista preenchida substitui o padrão.",
             "env_variable": "PANEL_TRUSTED_PROXY_CIDRS",
             "default_value": "",
             "user_viewable": true,

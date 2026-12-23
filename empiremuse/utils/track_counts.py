@@ -45,6 +45,7 @@ COUNTS_DB = "track_counts"
 HIDDEN_DB = "track_hidden"
 CLOSE_WAIT_S = 5.0
 MIDNIGHT_SLACK_S = 1.0
+PRUNE_CHUNK = 500  # documentos por gravação da poda
 SONG_FIELDS = dict.fromkeys(("source", "title", "author", "duration_ms", "url", "cover_url"), 1)
 
 
@@ -246,7 +247,10 @@ class TrackCounts:
         old = {"day": {"$lt": days_before(today, KEEP_DAYS - 1)}}
         try:
             docs = await self._ask("query_data", filter=old, projection={"_id": 1})
-            await self._ask("delete_many", [doc["_id"] for doc in docs])
+            ids = [doc["_id"] for doc in docs]
+            for start in range(0, len(ids), PRUNE_CHUNK):
+                await self._ask("delete_many", ids[start : start + PRUNE_CHUNK])
+                await asyncio.sleep(0)  # o banco local apaga no laço de eventos: os outros entram entre os lotes
         except CountsUnavailable:
             pass  # já registrado; o próximo dia tenta de novo
 

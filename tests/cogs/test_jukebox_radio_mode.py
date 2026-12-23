@@ -195,6 +195,7 @@ class World:
             health=NS(unavailable=Mock(return_value=False), record_exhausted=AsyncMock(return_value=False)),
             directory=NS(
                 fresh_for_play=AsyncMock(side_effect=lambda uuid: station(uuid)),
+                playable=AsyncMock(side_effect=lambda uuid: station(uuid)),
                 by_uuid_strict=AsyncMock(side_effect=lambda uuid: station(uuid)),
             ),
             relay=self.relay,
