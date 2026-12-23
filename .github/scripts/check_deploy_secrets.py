@@ -25,6 +25,7 @@ NON_SECRET_SETTINGS = frozenset(
         "PLAYER_INFO_BACKUP_INTERVAL_MONGO",
         "PANEL_INSECURE_COOKIES",
         "MONGO_LOCAL_PORT",
+        "EMPIREMUSE_DATA_KEY_ALLOW_UNREADABLE",  # recuperação da ADR-0009: booleano, nunca a chave
     }
 )
 WEBHOOK_URL = re.compile(r"discord(?:app)?\.com/api/webhooks/\S", re.IGNORECASE)
