@@ -8,6 +8,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Corrigido
+- `/play`: a busca da capa de uma playlist do YouTube tem tamanho e prazo limitados; se falhar, a playlist entra na fila sem a capa.
 - Filtro de saída: a unit do filtro não declara mais `Before=empiremuse-host.service`, que impedia o bot de subir de novo depois de parado.
 - Rádio ao vivo: a estação é lida e conferida no DNS fora da trava do player, e uma falha passageira de DNS pede para tentar de novo sem contar contra a estação.
 - Rádio ao vivo: uma estação insegura ou que não resolve é recusada antes de criar o player ou abrir a votação.

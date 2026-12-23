@@ -6,20 +6,21 @@
 - URL sem plataforma conhecida não busca de novo a cada hora;
 - o expurgo redesenha uma vez o painel fixo dos servidores que tinham capa;
 - as coleções da capa não ocupam o cache de documentos;
-- o encerramento do pool só registra o tipo do erro; o oEmbed do ``/play`` codifica a URL e não segue redirect.
+- o encerramento do pool só registra o tipo do erro; o oEmbed do ``/play`` codifica a URL, não segue redirect e tem corpo e prazo limitados.
 
 Dublês de ``test_playlist_cover_service``; relógio injetado, sem ``sleep`` real.
 """
 
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import yarl
 
 from empiremuse.rules.playlist_cover import GC_GRACE_S, CoverState, plc_name, state_id, url_hash
 from empiremuse.rules.playlists import Playlist
+from empiremuse.utils.bounded_json import MAX_BODY
 from empiremuse.utils.music.playlist_cover_emojis import registry
 from empiremuse.utils.music.playlist_cover_service import WARN_EVERY_S, playlist_emoji
 from empiremuse.utils.music.playlist_cover_store import COVERS_DB, REFS, STATES, RefRecord
@@ -239,34 +240,82 @@ async def test_the_pool_shutdown_logs_only_the_type_when_the_covers_fail_to_clos
     assert "RuntimeError" in failed[0].getMessage() and "detalhe-interno" not in caplog.text
 
 
-class Response:
+OEMBED_ANSWER = b'{"thumbnail_url": "https://i.ytimg.com/vi/x/hqdefault.jpg"}'
+
+
+class Oembed:
+    """A sessão HTTP e a resposta do oEmbed. Sem corpo, o servidor nunca responde: só o prazo da sessão encerra a espera."""
+
+    status = 200
+
+    def __init__(self, body=None):
+        self.body, self.timeout = body, None
+        self.get = MagicMock(return_value=self)
+        self.content = SimpleNamespace(iter_chunked=self._chunks)
+
+    def session(self, *, timeout=None, **_kwargs):
+        self.timeout = timeout
+        return self
+
+    async def _chunks(self, size):
+        for start in range(0, len(self.body), size):
+            yield self.body[start : start + size]
+
+    async def json(self):
+        return json.loads(self.body)
+
     async def __aenter__(self):
+        if self.get.called and self.body is None:
+            if self.timeout is None or not self.timeout.total:
+                pytest.fail("a espera pelo oEmbed não tem prazo próprio")
+            raise TimeoutError
         return self
 
     async def __aexit__(self, *exc):
         return False
 
-    async def json(self):
-        return {"thumbnail_url": "https://i.ytimg.com/vi/x/hqdefault.jpg"}
+
+async def play_artwork(monkeypatch, server: Oembed, query: str) -> dict:
+    """Roda a etapa da arte do ``/play`` para quem não é dono e devolve o ``playlistInfo``."""
+    from empiremuse.music_cog.play_enqueue import PlayEnqueueMixin
+
+    monkeypatch.setattr("aiohttp.ClientSession", server.session)
+    bot = SimpleNamespace(is_owner=AsyncMock(return_value=False), session=server)
+    tracks = SimpleNamespace(tracks=[SimpleNamespace(info={"sourceName": "youtube"})], data={"playlistInfo": {}})
+    req = SimpleNamespace(bot=bot, image_file=None, inter=SimpleNamespace(author=1), query=query, tracks=tracks)
+    await PlayEnqueueMixin._play_playlist_artwork(None, req)
+    return tracks.data["playlistInfo"]
 
 
 @pytest.mark.critical
 @pytest.mark.asyncio
-async def test_the_play_oembed_encodes_the_user_url_and_never_follows_a_redirect():
-    from empiremuse.music_cog.play_enqueue import PlayEnqueueMixin
+async def test_the_play_oembed_encodes_the_user_url_and_never_follows_a_redirect(monkeypatch):
+    server = Oembed(OEMBED_ANSWER)
 
-    get = MagicMock(return_value=Response())
-    bot = SimpleNamespace(is_owner=AsyncMock(return_value=False), session=SimpleNamespace(get=get))
-    tracks = SimpleNamespace(tracks=[SimpleNamespace(info={"sourceName": "youtube"})], data={"playlistInfo": {}})
-    query = "https://www.youtube.com/watch?v=a&list=PLabc&index=2&url=https://evil.example"
-    req = SimpleNamespace(bot=bot, image_file=None, inter=SimpleNamespace(author=1), query=query, tracks=tracks)
+    info = await play_artwork(
+        monkeypatch, server, "https://www.youtube.com/watch?v=a&list=PLabc&index=2&url=https://evil.example"
+    )
 
-    await PlayEnqueueMixin._play_playlist_artwork(None, req)
+    (url,), kwargs = server.get.call_args
+    assert url == "https://www.youtube.com/oembed"
+    assert kwargs == {
+        "params": {"url": "https://www.youtube.com/playlist?list=PLabc&index=2&url=https://evil.example"},
+        "allow_redirects": False,
+    }
+    assert info["thumb"] == "https://i.ytimg.com/vi/x/hqdefault.jpg"
 
-    (url,), kwargs = get.call_args
-    assert isinstance(url, yarl.URL) and (url.host, url.path) == ("www.youtube.com", "/oembed")
-    assert list(url.query.items()) == [
-        ("url", "https://www.youtube.com/playlist?list=PLabc&index=2&url=https://evil.example")
-    ]
-    assert kwargs == {"allow_redirects": False}
-    assert tracks.data["playlistInfo"]["thumb"] == "https://i.ytimg.com/vi/x/hqdefault.jpg"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        pytest.param(OEMBED_ANSWER + b" " * MAX_BODY, "ValueError", id="corpo-acima-do-limite"),
+        pytest.param(None, "TimeoutError", id="servidor-que-nunca-responde"),
+    ],
+)
+async def test_a_bad_oembed_answer_only_skips_the_play_artwork(monkeypatch, caplog, body, error):
+    with caplog.at_level(logging.WARNING):
+        info = await play_artwork(monkeypatch, Oembed(body), "https://www.youtube.com/watch?v=a&list=PLabc")
+
+    assert info == {}
+    assert error in caplog.text and "PLabc" not in caplog.text
