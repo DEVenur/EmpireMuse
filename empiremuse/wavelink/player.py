@@ -137,10 +137,8 @@ class Track:
 
         if self.ytid:
             self.info["artworkUrl"] = f"https://img.youtube.com/vi/{self.ytid}/hqdefault.jpg"
-        elif arturl := self.info["pluginInfo"].get("artworkUrl"):
-            self.info["artworkUrl"] = arturl
-        elif self.info.get("artworkUrl") is None:
-            self.info["artworkUrl"] = ""
+        elif not self.info.get("artworkUrl"):
+            self.info["artworkUrl"] = self.info["pluginInfo"].get("artworkUrl") or ""
 
         self.is_stream = info.get("isStream")
         self.dead = False

@@ -253,17 +253,19 @@ class LavalinkPlaylist:
 
         pluginInfo = kwargs.pop("pluginInfo", {})
         thumb = None
+        album_info = {}
         try:
             playlist = self if pluginInfo["type"] == "playlist" else None
             if pluginInfo["type"] == "album":
                 thumb = self.thumb
+                album_info = {key: pluginInfo[key] for key in ("type", "albumName", "albumUrl") if key in pluginInfo}
         except KeyError:
             playlist = self
         self.tracks = [
             LavalinkTrack(
                 id_=track[encoded_name],
                 info=track["info"],
-                pluginInfo=track.get("pluginInfo") or pluginInfo,
+                pluginInfo=track.get("pluginInfo") or album_info,
                 thumb=thumb,
                 playlist=playlist,
                 **kwargs,
@@ -353,7 +355,7 @@ class LavalinkTrack(wavelink.Track):
                 except Exception:
                     pass
 
-        elif thumb := kwargs.get("thumb"):
+        if not self.info["artworkUrl"] and (thumb := kwargs.get("thumb")):
             self.info["artworkUrl"] = thumb
 
     def __repr__(self):

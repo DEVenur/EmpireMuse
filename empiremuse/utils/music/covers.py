@@ -244,7 +244,7 @@ class CoverService:
         return CoverResult(pixels)
 
     async def quiet(self) -> None:
-        """Volta quando nenhuma capa da Jukebox está em voo: as capas do player esperam por isto."""
+        """Volta quando nenhuma capa da Jukebox está em voo: só a conversão do player espera por isto."""
         while flying := [flight for flight in self._flights.values() if not flight.done()]:
             await asyncio.wait(flying)
 

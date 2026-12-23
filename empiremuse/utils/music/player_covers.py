@@ -1,8 +1,8 @@
 """As capas do player no painel e na Activity: WebP de 96 e 480, numa fila que cede a vez à da Jukebox (PT-24). Nunca levanta.
 
 Reaproveita da Jukebox (``covers.py``) a lista de hosts, a busca com o endereço fixado e os tetos, e o processo isolado; nada mais é
-dividido: as duas buscas, a conversão, o cache e as falhas daqui são próprios, e tanto a busca quanto a conversão esperam enquanto a
-Jukebox tem capa em voo. Cada pessoa tem no máximo ``SHARE`` capas em voo, e as pessoas se revezam. Os dois tamanhos saem de um processo só, e cada URL é buscada uma vez. O processo principal nunca abre a
+dividido. Até seis buscas avançam em paralelo. Só a conversão, uma por vez, espera a Jukebox para limitar o uso de CPU.
+Cada pessoa tem no máximo ``SHARE`` capas em voo, e as pessoas se revezam. Os dois tamanhos saem de um processo só, e cada URL é buscada uma vez. O processo principal nunca abre a
 imagem: confere os tamanhos e a assinatura do WebP. Quem diz se a pessoa pode ver a capa é quem chama; daqui não sai URL nenhuma.
 """
 
@@ -39,9 +39,9 @@ logger = logging.getLogger(__name__)
 SIDES = (96, 480)  # a ordem em que o processo filho os escreve
 CACHE_BYTES = 32 * MIB
 WEBP_MAX_BYTES = MIB  # os dois tamanhos juntos
-FETCHES = 2
+FETCHES = 6
 FLIGHTS_MAX = 64  # buscando ou na fila; acima disso a tela tenta de novo
-WAIT_S = 8.0
+WAIT_S = 3.0
 _LENGTH_BYTES = 4
 
 SHARE = 8  # das ``FLIGHTS_MAX``, quantas uma pessoa pede ao mesmo tempo
@@ -197,8 +197,7 @@ class PlayerCovers:
 
     async def _load(self, key: bytes, url: yarl.URL, user_id: int) -> Optional[Images]:
         try:
-            async with self._turns.hold(user_id):  # até o fim da conversão: no máximo dois corpos na memória
-                await self._quiet()
+            async with self._turns.hold(user_id):  # limita os corpos em memória até o fim da conversão
                 body = await asyncio.wait_for(self._fetch(url), COVER_TOTAL_TIMEOUT_S + 1)
                 if (fmt := detect_format(body[:16])) not in COVER_FORMATS:
                     raise CoverError("format")

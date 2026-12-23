@@ -113,7 +113,8 @@ async def test_one_fetch_serves_everyone_and_both_sizes():
     found = await asyncio.gather(*(service.webp(url(1), side, 1) for side in (96, 480) * 5))
 
     assert found == [Cover(webp(10)), Cover(webp(20))] * 5
-    assert await service.webp(url(1), 96, 1) == Cover(webp(10))
+    assert await service.webp(url(1), 96, 2) == Cover(webp(10))
+    assert await service.webp(url(1), 480, 3) == Cover(webp(20))
     assert site.asked == [url(1)]
 
 
@@ -140,10 +141,10 @@ async def test_with_240_new_covers_the_jukebox_still_draws_first():
     drawn = await disc
     found = await asyncio.gather(*tasks)
 
-    assert (asked, waiting) == (2, 240 - FLIGHTS_MAX)  # duas buscas; o que não cabe na fila volta logo como pendente
-    assert while_drawing == 2  # com a Jukebox em voo, nenhuma busca nova do player
+    assert (asked, waiting) == (6, 240 - FLIGHTS_MAX)  # seis buscas; o que não cabe na fila volta logo como pendente
+    assert while_drawing == 6  # as seis vagas aguardam a conversão
     assert (len(drawn.pixels), drawn.pending) == (COVER_RAW_BYTES, False)
-    assert (site.most, site.most_converting) == (2, 1)
+    assert (site.most, site.most_converting) == (6, 1)
     assert [cover.pending for cover in found] == [False] * FLIGHTS_MAX + [True] * (240 - FLIGHTS_MAX)
 
 
@@ -163,7 +164,7 @@ async def test_one_person_does_not_hold_the_covers_of_the_others():
 
     assert refused == [Cover(pending=True)] * (240 - SHARE)
     assert other.result() == Cover(webp(10))
-    assert site.asked.index(url("outra")) <= 3  # as duas que já corriam e, no rodízio, no máximo mais uma
+    assert site.asked.index(url("outra")) <= 7  # as seis que já corriam e, no rodízio, no máximo mais uma
 
 
 @pytest.mark.asyncio
@@ -191,23 +192,23 @@ async def test_a_cover_that_leaves_the_line_gives_the_turn_to_the_next():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", ["fetch", "convert"])
-async def test_each_step_waits_for_the_jukebox(step):
-    quiet = {"fetch": asyncio.Event(), "convert": asyncio.Event()}
-    order = iter(("fetch", "convert"))
-    quiet["convert" if step == "fetch" else "fetch"].set()
-    site = Site()
+async def test_only_conversion_waits_for_the_jukebox():
+    order = []
 
-    async def jukebox():
-        await quiet[next(order)].wait()
+    async def fetch(address):
+        order.append("fetch")
+        return JPEG
 
-    task = asyncio.create_task(site.covers(quiet=jukebox).webp(url(1), 96, 1))
-    await settle()
-    done = len(site.asked), site.most_converting
-    quiet[step].set()
+    async def quiet():
+        order.append("quiet")
 
-    assert await task == Cover(webp(10))
-    assert done == ((0, 0) if step == "fetch" else (1, 0))
+    async def convert(fmt, data):
+        order.append("convert")
+        return webp(10), webp(20)
+
+    service = Site().covers(fetch=fetch, quiet=quiet, convert=convert)
+    assert await service.webp(url(1), 96, 1) == Cover(webp(10))
+    assert order == ["fetch", "quiet", "convert"]
 
 
 @pytest.mark.asyncio
