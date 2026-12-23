@@ -21,6 +21,7 @@ from empiremuse.rules.erasure import (
     ERASE_CONCURRENCY,
     ERASE_RECHECK_S,
     ERASE_TOMBSTONE_S,
+    ERASURE_STEPS,
     INTERNAL_KEY,
     MEMORY_KEY,
     PLAYER_SESSIONS_KEY,
@@ -36,7 +37,9 @@ from empiremuse.rules.erasure import (
     build_report,
     custom_favorite_key_matches,
     fingerprint,
+    missing_steps,
     only_defaults,
+    pending_steps,
     read_is_stale,
     reset_to_default,
     resurrected_paths,
@@ -58,8 +61,10 @@ CAS_ATTEMPTS = 3
 USERS = next(store for store in STORES if store.key == "users")
 SCROBBLES = next(store for store in STORES if store.key == "scrobbles")
 PENDING_DB, PENDING_COLLECTION = "erasure", "pending"  # banco local: apagamentos começados e não terminados
-RESUME_MAX_BOOTS = 3  # um apagamento retomado que segue parcial é desistido depois de tantas subidas
+RESUME_MAX_BOOTS = 3  # subidas com os bots prontos até a pendência parcial virar ERROR (nunca é desistida)
 RESUME_LOGIN_POLL_S = 1.0  # com sessões no MongoDB a retomada espera os bots fazerem login
+RESUME_LOGIN_MAX_S = 10 * 60  # depois disto segue sem o bot que não entrou; as sessões dele ficam pendentes
+PENDING_FIELDS = ("source", "owner_id", "grant_id")
 BOOT_HOLD_MAX_S = 6 * 60 * 60  # um bot que nunca fica pronto segura os ids apagados da subida no máximo isto
 BOOT_RECHECK_S = 10 * 60  # de quanto em quanto tempo os ids ainda presos são conferidos
 OWNED = tuple(store for store in STORES if store.action is StoreAction.DELETE_OWNED)
@@ -224,6 +229,11 @@ def _close_rpc(user_id: int) -> bool:
     return close_rpc_for(user_id)
 
 
+def _boots(marker: Mapping[str, Any]) -> int:
+    boots = marker.get("boots", 0)
+    return boots if isinstance(boots, int) and not isinstance(boots, bool) and boots >= 0 else 0
+
+
 class ErasureService:
     def __init__(
         self,
@@ -306,11 +316,12 @@ class ErasureService:
             self._global_runs.append(started)  # reserva antes do primeiro await, inclusive em cancelamento
             try:
                 self._mark_quietly(user_id)  # a sepultura vem antes de qualquer espera
-                await self._save_pending(user_id, {"source": source, "owner_id": owner_id, "grant_id": grant_id})
-                snapshot, report = await self._run(user_id)
-                # cortado pelo desligamento (ou parcial por causa dele): o registro fica e a próxima subida refaz
-                if report.status is ErasureStatus.OK or not self._closing:
-                    await self._drop_pending(user_id)
+                marker = {"source": source, "owner_id": owner_id, "grant_id": grant_id}
+                # um pedido novo recomeça a pendência inteira: os passos e as subidas de uma anterior não valem para este. Cortado
+                # pelo desligamento antes do fim, é ela que fica e a próxima subida refaz tudo
+                await self._save_pending(user_id, {**marker, "steps": None, "boots": 0})
+                snapshot, report, missing = await self._run(user_id)
+                await self._settle_pending(user_id, marker, missing, boots=0)
             finally:
                 self._running -= 1
                 if not self._running:
@@ -324,7 +335,9 @@ class ErasureService:
     # ------------------------------------------------------------------ apagamentos cortados pelo desligamento
 
     async def _save_pending(self, user_id: int, entry: Mapping[str, Any]) -> None:
-        """Só o id e a origem. Uma falha ao gravar não impede o apagamento."""
+        """Só o id, a origem, os passos que faltam (``None``: todos) e as subidas. Uma falha ao gravar não impede o apagamento.
+
+        Toda gravação leva todos os campos: o ``$set`` não deixa sobrar o estado de uma pendência anterior."""
         try:
             await self.pool.local_database.update_data(
                 user_id, dict(entry), db_name=PENDING_COLLECTION, collection=PENDING_DB, cached=False
@@ -338,14 +351,31 @@ class ErasureService:
         except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
             logger.warning("Apagamento: pendência não removida (%s)", type(exc).__name__)
 
+    async def _settle_pending(
+        self, user_id: int, marker: Mapping[str, Any], missing: frozenset[str], *, boots: int
+    ) -> None:
+        """A pendência sai só quando nenhum passo falta, em todos os bots; senão fica com exatamente os que faltam, e a próxima subida
+        refaz só eles (repetir o resto levaria o que a pessoa criou depois). Vale para o pedido ao vivo e para a retomada."""
+        if not missing:
+            await self._drop_pending(user_id)
+            return
+        if boots >= RESUME_MAX_BOOTS:
+            logger.error(
+                "Apagamento: pendência segue parcial após %d subidas, user=%s",
+                boots,
+                user_id,
+                extra={"empiremuse_emit": True},
+            )
+        await self._save_pending(user_id, {**marker, "steps": sorted(missing), "boots": boots})
+
     async def resume_pending(self) -> None:
-        """Na subida, antes do gateway: refaz os apagamentos que o processo anterior não terminou. Nunca levanta.
+        """Na subida, antes do gateway: refaz os passos que o processo anterior não terminou. Nunca levanta.
 
         A sepultura sai já. Com sessões do player no MongoDB a marcação delas precisa do id do bot, que só existe depois do login:
-        aí a retomada roda em segundo plano, quando os bots tiverem entrado."""
+        aí a retomada roda em segundo plano, quando os bots tiverem entrado ou depois de ``RESUME_LOGIN_MAX_S``."""
         try:
             pending = [
-                doc
+                int(doc["_id"])
                 async for doc in self.pool.local_database.iter_data(db_name=PENDING_COLLECTION, collection=PENDING_DB)
             ]
         except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
@@ -353,8 +383,8 @@ class ErasureService:
             return
         if not pending:
             return
-        for entry in pending:
-            self._mark_quietly(entry["_id"])
+        for user_id in pending:
+            self._mark_quietly(user_id)
         if self._awaiting_login():
             self._resume_task = asyncio.get_running_loop().create_task(self._resume_after_login(pending))
         else:
@@ -363,74 +393,68 @@ class ErasureService:
     def _awaiting_login(self) -> bool:
         return any(bot.config.get("MONGO") and bot.user is None for bot in self.pool.get_all_bots())
 
-    async def _resume_after_login(self, pending: list[Mapping[str, Any]]) -> None:
+    def _bots_unready(self) -> bool:
+        """Um bot sem login ou que não subiu: o passo dele nem rodou, então a subida não conta."""
+        return self._awaiting_login() or bool(
+            getattr(self.pool, "failed_bots", None) and (getattr(self.pool, "config", None) or {}).get("MONGO")
+        )
+
+    async def _resume_after_login(self, pending: list[int]) -> None:
+        """Espera o login com prazo: depois dele a retomada segue, e a marcação nas sessões do bot sem login falha e fica pendente."""
+        deadline = self._clock() + RESUME_LOGIN_MAX_S
         while self._awaiting_login():
             if self._closing:
+                self._log_deferred(len(pending))
                 return
+            if self._clock() >= deadline:
+                logger.warning("Apagamento: bot sem login após %d s; a retomada segue sem ele", RESUME_LOGIN_MAX_S)
+                break
             await self._sleep(RESUME_LOGIN_POLL_S)
         await self._resume_all(pending)
 
-    async def _resume_all(self, pending: list[Mapping[str, Any]]) -> None:
-        for entry in pending:
+    @staticmethod
+    def _log_deferred(count: int) -> None:
+        logger.warning("Apagamento: desligamento antes da retomada; %d pendências ficam para a próxima subida", count)
+
+    async def _resume_all(self, pending: list[int]) -> None:
+        for index, user_id in enumerate(pending):
             if self._closing:
+                self._log_deferred(len(pending) - index)
                 return
             try:
-                await self._resume(entry)
+                await self._resume(user_id)
             except Exception as exc:  # noqa: BLE001 - uma pendência ruim não para a subida nem as outras
                 logger.warning("Apagamento: pendência não retomada (%s)", type(exc).__name__)
         self._settle_quietly()
 
-    async def _resume(self, entry: Mapping[str, Any]) -> None:
-        user_id = int(entry["_id"])
+    async def _resume(self, user_id: int) -> None:
         async with self.pool.user_locks.lock(user_id):
-            # um apagamento pedido enquanto se esperava o login já pode ter resolvido esta pendência
-            local = self.pool.local_database
-            if await local.find_doc(user_id, db_name=PENDING_COLLECTION, collection=PENDING_DB) is None:
+            if self._closing:  # o desligamento começou enquanto se esperava o lock: a pendência fica como está
                 return
+            # relida sob o lock: um apagamento pedido enquanto se esperava o login já pode ter mudado ou resolvido esta pendência
+            doc = await self.pool.local_database.find_doc(user_id, db_name=PENDING_COLLECTION, collection=PENDING_DB)
+            if doc is None:
+                return
+            steps = pending_steps(doc)
+            full = steps == ERASURE_STEPS
+            marker = {field: doc.get(field) for field in PENDING_FIELDS}
             self._idle.clear()
             self._running += 1
             started = self._clock()
             try:
-                if entry.get("sessions_only"):  # o resto já saiu: repetir levaria o que a pessoa criou depois
-                    snapshot = None
-                    marked = await self._mark_stored_sessions(user_id)
-                    report = build_report({PLAYER_SESSIONS_KEY: marked})
-                else:
-                    snapshot, report = await self._run(user_id)
-                await self._settle_pending(user_id, entry, report)
+                snapshot, report, missing = await self._run(user_id, None if full else steps)
+                boots = _boots(doc) + int(not self._closing and not self._bots_unready())
+                await self._settle_pending(user_id, marker, missing, boots=boots)
             finally:
                 self._running -= 1
                 if not self._running:
                     self._idle.set()
             duration_ms = max(0, int((self._clock() - started) * 1000))
-            source, owner_id, grant_id = entry.get("source", "slash"), entry.get("owner_id"), entry.get("grant_id")
-            self._audit(user_id, source, report, owner_id, grant_id, duration_ms)
-            if snapshot is not None:
-                self._schedule_recheck(user_id, snapshot)
-
-    async def _settle_pending(self, user_id: int, entry: Mapping[str, Any], report: ErasureReport) -> None:
-        if report.status is ErasureStatus.OK:
-            await self._drop_pending(user_id)
-            return
-        # um bot sem login ou que não subiu: o passo dele nem rodou, então a subida não conta e a pendência fica
-        unready = self._awaiting_login() or bool(
-            getattr(self.pool, "failed_bots", None) and (getattr(self.pool, "config", None) or {}).get("MONGO")
-        )
-        if unready:
-            only = tuple(report.failed) == (PLAYER_SESSIONS_KEY,)
-            await self._save_pending(user_id, {**entry, "sessions_only": only or bool(entry.get("sessions_only"))})
-            return
-        boots = int(entry.get("boots", 0)) + 1
-        if not self._closing and boots >= RESUME_MAX_BOOTS:
-            logger.error(
-                "Apagamento: pendência desistida após %d subidas, user=%s",
-                boots,
-                user_id,
-                extra={"empiremuse_emit": True},
+            self._audit(
+                user_id, marker["source"] or "slash", report, marker["owner_id"], marker["grant_id"], duration_ms
             )
-            await self._drop_pending(user_id)
-        else:
-            await self._save_pending(user_id, {**entry, "boots": boots})
+            if full:  # só os passos que faltavam: a passada 2 compararia com o que a pessoa criou depois do apagamento
+                self._schedule_recheck(user_id, snapshot)
 
     # ------------------------------------------------------------------ limites
 
@@ -457,32 +481,45 @@ class ErasureService:
 
     # ------------------------------------------------------------------ passos 1 a 6
 
-    async def _run(self, user_id: int) -> tuple[_Snapshot, ErasureReport]:
+    async def _run(
+        self, user_id: int, steps: Optional[frozenset[str]] = None
+    ) -> tuple[_Snapshot, ErasureReport, frozenset[str]]:
+        """Os passos 1 a 6; ``steps`` limita aos que uma pendência ainda pede (``None``: todos, com as impressões da passada 2).
+
+        Devolve também os passos que faltam: os que falharam e os que um erro inesperado deixou sem rodar."""
+        wanted = ERASURE_STEPS if steps is None else steps
         snapshot = _Snapshot(secrets.token_bytes(16), {}, ok=False)
+        results: dict[str, StoreResult] = {}
         try:
             self.tombstones.mark(user_id)  # passo 1: antes de qualquer outro
             self._newest_ms.pop(user_id, None)
-            snapshot = await self._snapshot(user_id)
-            memory = await self._clear_memory(user_id)
-            step3 = {store.key: await self._erase_store(store, user_id) for store in STORES}
-            step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
-            results = {store.key: await self._verify_store(store, user_id, step3[store.key]) for store in STORES}
-            results[SAVED_QUEUE_KEY] = await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY])
-            results[PLAYER_SESSIONS_KEY] = await self._mark_stored_sessions(user_id)
-            if not snapshot.ok:  # sem as impressões a passada 2 não confere ``users``: não dá para garantir o resultado
+            if steps is None:
+                snapshot = await self._snapshot(user_id)
+            memory = await self._clear_memory(user_id) if MEMORY_KEY in wanted else StoreResult()
+            stores = [store for store in STORES if store.key in wanted]
+            step3 = {store.key: await self._erase_store(store, user_id) for store in stores}
+            if SAVED_QUEUE_KEY in wanted:
+                step3[SAVED_QUEUE_KEY] = await self._erase_queue(user_id)
+            for store in stores:
+                results[store.key] = await self._verify_store(store, user_id, step3[store.key])
+            if SAVED_QUEUE_KEY in wanted:
+                results[SAVED_QUEUE_KEY] = await self._verify_queue(user_id, step3[SAVED_QUEUE_KEY])
+            if PLAYER_SESSIONS_KEY in wanted:
+                results[PLAYER_SESSIONS_KEY] = await self._mark_stored_sessions(user_id)
+            if steps is None and not snapshot.ok:  # sem as impressões a passada 2 não confere ``users``
                 results[USERS.key] = StoreResult(results[USERS.key].count, ok=False)
             self.tombstones.mark(user_id)  # passo 5: ``erased_at`` passa a ser o FIM da exclusão
             self._clear_caches(user_id)
-            late = await self._close_connections(
-                user_id
-            )  # RPC e sessões do painel de novo (uma criada durante a execução)
-            self._forget_in_players(user_id)  # um pedido feito no Discord durante a execução
-            results[MEMORY_KEY] = StoreResult(memory.count + late.count, memory.ok and late.ok)
-            return snapshot, build_report(results)
+            if MEMORY_KEY in wanted:
+                # RPC e sessões do painel de novo (uma criada durante a execução) e um pedido feito no Discord durante ela
+                late = await self._close_connections(user_id)
+                self._forget_in_players(user_id)
+                results[MEMORY_KEY] = StoreResult(memory.count + late.count, memory.ok and late.ok)
+            return snapshot, build_report(results), missing_steps(wanted, results)
         except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log; ``erase_user`` nunca levanta por erro inesperado
             logger.warning("Apagamento: erro inesperado (%s)", type(exc).__name__)
             self._mark_quietly(user_id)
-            return snapshot, ErasureReport(ErasureStatus.PARTIAL, {}, (INTERNAL_KEY,))
+            return snapshot, ErasureReport(ErasureStatus.PARTIAL, {}, (INTERNAL_KEY,)), missing_steps(wanted, results)
 
     def _settle_quietly(self) -> None:
         """Um bot que não retoma sessões não chama ninguém: o apagamento confere a subida (S-60)."""

@@ -1038,8 +1038,8 @@ async def test_a_bot_that_did_not_start_keeps_the_pending_erasure_without_repeat
 
     for _ in range(4):  # mais que o limite de subidas
         await mundo.service.resume_pending()
-    assert (await pendencia(mundo))["sessions_only"] is True
-    assert "boots" not in await pendencia(mundo)
+    assert (await pendencia(mundo))["steps"] == ["player_sessions"]
+    assert (await pendencia(mundo))["boots"] == 0
 
     await semear_membro(mundo, ALVO)  # o que a pessoa criou depois fica
     await mundo.service.resume_pending()

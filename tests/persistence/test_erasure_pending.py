@@ -1,0 +1,296 @@
+"""A pendência de apagamento guardada no banco local: sai só quando nenhum passo falta, em todos os bots, e a próxima subida refaz só
+os passos que faltam (nunca o apagamento inteiro, que levaria o que a pessoa criou depois). Bancos TinyMongo reais, bots e relógio falsos.
+"""
+
+import asyncio
+import itertools
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from empiremuse.rules.erasure import ERASURE_STEPS, PLAYER_SESSIONS_KEY, pending_steps
+from empiremuse.utils.erasure import RESUME_LOGIN_MAX_S, RESUME_LOGIN_POLL_S, RESUME_MAX_BOOTS
+from tests.support.erasure_world import ALVO, BOT, existe, gravar, gravar_usuario, montar_mundo
+
+pytestmark = pytest.mark.critical
+
+LOGGER = "empiremuse.utils.erasure"
+FULL = {"source": "slash", "owner_id": None, "grant_id": None, "steps": None, "boots": 0}
+
+
+@pytest.fixture
+def mundos(tmp_path, monkeypatch):
+    """Cada chamada é um processo novo sobre os mesmos bancos; as sessões no MongoDB passam pela marcação falsa ``marcados``."""
+    monkeypatch.setenv("EMPIREMUSE_HOME", str(tmp_path / "runtime"))
+    criados, marcados, falhar = [], [], []
+
+    async def marcar(bot, user_id):
+        if falhar:
+            raise RuntimeError("banco do bot fora")
+        marcados.append((bot.user.id, user_id))  # sem login, ``bot.user`` é None e o passo falha como o de verdade
+        return 1
+
+    monkeypatch.setattr("empiremuse.cogs.player_resume.forget_in_mongo_sessions", marcar)
+
+    def novo(*, pronto: bool = True):
+        mundo = montar_mundo(tmp_path)
+        bot = SimpleNamespace(config={"MONGO": "x"}, user=SimpleNamespace(id=BOT) if pronto else None)
+        mundo.pool.get_all_bots = lambda: [bot]
+        criados.append(mundo)
+        return mundo
+
+    novo.marcados, novo.falhar = marcados, falhar
+    yield novo
+    for mundo in criados:
+        for tarefa in list(mundo.service._tasks):
+            tarefa.cancel()
+
+
+async def semear(mundo) -> None:
+    await gravar_usuario(mundo, ALVO, token="T" * 50)
+    await gravar(mundo, "global", "radio_user", ALVO, {"rev": 1, "filters": ["n1"]})
+
+
+async def pendencia(mundo):
+    return await mundo.local.find_doc(ALVO, db_name="pending", collection="erasure")
+
+
+def quebrar_radio_user(mundo, monkeypatch) -> None:
+    original = mundo.database.delete_data
+
+    async def delete_data(id_, db_name, collection):
+        if db_name == "radio_user":
+            raise RuntimeError("radio_user fora")
+        return await original(id_, db_name=db_name, collection=collection)
+
+    monkeypatch.setattr(mundo.database, "delete_data", delete_data)
+
+
+def desligar_no_meio(mundo, monkeypatch) -> list:
+    """O desligamento começa durante o passo 3 (ao apagar ``global.users``)."""
+    original, drenos = mundo.database.delete_data, []
+
+    async def delete_data(id_, db_name, collection):
+        if db_name == "users" and not drenos:
+            drenos.append(asyncio.ensure_future(mundo.service.drain()))
+            await asyncio.sleep(0)  # só cede a vez: ``drain`` marca o desligamento
+        return await original(id_, db_name=db_name, collection=collection)
+
+    monkeypatch.setattr(mundo.database, "delete_data", delete_data)
+    return drenos
+
+
+def login_que_nunca_chega(mundo) -> list:
+    """Cada espera pelo login anda o relógio falso; a passada 2 continua presa no portão do mundo."""
+    esperas, portao = [], mundo.service._sleep
+
+    async def dormir(segundos):
+        if segundos != RESUME_LOGIN_POLL_S:
+            return await portao(segundos)
+        esperas.append(segundos)
+        if len(esperas) > 100:
+            raise AssertionError("a espera pelo login não tem prazo")
+        mundo.relogio.avancar(60)
+
+    mundo.service._sleep = dormir
+    return esperas
+
+
+async def retomar(mundo) -> None:
+    await mundo.service.resume_pending()
+    if mundo.service._resume_task is not None:
+        await mundo.service._resume_task
+
+
+# ------------------------------------------------------------------------------------------------ o invariante, em todos os estados
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("modo", "parcial", "pronto", "desligando"),
+    list(itertools.product(["live", "resume"], [False, True], [True, False], [False, True])),
+)
+async def test_the_marker_keeps_exactly_the_missing_steps_and_the_next_boot_reruns_only_them(
+    mundos, monkeypatch, modo, parcial, pronto, desligando
+):
+    mundo = mundos(pronto=pronto)
+    await semear(mundo)
+    if parcial:
+        quebrar_radio_user(mundo, monkeypatch)
+    drenos = desligar_no_meio(mundo, monkeypatch) if desligando else []
+    login_que_nunca_chega(mundo)
+
+    if modo == "live":
+        await mundo.service.erase_user(ALVO, source="slash")
+    else:
+        await mundo.service._save_pending(ALVO, dict(FULL))
+        await retomar(mundo)
+    await asyncio.gather(*drenos)
+
+    faltam = {"radio_user"} if parcial else set()
+    faltam |= set() if pronto else {PLAYER_SESSIONS_KEY}
+    assert not await existe(mundo, "global", "users", ALVO)
+    doc = await pendencia(mundo)
+    if not faltam:
+        assert doc is None
+    else:
+        conta = modo == "resume" and pronto and not desligando
+        assert (doc["steps"], doc["boots"]) == (sorted(faltam), int(conta))
+
+    # a próxima subida, com tudo de pé, depois de a pessoa ter criado dados de novo
+    seguinte = mundos(pronto=True)
+    await semear(seguinte)
+    mundos.marcados.clear()
+    await retomar(seguinte)
+
+    assert await pendencia(seguinte) is None
+    assert await existe(seguinte, "global", "users", ALVO)  # nunca faltou: o que é novo fica
+    assert await existe(seguinte, "global", "radio_user", ALVO) is ("radio_user" not in faltam)
+    assert bool(mundos.marcados) is (PLAYER_SESSIONS_KEY in faltam)
+
+
+# ------------------------------------------------------------------------------------------------ um teste por achado
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_live_partial_erasure_keeps_the_marker_with_the_failed_step(mundos, monkeypatch):
+    mundo = mundos()
+    await semear(mundo)
+    quebrar_radio_user(mundo, monkeypatch)
+
+    relatorio = await mundo.service.erase_user(ALVO, source="slash")
+
+    assert relatorio.failed == ("radio_user",)
+    doc = await pendencia(mundo)
+    assert (doc["steps"], doc["boots"], doc["source"]) == (["radio_user"], 0, "slash")
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_new_erasure_resets_an_old_sessions_only_marker_to_a_full_one(mundos, monkeypatch):
+    mundo = mundos()
+    await semear(mundo)
+    velha = {"source": "slash", "sessions_only": True, "boots": 2}  # a marca de antes de ``steps``
+    await mundo.local.update_data(ALVO, velha, db_name="pending", collection="erasure", cached=False)
+    entrou = asyncio.Event()
+
+    async def preso(_user_id):
+        entrou.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(mundo.service, "_snapshot", preso)
+    tarefa = asyncio.create_task(mundo.service.erase_user(ALVO, source="slash"))
+    await entrou.wait()
+    doc = await pendencia(mundo)
+    assert pending_steps(doc) == ERASURE_STEPS and doc["boots"] == 0
+    tarefa.cancel()  # o desligamento corta o pedido novo
+    await asyncio.gather(tarefa, return_exceptions=True)
+
+    seguinte = mundos()
+    await retomar(seguinte)
+
+    assert not await existe(seguinte, "global", "users", ALVO)
+    assert not await existe(seguinte, "global", "radio_user", ALVO)
+    assert await pendencia(seguinte) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_with_every_bot_up_a_sessions_only_failure_never_reruns_the_rest_and_is_never_given_up(mundos, caplog):
+    mundo = mundos()
+    await semear(mundo)
+    await mundo.service._save_pending(ALVO, dict(FULL))
+    mundos.falhar.append(True)
+
+    await retomar(mundo)
+    assert (await pendencia(mundo))["steps"] == [PLAYER_SESSIONS_KEY]
+
+    with caplog.at_level(logging.ERROR, logger=LOGGER):
+        for subida in range(2, RESUME_MAX_BOOTS + 2):
+            seguinte = mundos()
+            await semear(seguinte)  # o que a pessoa criou depois
+            await retomar(seguinte)
+            assert await existe(seguinte, "global", "users", ALVO)
+            assert (await pendencia(seguinte))["boots"] == subida
+    assert "segue parcial" in caplog.text
+
+    mundos.falhar.clear()
+    final = mundos()
+    await retomar(final)
+    assert await pendencia(final) is None and await existe(final, "global", "users", ALVO)
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_the_login_wait_logs_a_shutdown_and_keeps_the_marker(mundos, caplog):
+    mundo = mundos(pronto=False)
+    await semear(mundo)
+    await mundo.service._save_pending(ALVO, dict(FULL))
+    login_que_nunca_chega(mundo)
+
+    await mundo.service.resume_pending()
+    await mundo.service.drain()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        await mundo.service._resume_task
+
+    assert "1 pendências ficam para a próxima subida" in caplog.text
+    assert str(ALVO) not in caplog.text
+    assert await existe(mundo, "global", "users", ALVO)
+    assert pending_steps(await pendencia(mundo)) == ERASURE_STEPS
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_the_login_wait_has_a_deadline_and_then_keeps_only_the_sessions_step(mundos, caplog):
+    mundo = mundos(pronto=False)
+    await semear(mundo)
+    await mundo.service._save_pending(ALVO, dict(FULL))
+    esperas = login_que_nunca_chega(mundo)
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        await retomar(mundo)
+
+    assert len(esperas) == RESUME_LOGIN_MAX_S // 60
+    assert "sem login" in caplog.text
+    assert not await existe(mundo, "global", "users", ALVO)
+    doc = await pendencia(mundo)
+    assert (doc["steps"], doc["boots"]) == ([PLAYER_SESSIONS_KEY], 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_resume_waiting_for_the_user_lock_does_not_run_after_the_shutdown(mundos):
+    mundo = mundos()
+    await semear(mundo)
+    await mundo.service._save_pending(ALVO, dict(FULL))
+
+    async with mundo.pool.user_locks.lock(ALVO):
+        tarefa = asyncio.create_task(mundo.service.resume_pending())
+        for _ in range(5):
+            await asyncio.sleep(0)  # só cede a vez: a retomada para no lock
+        await mundo.service.drain()
+    await tarefa
+
+    assert await existe(mundo, "global", "users", ALVO)
+    assert pending_steps(await pendencia(mundo)) == ERASURE_STEPS
+
+
+# ------------------------------------------------------------------------------------------------ leitura da pendência
+
+
+@pytest.mark.parametrize(
+    ("marca", "passos"),
+    [
+        ({"source": "slash"}, ERASURE_STEPS),
+        ({"sessions_only": True}, frozenset({PLAYER_SESSIONS_KEY})),
+        ({"sessions_only": True, "steps": None}, ERASURE_STEPS),
+        ({"steps": ["radio_user", "player_sessions"]}, frozenset({"radio_user", PLAYER_SESSIONS_KEY})),
+        ({"steps": ["desconhecido"]}, ERASURE_STEPS),
+        ({"steps": "users"}, ERASURE_STEPS),
+        ({"steps": []}, ERASURE_STEPS),
+    ],
+)
+def test_pending_steps_reads_new_legacy_and_malformed_markers(marca, passos):
+    assert pending_steps(marca) == passos

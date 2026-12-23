@@ -306,3 +306,28 @@ def build_report(results: Mapping[str, StoreResult]) -> ErasureReport:
         counts={key: result.count for key, result in results.items()},
         failed=tuple(key for key, result in results.items() if not result.ok),
     )
+
+
+# Os passos de um apagamento que a pendência guardada pode pedir de novo
+ERASURE_STEPS: frozenset[str] = frozenset(
+    (*(store.key for store in STORES), SAVED_QUEUE_KEY, PLAYER_SESSIONS_KEY, MEMORY_KEY)
+)
+
+
+def pending_steps(marker: Mapping[str, Any]) -> frozenset[str]:
+    """Os passos que uma pendência guardada ainda pede.
+
+    ``steps`` nulo pede tudo (um pedido novo). A marca antiga, sem ``steps``, pede só as sessões com ``sessions_only`` e tudo sem ele.
+    Uma lista fora do formato, vazia ou só com passos desconhecidos também pede tudo: na dúvida, apaga.
+    """
+    if "steps" not in marker:
+        return frozenset({PLAYER_SESSIONS_KEY}) if marker.get("sessions_only") is True else ERASURE_STEPS
+    steps = marker["steps"]
+    if not isinstance(steps, list) or not all(isinstance(step, str) for step in steps):
+        return ERASURE_STEPS
+    return frozenset(steps) & ERASURE_STEPS or ERASURE_STEPS
+
+
+def missing_steps(wanted: frozenset[str], results: Mapping[str, StoreResult]) -> frozenset[str]:
+    """Os passos pedidos que não terminaram: falharam ou nem chegaram a rodar."""
+    return frozenset(step for step in wanted if not (step in results and results[step].ok))
