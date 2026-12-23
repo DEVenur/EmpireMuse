@@ -57,6 +57,8 @@ SOURCES = frozenset({"slash", "panel", "owner"})
 CAS_ATTEMPTS = 3
 USERS = next(store for store in STORES if store.key == "users")
 SCROBBLES = next(store for store in STORES if store.key == "scrobbles")
+PENDING_DB, PENDING_COLLECTION = "erasure", "pending"  # banco local: apagamentos começados e não terminados
+RESUME_MAX_BOOTS = 3  # um apagamento retomado que segue parcial é desistido depois de tantas subidas
 BOOT_HOLD_MAX_S = 6 * 60 * 60  # um bot que nunca fica pronto segura os ids apagados da subida no máximo isto
 BOOT_RECHECK_S = 10 * 60  # de quanto em quanto tempo os ids ainda presos são conferidos
 OWNED = tuple(store for store in STORES if store.action is StoreAction.DELETE_OWNED)
@@ -301,7 +303,12 @@ class ErasureService:
             started = self._clock()
             self._global_runs.append(started)  # reserva antes do primeiro await, inclusive em cancelamento
             try:
+                self._mark_quietly(user_id)  # a sepultura vem antes de qualquer espera
+                await self._save_pending(user_id, {"source": source, "owner_id": owner_id, "grant_id": grant_id})
                 snapshot, report = await self._run(user_id)
+                # cortado pelo desligamento (ou parcial por causa dele): o registro fica e a próxima subida refaz
+                if report.status is ErasureStatus.OK or not self._closing:
+                    await self._drop_pending(user_id)
             finally:
                 self._running -= 1
                 if not self._running:
@@ -311,6 +318,68 @@ class ErasureService:
             self._schedule_recheck(user_id, snapshot)
             self._settle_quietly()
         return report
+
+    # ------------------------------------------------------------------ apagamentos cortados pelo desligamento
+
+    async def _save_pending(self, user_id: int, entry: Mapping[str, Any]) -> None:
+        """Só o id e a origem. Uma falha ao gravar não impede o apagamento."""
+        try:
+            await self.pool.local_database.update_data(
+                user_id, dict(entry), db_name=PENDING_COLLECTION, collection=PENDING_DB, cached=False
+            )
+        except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
+            logger.warning("Apagamento: pendência não gravada (%s)", type(exc).__name__)
+
+    async def _drop_pending(self, user_id: int) -> None:
+        try:
+            await self.pool.local_database.delete_data(user_id, db_name=PENDING_COLLECTION, collection=PENDING_DB)
+        except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
+            logger.warning("Apagamento: pendência não removida (%s)", type(exc).__name__)
+
+    async def resume_pending(self) -> None:
+        """Na subida, antes do gateway: refaz os apagamentos que o processo anterior não terminou. Nunca levanta."""
+        try:
+            pending = [
+                doc
+                async for doc in self.pool.local_database.iter_data(db_name=PENDING_COLLECTION, collection=PENDING_DB)
+            ]
+        except Exception as exc:  # noqa: BLE001 - só o tipo vai ao log
+            logger.warning("Apagamento: pendências não lidas (%s)", type(exc).__name__)
+            return
+        for entry in pending:
+            if self._closing:
+                return
+            try:
+                await self._resume(entry)
+            except Exception as exc:  # noqa: BLE001 - uma pendência ruim não para a subida nem as outras
+                logger.warning("Apagamento: pendência não retomada (%s)", type(exc).__name__)
+        if pending:
+            self._settle_quietly()
+
+    async def _resume(self, entry: Mapping[str, Any]) -> None:
+        user_id = int(entry["_id"])
+        async with self.pool.user_locks.lock(user_id):
+            self._idle.clear()
+            self._running += 1
+            started = self._clock()
+            try:
+                snapshot, report = await self._run(user_id)
+                boots = int(entry.get("boots", 0)) + 1
+                if report.status is ErasureStatus.OK:
+                    await self._drop_pending(user_id)
+                elif not self._closing and boots >= RESUME_MAX_BOOTS:
+                    logger.error("Apagamento: pendência desistida após %d subidas, user=%s", boots, user_id)
+                    await self._drop_pending(user_id)
+                else:
+                    await self._save_pending(user_id, {**entry, "boots": boots})
+            finally:
+                self._running -= 1
+                if not self._running:
+                    self._idle.set()
+            duration_ms = max(0, int((self._clock() - started) * 1000))
+            source, owner_id, grant_id = entry.get("source", "slash"), entry.get("owner_id"), entry.get("grant_id")
+            self._audit(user_id, source, report, owner_id, grant_id, duration_ms)
+            self._schedule_recheck(user_id, snapshot)
 
     # ------------------------------------------------------------------ limites
 

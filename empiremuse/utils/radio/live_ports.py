@@ -191,7 +191,10 @@ class LiveRadioPorts(DiscordRadioPorts):
         self.volume = radio.source.get("volume", VOLUME_DEFAULT)
         self.active = self.primary
         if (player := self._player()) is not None:
-            player.volume = self.volume
+            try:
+                await player.set_volume(self.volume)  # o nó recebe junto: o atributo sozinho não muda o som
+            except Exception as error:  # noqa: BLE001 - a troca segue; só o tipo vai ao log (R-12)
+                logger.warning("Volume da estação não aplicado (%s)", type(error).__name__)
         self._view, self._shown, self._last_edit = LiveView(), None, None
         await self._release()
         self.update_panel(self._view)

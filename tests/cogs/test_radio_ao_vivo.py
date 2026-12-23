@@ -1335,3 +1335,21 @@ class TestRadioStaysOutOfTheRpc:
             assert "127.0.0.1" not in str(queued.info)
         finally:
             await w.hub.relay.close()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_changing_the_station_sends_its_volume_to_the_node():
+    from unittest.mock import AsyncMock
+
+    w, ports = await TestLiveLoadsOnlyOnTheLocalNode().world_with_player()
+    w.player.set_volume = AsyncMock()
+    ports._release = AsyncMock()
+    ports.update_panel = lambda view: None
+    try:
+        assert await ports.connect()
+        await ports.apply_station(ports.radio)
+
+        w.player.set_volume.assert_awaited_once_with(ports.volume)
+    finally:
+        await w.hub.relay.close()

@@ -5,7 +5,7 @@ import asyncio
 from contextlib import AsyncExitStack
 from copy import copy
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import MagicMock, AsyncMock, Mock, patch
 
 import disnake
 import pytest
@@ -467,12 +467,15 @@ async def test_explicit_zero_survives_a_skip_that_loses_quorum():
 
 
 @pytest.mark.regression
-async def test_refusal_after_public_player_defer_is_a_private_followup():
+@pytest.mark.parametrize("original_gone", [False, True])
+async def test_refusal_after_public_player_defer_is_a_private_followup(original_gone):
     world = World(people=3, requester=1, dj_role={1})
     inter = click(world, 1, disnake.ApplicationCommandInteraction)
     await Reply(world.cog(Music), inter).wait()
     inter.response.defer.assert_awaited_once_with(ephemeral=False)
     inter.response.is_done = lambda: True
+    if original_gone:
+        inter.delete_original_response.side_effect = disnake.NotFound(MagicMock(status=404), "Unknown Message")
     deleted_before_send = []
 
     async def send_private(*args, **kwargs):

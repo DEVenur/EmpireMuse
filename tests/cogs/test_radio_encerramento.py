@@ -101,10 +101,36 @@ async def test_shutdown_keeps_cleanup_and_saves_after_erasure(monkeypatch, block
         clock = asyncio.get_running_loop().time
         offset = [0]
         monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock() + offset[0])
-        asyncio.get_running_loop().call_soon(offset.__setitem__, 0, 11)
+        asyncio.get_running_loop().call_soon(offset.__setitem__, 0, 5)  # vence a etapa, não o teto dos serviços
     else:  # o apagamento em curso ainda usa as sessões do painel: ele vem antes de elas fecharem
         pool.panel_sessions = SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append("panel")))
     await pool.shutdown()
     close.assert_awaited_once()
     pool.lavalink_instance.kill.assert_called_once()
     assert order == ["erase", *([] if blocked else ["panel"]), "save", "bot"]
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_services_that_overrun_their_total_leave_the_final_writes_and_the_lavalink_kill(monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+
+    from empiremuse.utils import client
+
+    async def stuck(self):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(client, "CLOSE_SERVICES_S", 0)
+    monkeypatch.setattr(client.BotPool, "_close_services", stuck)
+    monkeypatch.setattr(client, "flush_logging", Mock())
+    pool = client.BotPool.__new__(client.BotPool)
+    pool.usage = SimpleNamespace(close=AsyncMock())
+    pool.track_counts = SimpleNamespace(aclose=AsyncMock())
+    pool.lavalink_instance = Mock()
+
+    await asyncio.wait_for(pool.shutdown(0), timeout=2)
+
+    pool.usage.close.assert_awaited_once()
+    pool.track_counts.aclose.assert_awaited_once()
+    pool.lavalink_instance.kill.assert_called_once()

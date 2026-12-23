@@ -22,6 +22,7 @@ import secrets
 import stat
 import threading
 from collections import deque
+from contextlib import suppress
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -509,15 +510,16 @@ class SessionWriter:
 
     async def drain(self, timeout: float) -> int:
         """Desligamento: espera a fila esvaziar (até ``timeout``), para a tarefa e devolve quantas operações ficaram."""
-        await self._wait_all(list(self._queue), timeout)
-        left = self.pending
-        task, self._task = self._task, None
+        try:
+            await self._wait_all(list(self._queue), timeout)
+        finally:  # também quando o encerramento corta a espera: a tarefa do gravador não fica viva
+            left = self.pending
+            task, self._task = self._task, None
+            if task is not None:
+                task.cancel()
         if task is not None:
-            task.cancel()
-            try:
+            with suppress(asyncio.CancelledError):
                 await task
-            except asyncio.CancelledError:
-                pass
         return left
 
 

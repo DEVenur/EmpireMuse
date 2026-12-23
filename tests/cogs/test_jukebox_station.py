@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from empiremuse.rules.radio_mode import SWITCH_COOLDOWN_S
 from empiremuse.rules.radio_shuffle import Track
 from empiremuse.rules.skip_vote import SongVotes
 from empiremuse.utils.music import jukebox_ui
@@ -642,3 +643,22 @@ async def test_dj_permission_revoked_during_station_load_prevents_join(world, mo
         await world.radio.request_station(world.inter(world.members[10]), ROCK)
     assert refused.value.key == "dj_only"
     create.assert_not_awaited()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_failed_load_without_a_player_waits_before_loading_again(world, monkeypatch):
+    world.guild.me.voice = None
+    no_tracks(world)
+    clock = [1000.0]
+    monkeypatch.setattr(world.radio, "now", lambda: clock[0])
+    load = AsyncMock(side_effect=world.radio._station_pool)
+    monkeypatch.setattr(world.radio, "_station_pool", load)
+    keys = []
+    for step in (0.0, 0.0, SWITCH_COOLDOWN_S):
+        clock[0] += step
+        with pytest.raises(Refused) as refused:
+            await world.radio.request_station(world.inter(world.members[10]), ROCK)
+        keys.append(refused.value.key)
+    assert keys == ["jukebox.station.empty", "jukebox.radio.switch_wait", "jukebox.station.empty"]
+    assert load.await_count == 2

@@ -220,10 +220,18 @@ class JukeboxStationMixin:
         player = bot.music.players.get(guild_id)
         loaded = None
         if player is None or player.is_closing:  # o que está saindo libera a vaga de criação quando acaba
+            # sem player não há onde carimbar a troca: a carga que falhou espera pelo servidor [s1]
+            if switch_wait(self._load_failed.get(guild_id), self.now()) > 0:
+                raise Refused("jukebox.radio.switch_wait")
             await self.check_dj(member, bot, guild_id)
             # A busca de playlists escolhe o melhor nó sem precisar conectar o bot.
             context = SimpleNamespace(bot=bot, guild=bot.get_guild(guild_id), text_channel=inter.channel)
-            loaded = await self._station_pool(context, station)
+            try:
+                loaded = await self._station_pool(context, station)
+            except Exception:
+                waiting = {g: at for g, at in self._load_failed.items() if switch_wait(at, self.now()) > 0}
+                self._load_failed = {**waiting, guild_id: self.now()}
+                raise
             self._same_source(station, await self._station_of(guild_id, station.id))
             await self._station_checks(guild_id, voice.id)
             guild = bot.get_guild(guild_id)

@@ -180,6 +180,7 @@ class JukeboxRadio(JukeboxStationMixin):
         self.pool, self.hub = pool, hub
         self.now, self.wall, self.sleep = clock, wall, sleep
         self._tasks: set[asyncio.Task] = set()
+        self._load_failed: dict[int, float] = {}  # servidor sem player -> quando a carga da estação falhou
         self._lookup_refused: dict[int, float] = {}  # pessoa -> quando o diretório recusou a estação que ela pediu
 
     _changed = staticmethod(_changed)

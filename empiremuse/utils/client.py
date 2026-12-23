@@ -235,6 +235,9 @@ def _is_missing_part_of(module_name: str, missing: object) -> bool:
     )
 
 
+CLOSE_SERVICES_S = 10.5  # as etapas somam 10 s
+
+
 async def _shutdown_step(name: str, seconds: float, *jobs) -> None:
     """Um prazo por etapa, inclusive quando uma tarefa ignora o cancelamento."""
     if not jobs:
@@ -763,14 +766,25 @@ class BotPool:
     async def run_bots(self, bots: List[BotCore]):
         # D2: a lista de banidos carrega ANTES de conectar ao gateway; sem banco o bot abre assim mesmo (nova tentativa em segundo plano)
         await self.user_bans.boot()
+        if (erasure := getattr(self, "erasure", None)) is not None:
+            await erasure.resume_pending()  # apagamentos que o desligamento cortou, também antes do gateway
         await asyncio.gather(*[self.start_bot(bot) for bot in bots])
 
     async def shutdown(self, exit_code: int = 1):
         self.exit_code = exit_code
         self.killing_state = True
         try:
-            await BotPool._close_services(self)
+            # Um teto para o conjunto: o que passar dele não come o prazo das gravações finais.
+            await _shutdown_step("serviços", CLOSE_SERVICES_S, BotPool._close_services(self))
         finally:
+            if self.lavalink_instance:
+                try:
+                    self.lavalink_instance.kill()
+                except Exception:
+                    logger.warning(
+                        "Falha ao finalizar o processo do Lavalink local durante o encerramento",
+                        exc_info=True,
+                    )
             # Mesmo se o prazo de um serviço vencer, dê às duas gravações uma janela própria.
             writes = []
             if self.usage is not None:
@@ -831,15 +845,6 @@ class BotPool:
                 saves.extend(cog.save_info(player) for player in list(bot.music.players.values()))
         await _shutdown_step("sessões de reprodução", 2, *saves)
         await _shutdown_step("bots", 1, *(bot.close() for bot in bots))
-
-        if self.lavalink_instance:
-            try:
-                self.lavalink_instance.kill()
-            except Exception:
-                logger.warning(
-                    "Falha ao finalizar o processo do Lavalink local durante o encerramento",
-                    exc_info=True,
-                )
 
     async def connect_node(self, bot: BotCore, data: dict):
         while not bot.bot_ready:

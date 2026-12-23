@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING, Optional, Union
 
 import disnake
@@ -182,7 +183,8 @@ class ErrorHandler(commands.Cog):
             try:
                 if getattr(inter, "player_deferred_publicly", False) is True:
                     # O primeiro envio após defer pode herdar a visibilidade pública do original.
-                    await inter.delete_original_response()
+                    with suppress(disnake.NotFound):  # o original já não existe: nada público sobrou
+                        await inter.delete_original_response()
                     await inter.followup.send(
                         kwargs.pop("text"), components=components, ephemeral=True, delete_after=ERROR_TTL_S, **kwargs
                     )

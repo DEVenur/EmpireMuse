@@ -767,7 +767,21 @@ class ClientIpRouter(tornado.routing.Router):
             if request.remote_ip == UNKNOWN_PEER and not self._warned_unknown_peer:
                 self._warned_unknown_peer = True
                 logger.warning("Não foi possível ler o IP do par TCP; o IP do visitante fica como %s.", UNKNOWN_PEER)
-        return self.inner.find_handler(request, **kwargs)
+        delegate = self.inner.find_handler(request, **kwargs)
+        _one_request_per_connection(request, delegate)
+        return delegate
+
+
+def _one_request_per_connection(request: tornado.httputil.HTTPServerRequest, delegate: object) -> None:
+    """Uma resposta por conexão no listener público: um lote de requisições no mesmo socket para na primeira. O upgrade de WebSocket
+    fica de fora (``no_keep_alive`` do servidor quebraria o ``101``)."""
+    handler = getattr(delegate, "handler_class", None)
+    upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
+    if upgrade and isinstance(handler, type) and issubclass(handler, tornado.websocket.WebSocketHandler):
+        return
+    if (connection := getattr(request, "connection", None)) is not None:
+        # o Tornado não tem chave pública por requisição; o teste com servidor real confere a cada versão
+        connection._disconnect_on_finish = True
 
 
 def _build_panel(pool: BotPool, config: dict, trusted_networks: tuple[IPNetwork, ...]):
@@ -884,6 +898,10 @@ def run_app(pool: BotPool, config: dict = None):
     return panel_app
 
 
+# Serviços (10,5 s) + gravações (2 s) e folga. No total, com painel, API e a saída forçada, até 20,6 s.
+POOL_SHUTDOWN_S = 13.5
+
+
 def _shutdown_panel(panel_app) -> None:
     """Cancela as tarefas do painel em andamento (setup/reset da Jukebox) ao encerrar o servidor."""
     if panel_app is None:
@@ -961,7 +979,7 @@ def start(pool: BotPool, config: dict = None):
         _shutdown_external_api(pool, panel_app)
         if pool.terminating:
             try:
-                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=12.4)
+                loop.run_sync(lambda: pool.shutdown(pool.exit_code), timeout=POOL_SHUTDOWN_S)
             except Exception as exc:
                 logging.getLogger(__name__).warning("Falha ao encerrar o bot (%s)", type(exc).__name__)
             _finish_revocations(pool)

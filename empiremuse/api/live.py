@@ -194,7 +194,7 @@ class LiveLink:
         self._used: set[str] = set()  # ids já vistos
         self._user_ids = RateLimiter(MAX_IDS_PER_USER, USER_IDS_WINDOW_S, clock=ctx.clock)
         self._sending: Optional[asyncio.Task[Any]] = None
-        self._notices: dict[int, dict[str, dict[str, Any]]] = {}
+        self._notices: dict[tuple[int, bool], dict[str, dict[str, Any]]] = {}
         self._detached: dict[str, dict[str, Any]] = {}
         self._reused: dict[str, dict[str, Any]] = {}
         self._pong_due = False
@@ -271,10 +271,12 @@ class LiveLink:
             pending = self._reused if sub in self._used else self._detached
             limit = MAX_ANON_REFUSALS
         else:
-            if user_id not in self._notices and len(self._notices) >= MAX_SUBSCRIPTIONS:
+            # ids que passaram do limitador (``_used``) têm a própria fila, do tamanho do limitador: as recusas do excesso não os desalojam
+            key = (user_id, sub in self._used)
+            if key not in self._notices and len(self._notices) >= MAX_SUBSCRIPTIONS:
                 return
-            pending = self._notices.setdefault(user_id, {})
-            limit = MAX_PER_USER
+            pending = self._notices.setdefault(key, {})
+            limit = MAX_IDS_PER_USER if key[1] else MAX_PER_USER
         pending.pop(sub, None)
         if len(pending) >= limit:
             del pending[next(iter(pending))]

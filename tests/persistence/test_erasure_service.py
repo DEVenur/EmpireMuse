@@ -945,3 +945,49 @@ async def test_shutdown_waits_for_active_erasure(mundo, monkeypatch):
     finally:
         with pytest.raises(ErasureBusy):
             await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+@pytest.mark.parametrize("how", ["cancelled", "partial_while_closing"])
+async def test_an_erasure_cut_by_the_shutdown_runs_again_on_the_next_boot(mundo, tmp_path, monkeypatch, how):
+    await semear_membro(mundo, ALVO)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stuck(user_id):
+        entered.set()
+        await release.wait()
+        raise RuntimeError("banco fechado")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(mundo.service, "_snapshot", stuck)
+        task = asyncio.create_task(apagar(mundo))
+        await entered.wait()
+        if how == "cancelled":
+            task.cancel()
+        else:
+            draining = asyncio.create_task(mundo.service.drain())
+            await asyncio.sleep(0)
+            release.set()
+            await draining
+        await asyncio.gather(task, return_exceptions=True)
+    assert await existe(mundo, "global", "users", ALVO)
+
+    seguinte = montar_mundo(tmp_path)  # processo novo sobre os mesmos bancos
+    await seguinte.service.resume_pending()
+
+    assert not await existe(seguinte, "global", "users", ALVO)
+    assert not await existe(seguinte, "scrobbles", "users", ALVO, local=True)
+    assert await seguinte.local.find_doc(ALVO, db_name="pending", collection="erasure") is None
+    assert seguinte.pool.erasure_tombstones.erased_for_resume(ALVO)
+    for tarefa in list(seguinte.service._tasks):
+        tarefa.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_a_finished_erasure_leaves_nothing_to_resume(mundo):
+    await semear_membro(mundo, ALVO)
+    await apagar(mundo)
+
+    assert await mundo.local.find_doc(ALVO, db_name="pending", collection="erasure") is None

@@ -6,13 +6,15 @@ from types import SimpleNamespace
 import pytest
 from tornado.httpserver import HTTPServer
 from tornado.testing import bind_unused_port
+from tornado.websocket import websocket_connect
 
 from empiremuse import web_app
 
 
 @pytest.mark.asyncio
 @pytest.mark.regression
-async def test_pipeline_de_healthz_termina_na_primeira_resposta(monkeypatch):
+@pytest.mark.parametrize(("path", "status"), [("/healthz", 404), ("/ws", 400)])
+async def test_pipeline_termina_na_primeira_resposta(monkeypatch, path, status):
     sock, port = bind_unused_port()
     servers = []
 
@@ -26,14 +28,36 @@ async def test_pipeline_de_healthz_termina_na_primeira_resposta(monkeypatch):
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         try:
-            request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n"
+            request = f"GET {path} HTTP/1.1\r\nHost: localhost\r\n".encode()
             writer.write(request + b"\r\n" + request + b"Connection: close\r\n\r\n")
             response = await reader.read()
-            assert response.startswith(b"HTTP/1.1 404 ")
+            assert response.startswith(f"HTTP/1.1 {status} ".encode())
             assert response.count(b"HTTP/1.1 ") == 1
         finally:
             writer.close()
             await writer.wait_closed()
+    finally:
+        server.stop()
+        await server.close_all_connections()
+
+
+@pytest.mark.asyncio
+@pytest.mark.regression
+async def test_o_upgrade_de_websocket_segue_aberto(monkeypatch):
+    sock, port = bind_unused_port()
+    servers = []
+
+    def listen(server, *args, **kwargs):
+        servers.append(server)
+        server.add_socket(sock)
+
+    monkeypatch.setattr(HTTPServer, "listen", listen)
+    web_app.run_app(SimpleNamespace(config={"PORT": str(port)}))
+    (server,) = servers
+    try:
+        client = await websocket_connect(f"ws://127.0.0.1:{port}/ws")
+        assert client.headers["Connection"].lower() == "upgrade"
+        client.close()
     finally:
         server.stop()
         await server.close_all_connections()

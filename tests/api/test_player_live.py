@@ -968,3 +968,14 @@ async def test_the_message_about_the_person_with_requests_follows_the_contract()
 
     assert (me["type"], len(me["requests"])) == ("me", 2)
     SpecChecker(load_spec()).validate({"$ref": "#/components/schemas/PlayerStreamFrame"}, {"to": [sub], **me})
+
+
+@pytest.mark.regression
+async def test_every_refused_tab_of_a_person_hears_about_it():
+    panel = Panel(LiveWorld().pool)
+    token = panel.login(1)
+    subs = [panel.open(token) for _ in range(9)]
+
+    await panel.tick()
+
+    assert [len(panel.got(sub)) for sub in subs] == [1] * 9

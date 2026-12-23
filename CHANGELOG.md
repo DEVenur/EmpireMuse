@@ -8,6 +8,14 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Corrigido
+- Jukebox: sem player na call, uma carga de estação que falha ou vem vazia também impõe a espera curta antes da próxima tentativa.
+- Apagamento de dados: se o desligamento corta um apagamento, ele é refeito na subida seguinte, antes de o bot conectar.
+- Encerramento: o conjunto dos serviços tem um teto, para que as gravações finais sempre tenham prazo.
+- Servidor web: as rotas existentes também respondem uma requisição por conexão no listener público (WebSockets seguem abertos).
+- Player ao vivo: todas as abas recusadas de uma pessoa recebem o aviso, mesmo quando são muitas de uma vez.
+- Player: se a resposta pública já não existe, a recusa privada é enviada assim mesmo.
+- Encerramento: o gravador de sessões do painel é encerrado mesmo quando o prazo da etapa vence.
+- Rádio ao vivo: a troca de estação aplica o volume também no servidor de música.
 - API do painel: o bot tenta revogar também os tokens de logins concluídos durante o encerramento.
 - Encerramento: cada etapa tem prazo próprio para que um atraso não impeça o fechamento dos bots, das capas e do Lavalink.
 - Encerramento: o bot espera os apagamentos em andamento e salva as sessões de reprodução antes de desconectar.
