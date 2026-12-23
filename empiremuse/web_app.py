@@ -865,6 +865,8 @@ def run_app(pool: BotPool, config: dict = None):
         ClientIpRouter(make_router(app, panel_routes), trusted, trusted_networks),
         xheaders=trusted,
         max_body_size=MAX_BODY_SIZE,
+        # Até caminhos inexistentes (como /healthz) podem chegar em lote no mesmo socket.
+        no_keep_alive=True,
     )
     bind_address = config.get("WEB_BIND_ADDRESS") or DEFAULT_BIND_ADDRESS
     _warn_if_exposed_without_auth(config, bind_address)

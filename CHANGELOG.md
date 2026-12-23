@@ -105,6 +105,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Processo do bot endurecido na subida: no Linux ele é marcado como não despejável (`prctl(PR_SET_DUMPABLE, 0)`, `empiremuse/process_hardening.py`), antes de abrir qualquer processo filho. Fora do Linux não faz nada. O resultado sai no relatório de subida (etapa `Processo`: ok, ou aviso se a marcação falhar). Na operação, no Linux e com a marcação aplicada: o processo do bot não gera core dump, e anexar um depurador ou profiler a ele passa a exigir privilégio elevado.
 
 ### Corrigido
+- Servidor web (T-1223): o listener público encerra a conexão HTTP após cada resposta para evitar que pedidos em sequência atrasem outros clientes.
 - Descobrir (T-1223): a lista das mais tocadas reaproveita por até um minuto o DNS aprovado de cada site e reconfere os IPs a cada pedido.
 - Player (T-1223, T-961): só quem usou o comando vê a recusa após uma espera. As confirmações públicas continuam no canal.
 - Testes (T-1223): a inicialização do pool no teste de comandos do dono não interfere mais nos testes de logs.
