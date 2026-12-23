@@ -9,8 +9,10 @@ from empiremuse.cogs.music_settings import PlayerSettings
 from empiremuse.music_cog.player_control import placement_note, refusal
 from empiremuse.panel.services.player import PlayerForm
 from empiremuse.player.call import resolve_call
-from empiremuse.player.queue_rules import QUEUE_CAP_PER_PERSON, free_slots
+from empiremuse.player.queue_rules import LOOPED, QUEUE_CAP_PER_PERSON, free_slots
+from empiremuse.player.refs import requested
 from empiremuse.player.results import Actor, Done, Voted
+from empiremuse.utils.music.models import player_events
 from empiremuse.player.snapshot import me_section, read_scene
 from tests.player.test_player_service import kind
 from tests.support.player_world import World, song
@@ -188,3 +190,17 @@ async def test_restricted_mode_puts_the_requesters_stop_to_a_vote():
     assert me_section(scene, world.people[1], others_in_queue=False)["can"]["stop"] == "vote"
     assert isinstance(await world.do.stop(ME), Voted) and world.player.done == []
     assert isinstance(await world.do.skip(ME), Done)  # pular a própria música continua direto
+
+
+@pytest.mark.regression
+async def test_songs_the_queue_loop_brings_back_do_not_take_the_cap(monkeypatch):
+    monkeypatch.setattr(player_events.asyncio, "sleep", AsyncMock())
+    world = call(queue=songs("b", "c", "d", "e"))
+    ended = song("a", 1)
+    ended.__dict__.update(info={"extra": {}}, duration=200_000, is_stream=False, track_loops=0, autoplay=False)
+    player = NS(queue=world.player.queue, last_track=ended, loop="queue", is_previows_music=False, played=[])
+
+    await player_events.PlayerEventsMixin.track_end(player)
+
+    assert waiting(world) == "bcdea" and left(world) == 1
+    assert LOOPED not in requested(ended, 1).info["extra"]  # pedida de novo, volta a contar

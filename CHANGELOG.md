@@ -11,6 +11,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - Rádio ao vivo: a estação é lida e conferida no DNS fora da trava do player, e uma falha passageira de DNS pede para tentar de novo sem contar contra a estação.
 - Rádio ao vivo: uma estação insegura ou que não resolve é recusada antes de criar o player ou abrir a votação.
 - Banco local: o arquivo é gravado de forma atômica; uma queda no meio da gravação não corrompe os documentos.
+- Fila aberta: as músicas que a repetição da fila traz de volta não contam no teto de músicas por pessoa.
 - Mais tocadas: a poda diária no banco local grava em lotes, sem prender o bot enquanto apaga os dias antigos.
 - Jukebox: sem player na call, uma carga de estação que falha ou vem vazia também impõe a espera curta antes da próxima tentativa.
 - Apagamento de dados: se o desligamento corta um apagamento, ele é refeito na subida seguinte; com sessões no MongoDB, depois do login dos bots, e a pendência fica enquanto um bot não subir.

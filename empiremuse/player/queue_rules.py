@@ -12,6 +12,7 @@ from typing import Any, Optional
 MAX_QUEUE_TECHNICAL = 2000
 UNDO_WINDOW_S = 30
 QUEUE_CAP_PER_PERSON = 5  # músicas de uma pessoa esperando a vez; o DJ de verdade não tem teto
+LOOPED = "looped"  # em ``info["extra"]``: a música já tocou e voltou pela repetição da fila
 
 
 def queue_limit(option: int, *, owner: bool = False) -> int:
@@ -51,10 +52,15 @@ def owns(track: Any, user_id: int) -> bool:
 
 
 def free_slots(queue: Sequence[Any], requests: Sequence[Any], user_id: int) -> int:
-    """Quantas músicas a pessoa ainda pode pôr: o teto menos as dela na fila (a que toca não está nela) e nos pedidos que esperam o DJ."""
-    waiting = sum(owns(track, user_id) for track in queue)
+    """Quantas músicas a pessoa ainda pode pôr: o teto menos as dela na fila (a que toca não está nela) e nos pedidos que esperam o DJ.
+    As que a repetição da fila trouxe de volta já tiveram a vez e não contam."""
+    waiting = sum(owns(track, user_id) and not _looped(track) for track in queue)
     asked = sum(len(request.tracks) for request in requests if request.user_id == user_id)
     return max(0, QUEUE_CAP_PER_PERSON - waiting - asked)
+
+
+def _looped(track: Any) -> bool:
+    return bool(getattr(track, "info", {}).get("extra", {}).get(LOOPED))
 
 
 @dataclass(frozen=True)
