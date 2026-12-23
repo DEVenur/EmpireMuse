@@ -51,6 +51,7 @@ MAX_LINKS = 4  # o painel usa uma; sobra para a troca de processo
 MAX_SUBSCRIPTIONS = 500
 MAX_PER_USER = 5
 MAX_PER_SESSION = 3
+MAX_ANON_REFUSALS = 5_000  # recusas sem pessoa à espera da rodada, uma por aba
 MAX_USED_IDS = 5_000  # ids já vistos na conexão, e nenhum abre de novo; no teto ela fecha e o painel abre outra
 MAX_IDS_PER_USER, USER_IDS_WINDOW_S = 60, 600  # quantos ids novos cada pessoa gasta: uma só não esgota os da conexão
 CLOSE_SESSION, CLOSE_BAD_MESSAGE, CLOSE_TRY_AGAIN = 4401, 1008, 1013
@@ -193,7 +194,9 @@ class LiveLink:
         self._used: set[str] = set()  # ids já vistos
         self._user_ids = RateLimiter(MAX_IDS_PER_USER, USER_IDS_WINDOW_S, clock=ctx.clock)
         self._sending: Optional[asyncio.Task[Any]] = None
-        self._notices: dict[int | None, dict[str, dict[str, Any]]] = {None: {}}
+        self._notices: dict[int, dict[str, dict[str, Any]]] = {}
+        self._detached: dict[str, dict[str, Any]] = {}
+        self._reused: dict[str, dict[str, Any]] = {}
         self._pong_due = False
         self._stopped: Optional[int] = None
         self._heard_at = self._pinged_at = ctx.clock()
@@ -263,13 +266,17 @@ class LiveLink:
 
     def _notice(self, sub: str, user_id: int | None = None, **message: Any) -> None:
         """Uma recusa por aba. Sem sessão válida ou com id repetido, usa uma fila à parte."""
-        if user_id not in self._notices and len(self._notices) - 1 >= MAX_SUBSCRIPTIONS:
-            return
-        pending = self._notices.setdefault(user_id, {})
-        if user_id is None and len(pending) >= MAX_SUBSCRIPTIONS:
-            return
+        if user_id is None:
+            # Ids repetidos e ids sem sessão em filas separadas: um não desaloja o outro.
+            pending = self._reused if sub in self._used else self._detached
+            limit = MAX_ANON_REFUSALS
+        else:
+            if user_id not in self._notices and len(self._notices) >= MAX_SUBSCRIPTIONS:
+                return
+            pending = self._notices.setdefault(user_id, {})
+            limit = MAX_PER_USER
         pending.pop(sub, None)
-        if user_id is not None and len(pending) >= MAX_PER_USER:
+        if len(pending) >= limit:
             del pending[next(iter(pending))]
         pending[sub] = {"to": [sub], **message}
 
@@ -359,8 +366,9 @@ class LiveLink:
 
     async def _housekeeping(self) -> None:
         # O que chegar durante os envios fica para a próxima rodada: os players não esperam.
-        notices, self._notices = self._notices, {None: {}}
-        for pending in notices.values():
+        notices = [self._reused, self._detached, *self._notices.values()]
+        self._reused, self._detached, self._notices = {}, {}, {}
+        for pending in notices:
             for notice in pending.values():
                 await self._deliver(dumps(notice))
         if self._pong_due:

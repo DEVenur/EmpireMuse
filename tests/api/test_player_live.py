@@ -280,7 +280,7 @@ async def test_refused_subscribes_neither_spend_the_ids_nor_stop_the_link(monkey
     await panel.tick()
 
     assert panel.kinds(other) == ["snapshot"]
-    assert [len(panel.got(sub)) for sub in refused] == [1] * 3 + [0] * 7  # os avisos além do teto são descartados
+    assert [len(panel.got(sub)) for sub in refused] == [1] * 10  # cada aba recusada recebe o seu aviso
 
 
 @pytest.mark.regression
