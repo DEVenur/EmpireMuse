@@ -1,18 +1,21 @@
 """``GET /player/radios`` e os ids ``rb:<uuid>`` do ``radio_play``: quem vê qual servidor, o que sai e o que o app não pode pedir."""
 
+import asyncio
 import io
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from PIL import Image
 
 from empiremuse.panel.member_authz import MemberAccessDenied
 from empiremuse.rules.radio_stations import Station
+from empiremuse.utils.radio import RadioHub, directory as directory_module
 from empiremuse.utils.radio.directory import POPULAR_LIMIT, SHELF_CACHE_SIZE, SHELF_TTL_S, Directory
 from empiremuse.utils.radio.favorites import FavoriteStation
 from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
 from empiremuse.utils.radio.logo import LogoResult
+from empiremuse.utils.url_guard import ensure_public_url
 from empiremuse.rules.radio_mode import Decision
 from tests.api.support import ApiTestCase, body_of, error_code
 from tests.api.test_openapi_contract import SpecChecker, load_spec
@@ -191,7 +194,7 @@ class PlayTest(RadiosCase):
     def setUp(self):
         super().setUp()
         self.played = []
-        station = Station(uid(3), "Radio 3", "http://10.0.0.1/x", "MP3", 128, "Brazil")
+        station = Station(uid(3), "Radio 3", "https://stream.example.com/3", "MP3", 128, "Brazil")
 
         async def play_live(member, player, uuid):
             self.played.append(uuid)
@@ -206,20 +209,11 @@ class PlayTest(RadiosCase):
     def play(self, station):
         return self.api("POST", "/player/actions", session=self.mine, body={"op": "radio_play", "station": station})
 
-    def test_popular_id_plays_after_the_stream_address_is_checked(self):
-        guard = AsyncMock()
-        self.world.service.stream_guard = guard
-
+    def test_popular_id_plays_by_its_uuid(self):
         response = self.play(f"rb:{uid(3)}")
 
         assert response.code == 200, response.body
         assert self.played == [uid(3)]
-        guard.assert_awaited_once_with("http://10.0.0.1/x")
-
-    def test_a_private_stream_address_is_refused(self):
-        response = self.play(f"rb:{uid(3)}")
-
-        assert response.code != 200 and not self.played
 
     def test_an_address_or_unknown_prefix_is_not_an_id(self):
         for station in ("https://stream.example.com/3", f"jukebox:{uid(3)}", "rb:", f"rb:rb:{uid(3)}"):
@@ -251,3 +245,77 @@ async def test_a_directory_failure_is_not_retried_at_once():
 
     assert await directory.popular("BR") == () and await directory.popular("BR") == ()
     assert len(upstream.calls) == 1
+
+
+class Gated(Upstream):
+    """Segura as leituras de um país até ``release``."""
+
+    def __init__(self, held):
+        super().__init__()
+        self.held, self.release = held, asyncio.Event()
+
+    async def __call__(self, mirror, path, query):
+        if query.get("countrycode") == self.held:
+            self.calls.append((path, query))
+            await self.release.wait()
+            return self.payload
+        return await super().__call__(mirror, path, query)
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_slow_country_stalls_neither_the_cache_nor_other_countries():
+    upstream = Gated("AR")
+    directory = make_directory(upstream)
+    cached = await directory.popular("BR")
+    slow = [asyncio.create_task(directory.popular("AR")) for _ in range(2)]
+    while not any(q.get("countrycode") == "AR" for _, q in upstream.calls):
+        await asyncio.sleep(0)
+
+    assert await directory.popular("BR") == cached and await directory.popular("PT")
+    upstream.release.set()
+    first, second = await asyncio.gather(*slow)
+    assert first == second and first
+    assert sum(q.get("countrycode") == "AR" for _, q in upstream.calls) == 1
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_wait_for_a_read_is_bounded_and_the_read_still_fills_the_cache(monkeypatch):
+    monkeypatch.setattr(directory_module, "POPULAR_WAIT_S", 0)
+    upstream = Gated("BR")
+    directory = make_directory(upstream)
+
+    assert await directory.popular("BR") == ()
+    reading = directory._popular_reads["BR"]
+    upstream.release.set()
+    await reading
+    assert await directory.popular("BR") and len(upstream.calls) == 1
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_address_that_plays_is_the_one_guarded():
+    class Redirecting(Upstream):
+        async def __call__(self, mirror, path, query):
+            if path.startswith("/json/url/"):
+                return {"ok": True, "url": "http://10.0.0.1/interno"}
+            return await super().__call__(mirror, path, query)
+
+    directory = make_directory(Redirecting())
+    directory.stream_guard = ensure_public_url  # o IP literal é recusado sem DNS
+
+    assert await directory.fresh_for_play(uid(3)) is None
+
+
+def test_the_hub_directory_guards_the_streams():
+    assert RadioHub(MagicMock()).directory.stream_guard is ensure_public_url
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_every_favorite_asked_for_in_a_batch_comes_back():
+    upstream = Upstream()
+    upstream.payload = [entry(n) for n in range(1, 31)]
+
+    assert len(await make_directory(upstream).details([uid(n) for n in range(1, 31)])) == 30

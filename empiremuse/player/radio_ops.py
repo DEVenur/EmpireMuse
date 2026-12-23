@@ -17,7 +17,6 @@ from empiremuse.player.next_state import state_of
 from empiremuse.player.preparing import Preparing
 from empiremuse.player.results import Actor, Done, Refused, Result, Voted
 from empiremuse.rules.radio_mode import Decision
-from empiremuse.utils.url_guard import UnsafeUrl, ensure_public_url, log_refusal
 
 DIRECTORY_PREFIX = "rb:"  # estação "em alta" do diretório, como a prateleira a anuncia
 
@@ -55,8 +54,6 @@ def radio_refusal(refused: Any) -> Refused:
 class RadioOps:
     """A parte de rádio do serviço (``PlayerControlService``)."""
 
-    stream_guard: Callable[[str], Awaitable[None]] = staticmethod(ensure_public_url)
-
     pool: Any
     now: Callable[[], float]
     creating: Callable[[int], asyncio.Lock]
@@ -93,8 +90,7 @@ class RadioOps:
 
         request, refused = object(), True
         try:
-            uuid = station.removeprefix(DIRECTORY_PREFIX)
-            result = await self._bring_and_play(actor, uuid, request, guarded=uuid != station)
+            result = await self._bring_and_play(actor, station.removeprefix(DIRECTORY_PREFIX), request)
             refused = isinstance(result, Refused)
         except RadioRefused as error:
             return radio_refusal(error)
@@ -141,7 +137,7 @@ class RadioOps:
             return "no", refused.fields.get("reason") or refused.code
         return ("vote" if decision is Decision.VOTE else "yes"), None
 
-    async def _bring_and_play(self, actor: Actor, station: str, request: Hashable, *, guarded: bool) -> Result:
+    async def _bring_and_play(self, actor: Actor, station: str, request: Hashable) -> Result:
         """Um player só nasce ou entra depois de a estação ser achada."""
         from empiremuse.utils.radio.jukebox_errors import Refused as RadioRefused
         from empiremuse.utils.radio.live_play import local_node
@@ -152,18 +148,8 @@ class RadioOps:
 
         found = False
 
-        async def find() -> None:
-            nonlocal found
-            entry = await jukebox.find_station(actor.user_id, station)
-            if guarded:  # o endereço que o diretório deu, conferido antes de qualquer efeito (o relay confere de novo ao conectar)
-                try:
-                    await self.stream_guard(entry.url_resolved)
-                except UnsafeUrl as error:
-                    log_refusal(error)
-                    raise RadioRefused("radio.live.not_found") from None
-            found = True
-
         async def check(bot: Any, channel_id: int, player: Any = None) -> None:
+            nonlocal found
             await jukebox.check_live(guild_id, channel_id, bot, station)
             guild = bot.get_guild(guild_id)
             if guild is None:
@@ -172,7 +158,8 @@ class RadioOps:
                 raise RadioRefused("player.you_must_join_a_voice_2")
             await jukebox.check_dj(member, bot, guild_id, player)
             if not found:
-                await find()
+                await jukebox.find_station(actor.user_id, station)
+                found = True
 
         async def ready(bot: Any, voice: Any) -> Any:
             await check(bot, voice.id)
@@ -195,8 +182,6 @@ class RadioOps:
         if isinstance(place, str):
             return Refused(place)
         await jukebox.check_live(call.guild_id, call.channel_id, call.bot, station)
-        if guarded and not found:
-            await find()
         key, fields = await jukebox.play_live(place.member, call.player, station)
         self._changed()
         if key == VOTE_OPENED:
