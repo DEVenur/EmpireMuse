@@ -1384,6 +1384,7 @@
   "jukebox.select.server.description_none": "Ready-made genres to play in your call.",
   "jukebox.select.server.description_one": "Ready-made genres and this server's station.",
   "jukebox.select.server.description_other": "Ready-made genres and this server's {count} stations.",
+  "jukebox.station.picker.empty": "No tracks right now",
   "jukebox.station.picker.title": "🎙️ Pick a server station or a ready-made genre.",
   "jukebox.station.picker.placeholder": "Pick a station",
   "jukebox.station.picker.back": "Back",

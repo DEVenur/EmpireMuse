@@ -406,10 +406,10 @@ async def test_the_station_count_is_cached_for_30s_and_forgotten_on_change():
 # ---------------------------------------------------------------------- o seletor "Rádios do Servidor" (A5)
 
 
-def chooser(*, preview=(False, False, None), favorites=()):
+def chooser(*, preview=(False, False, None), favorites=(), playlists=("Alfa",)):
     stations = [
-        NS(id="b" * 24, name="Zeta", name_norm="zeta", kind="artists"),
-        NS(id="c" * 24, name="Alfa", name_norm="alfa", kind="playlists"),
+        NS(id="b" * 24, name="Zeta", name_norm="zeta", kind="artists", source={"artists": ["Zeta"]}),
+        NS(id="c" * 24, name="Alfa", name_norm="alfa", kind="playlists", source={"playlists": list(playlists)}),
     ]
     jukebox = NS(request_station=AsyncMock(return_value=("jukebox.station.started_now", {"station": "Alfa"})))
     view = StationChooser(
@@ -589,3 +589,36 @@ async def test_going_from_the_live_radio_to_a_station_clears_the_votes_of_the_ra
     assert player.radio_vote is None and player.radio_mode is None and player.votes == SongVotes()
     await settle()
     vote.message.edit.assert_awaited()  # a mensagem do voto fecha
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_an_empty_station_never_connects_a_free_bot(world, monkeypatch):
+    world.guild.me.voice = None
+    no_tracks(world)
+    create = AsyncMock(side_effect=AssertionError("entrou na call"))
+    monkeypatch.setattr(world.radio, "_create_player", create)
+    with pytest.raises(Refused) as refused:
+        await world.radio.request_station(world.inter(world.members[10]), ROCK)
+    assert refused.value.key == "jukebox.station.empty"
+    create.assert_not_awaited()
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_the_chooser_marks_only_the_station_found_empty():
+    view, jukebox = chooser()
+    jukebox.request_station.side_effect = Refused("jukebox.station.empty")
+    view.render()
+    await view._on_select(pick("c" * 24))
+    empty, other = view.children[0].options[:2]
+    assert empty.description == "jukebox.station.picker.empty"
+    assert other.description == "radio.station.kind.artists"
+
+
+@pytest.mark.regression
+@pytest.mark.asyncio
+async def test_a_station_without_sources_is_marked_on_first_render():
+    view, _ = chooser(playlists=())
+    view.render()
+    assert view.children[0].options[0].description == "jukebox.station.picker.empty"

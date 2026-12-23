@@ -16,6 +16,7 @@ import asyncio
 import logging
 import random
 from enum import Enum
+from types import SimpleNamespace
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
@@ -217,8 +218,18 @@ class JukeboxStationMixin:
         await self._station_checks(guild_id, voice.id)
         station = await self._station_of(guild_id, ref)
         player = bot.music.players.get(guild_id)
+        loaded = None
         if player is None or player.is_closing:  # o que está saindo libera a vaga de criação quando acaba
             await self.check_dj(member, bot, guild_id)
+            # A busca de playlists escolhe o melhor nó sem precisar conectar o bot.
+            context = SimpleNamespace(bot=bot, guild=bot.get_guild(guild_id), text_channel=inter.channel)
+            loaded = await self._station_pool(context, station)
+            self._same_source(station, await self._station_of(guild_id, station.id))
+            await self._station_checks(guild_id, voice.id)
+            if getattr(getattr(member.voice, "channel", None), "id", None) != voice.id:
+                raise Refused("player.you_must_join_a_voice_2")
+            if pick_request_bot(self.pool, guild_id, member) is not bot:
+                raise Refused("player.all_music_bots_are_in")
             player = await self._create_player(inter, bot, voice, local=False)
         else:
             self._still_in_call(player, voice.id)
@@ -231,7 +242,8 @@ class JukeboxStationMixin:
                 return opened
         try:
             # fora do lock: o Last.fm pode demorar; só com a porta liberando
-            loaded = await self._station_pool(player, station)
+            if loaded is None:
+                loaded = await self._station_pool(player, station)
         except Exception:
             # a carga já foi gasta: a recusa conta como troca para a espera curta [s1], e outro clique logo em seguida não carrega de novo.
             # Fora do lock de propósito: esta escrita só pode adiantar o carimbo de uma troca concorrente (estender a espera curta), nunca abrir
