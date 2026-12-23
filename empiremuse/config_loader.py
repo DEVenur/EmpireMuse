@@ -85,6 +85,9 @@ DEFAULT_CONFIG = {
     ################
     "MONGO": "",
     "MONGO_TIMEOUT": 30,
+    # ADR-0009: base64 de 32 bytes aleatórios; cifra os tokens de terceiros guardados por pessoa. A _OLD só decifra (troca de chave).
+    "EMPIREMUSE_DATA_KEY": "",
+    "EMPIREMUSE_DATA_KEY_OLD": "",
     "SENSITIVE_INFO_WARN": True,
     #########################
     ### Sistema de música ###

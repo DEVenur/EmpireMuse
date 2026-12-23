@@ -40,6 +40,8 @@ services:
       # Segredos e credenciais: valores só no .env.
       OWNER_IDS: ${OWNER_IDS:-}
       MONGO: ${MONGO:-}
+      EMPIREMUSE_DATA_KEY: ${EMPIREMUSE_DATA_KEY:-}
+      EMPIREMUSE_DATA_KEY_OLD: ${EMPIREMUSE_DATA_KEY_OLD:-}
       SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
       SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
       LASTFM_KEY: ${LASTFM_KEY:-}

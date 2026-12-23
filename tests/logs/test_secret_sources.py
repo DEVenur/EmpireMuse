@@ -173,8 +173,7 @@ class TestRefreshTokensDoMongo:
         monkeypatch.setattr(client, "ClientSession", Sessao)
         pool = BotPool.__new__(BotPool)
         pool.get_all_bots = lambda: []
-        colecao = SimpleNamespace(find_one=AsyncMock(return_value={"refresh_tokens": {"usuario": refresh}}))
-        pool.mongo_database = SimpleNamespace(_connect={"global": {"global": colecao}})
+        pool.mongo_database = SimpleNamespace(find_doc=AsyncMock(return_value={"refresh_tokens": {"usuario": refresh}}))
         assert_ainda_nao_mascarado(refresh)
 
         await pool.check_node(

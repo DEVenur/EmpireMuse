@@ -66,6 +66,24 @@
             "rules": "nullable|string"
         },
         {
+            "name": "Chave dos tokens guardados",
+            "description": "Base64 de 32 bytes aleatórios que cifra os tokens do Last.fm e do RPC (AES-256-GCM). Sem ela nenhum token é guardado; com tokens cifrados no banco, o bot não sobe.",
+            "env_variable": "EMPIREMUSE_DATA_KEY",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
+            "name": "Chave anterior dos tokens (troca de chave)",
+            "description": "Só durante a troca de chave: a chave anterior, usada apenas para decifrar. Apague depois que a migração da subida terminar.",
+            "env_variable": "EMPIREMUSE_DATA_KEY_OLD",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string"
+        },
+        {
             "name": "Sessões de reprodução no MongoDB",
             "description": "Salvar sessões de tocadores ativos no MongoDB em vez do armazenamento em arquivo local.",
             "env_variable": "PLAYER_SESSIONS_MONGODB",

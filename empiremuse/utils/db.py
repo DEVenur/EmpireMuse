@@ -6,6 +6,7 @@ import collections.abc
 import json
 import logging
 import os
+import re
 import shutil
 from collections.abc import Iterable
 from copy import deepcopy
@@ -22,6 +23,17 @@ from tinymongo import TinyMongoClient
 from tinymongo.serializers import DateTimeSerializer
 
 from empiremuse import paths
+from empiremuse.utils.data_cipher import ENCRYPTED_PREFIX, is_encrypted
+from empiremuse.utils.secret_fields import (
+    USER_SECRET_FIELDS,
+    USER_SECRET_TOPS,
+    USERS_SCOPE,
+    YOUTUBE_DOC_ID,
+    YOUTUBE_SCOPE,
+    SecretCodec,
+    get_path,
+    secret_paths,
+)
 
 if TYPE_CHECKING:
     from empiremuse.utils.client import BotCore
@@ -203,8 +215,41 @@ def _is_id_key(error: DuplicateKeyError) -> bool:
 
 
 class BaseDB:
+    # ADR-0009: cifra os tokens guardados (``utils/secret_fields.py``). O pool sempre instala (com ou sem chave); sem codec nada é
+    # cifrado nem decifrado (só testes e ferramentas que montam o banco sem o pool).
+    secret_codec: Optional[SecretCodec] = None
+
     def __init__(self, cache_maxsize: int = 1000, cache_ttl=300):
         self.cache = TTLCache(maxsize=cache_maxsize, ttl=cache_ttl)
+
+    def install_secret_codec(self, codec: SecretCodec) -> None:
+        self.secret_codec = codec
+
+    def _codec(self, collection: str, db_name: str) -> Optional[SecretCodec]:
+        codec = self.secret_codec
+        return codec if codec is not None and codec.applies(collection, db_name) else None
+
+    def _open_secrets(self, doc, id_, *, collection: str, db_name: str):
+        """O documento lido com os tokens em texto puro (cópia); sem codec para esta coleção, o próprio ``doc``."""
+        codec = self._codec(collection, db_name)
+        if codec is None or not isinstance(doc, dict):
+            return doc
+        return codec.open_doc(doc, str(id_), collection, db_name)
+
+    def _seal_secrets(self, doc: dict, id_, *, collection: str, db_name: str) -> dict:
+        """A cópia que vai ao banco, com os tokens cifrados (``DataKeyMissing`` sem chave); quem chamou e o cache ficam com o texto puro."""
+        codec = self._codec(collection, db_name)
+        return doc if codec is None else codec.seal_doc(doc, str(id_), collection, db_name)
+
+
+def _has_user_secret(doc: collections.abc.Mapping) -> bool:
+    return any(isinstance(value := get_path(doc, path), str) and value for path in USER_SECRET_FIELDS)
+
+
+def _has_encrypted(doc: Optional[collections.abc.Mapping], collection: str, db_name: str) -> bool:
+    if not doc:
+        return False
+    return any(is_encrypted(get_path(doc, path)) for path in secret_paths(collection, db_name, doc.get("_id"), doc))
 
     def get_default(self, collection: str, db_name: Union[DBModel.guilds, DBModel.users]):
         if collection == "global":
@@ -278,7 +323,7 @@ class LocalDatabase(BaseDB):
             if migration_saved_on_read(db_name):
                 await self.update_data(id_, data, db_name=db_name, collection=collection)
 
-        return data
+        return self._open_secrets(data, id_, collection=collection, db_name=db_name)
 
     async def update_data(
         self,
@@ -293,11 +338,12 @@ class LocalDatabase(BaseDB):
         """Grava (upsert). ``cached=False`` para coleções que nunca são lidas pelo ``get_data``: não ocupa o cache dos servidores."""
         id_ = str(id_)
         data["_id"] = id_
+        stored = self._seal_secrets(data, id_, collection=collection, db_name=db_name)
 
         # upsert como no MongoDatabase: documento novo também vai para o disco. Se a gravação falhar, o erro original
         # sobe e o cache não é atualizado (senão o dado "salvo" some quando o cache expirar).
-        if not self._connect[collection][db_name].update_one({"_id": id_}, {"$set": data}, upsert=True).raw_result:
-            self._connect[collection][db_name].insert_one(data)
+        if not self._connect[collection][db_name].update_one({"_id": id_}, {"$set": stored}, upsert=True).raw_result:
+            self._connect[collection][db_name].insert_one(stored)
 
         if cached:
             self.cache[f"{collection}:{db_name}:{id_}"] = data
@@ -317,13 +363,16 @@ class LocalDatabase(BaseDB):
         """Os documentos que casam com ``filter``; ``limit`` (se informado) é o máximo devolvido. Sem ``limit`` vem tudo.
         ``projection`` (se informada) escolhe os campos devolvidos."""
         cursor = self._connect[collection][db_name].find(*_find_args(filter, projection))
-        return cursor if limit is None else cursor.limit(limit)
+        cursor = cursor if limit is None else cursor.limit(limit)
+        if self._codec(collection, db_name) is None:
+            return cursor
+        return [self._open_secrets(doc, doc.get("_id"), collection=collection, db_name=db_name) for doc in cursor]
 
     async def iter_data(self, db_name: str, collection: str, filter: dict = None):
         """Os documentos, um por vez. O TinyMongo já guarda a coleção na memória; a fotografia da lista evita que quem grava
         enquanto percorre mexa no que está sendo percorrido."""
         for document in list(self._connect[collection][db_name].find(filter or {})):
-            yield document
+            yield self._open_secrets(document, document.get("_id"), collection=collection, db_name=db_name)
 
     # Coleção de eventos (registro de uso): sem o cache de documentos, em lote e fora do laço de eventos. O TinyMongo regrava o
     # arquivo inteiro a cada escrita e guarda todas as tabelas de um banco no mesmo arquivo; por isso os eventos ficam em um arquivo
@@ -396,11 +445,12 @@ class LocalDatabase(BaseDB):
     async def find_doc(self, id_, *, db_name: str, collection: str) -> Optional[dict]:
         """O documento como está no banco: sem cache e sem criar o padrão (``None`` se não existe)."""
         doc = self._connect[collection][db_name].find_one({"_id": str(id_)})
-        return deepcopy(doc) if doc else None
+        return self._open_secrets(deepcopy(doc), id_, collection=collection, db_name=db_name) if doc else None
 
     async def save_doc_cas(self, id_, doc: dict, *, expected_rev: Optional[int], db_name: str, collection: str) -> bool:
         """Grava ``doc`` só se o ``rev`` guardado ainda é ``expected_rev`` (``None`` = o documento ainda não existe)."""
         id_ = str(id_)
+        doc = self._seal_secrets(doc, id_, collection=collection, db_name=db_name)
         table = self._connect[collection][db_name]
         stored = table.find_one({"_id": id_})
         if expected_rev is None:
@@ -452,6 +502,38 @@ class LocalDatabase(BaseDB):
         except KeyError:
             pass
 
+    # ADR-0009: só a subida e a migração (``utils/data_secrets.py``) usam estes; leem e trocam o valor CRU, sem codec e sem cache.
+    async def raw_user_secret_page(self, after_id: Optional[str], limit: int) -> list[dict]:
+        """Até ``limit`` documentos de ``global.users`` com token (só ``_id`` e os campos de token), por ordem de ``_id`` depois de ``after_id``."""
+        table = self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]]
+        docs = sorted(
+            (
+                {"_id": str(doc.get("_id")), **{top: deepcopy(doc[top]) for top in USER_SECRET_TOPS if top in doc}}
+                for doc in table.find({})
+                if _has_user_secret(doc)
+            ),
+            key=lambda doc: doc["_id"],
+        )
+        return [doc for doc in docs if after_id is None or doc["_id"] > after_id][:limit]
+
+    async def raw_doc(self, collection: str, db_name: str, id_: str) -> Optional[dict]:
+        doc = self._connect[collection][db_name].find_one({"_id": id_})
+        return deepcopy(doc) if doc else None
+
+    async def replace_field_if_unchanged(self, collection: str, db_name: str, id_: str, field: str, old, new) -> bool:
+        """Troca o campo de topo ``field`` por ``new`` só se ainda é ``old`` (sem ``await`` entre ler e gravar; nunca cria documento)."""
+        table = self._connect[collection][db_name]
+        stored = table.find_one({"_id": id_})
+        if not stored or stored.get(field) != old:
+            return False
+        table.update_one({"_id": id_}, {"$set": {field: new}})
+        return True
+
+    async def has_encrypted_secrets(self) -> bool:
+        users = self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]].find({})
+        youtube = await self.raw_doc(*YOUTUBE_SCOPE, YOUTUBE_DOC_ID)
+        return any(_has_encrypted(doc, *USERS_SCOPE) for doc in users) or _has_encrypted(youtube, *YOUTUBE_SCOPE)
+
     async def delete_many(self, ids: Iterable[str], *, db_name: str, collection: str) -> int:
         """Apaga os documentos de ``ids`` (id ausente não é erro) e esvazia as chaves do cache; devolve quantos existiam."""
         table = self._connect[collection][db_name]
@@ -484,7 +566,9 @@ class MongoDatabase(BaseDB):
         )
 
     async def push_data(self, data, *, db_name: Union[DBModel.guilds, DBModel.users], collection: str):
-        await self._connect[collection][db_name].insert_one(data)
+        await self._connect[collection][db_name].insert_one(
+            self._seal_secrets(data, data.get("_id"), collection=collection, db_name=db_name)
+        )
 
     def panel_sessions_collection(self):
         """A coleção crua ``global.panel_sessions`` (T-PZ-SESS): sem cache, sem upsert e sem modelo padrão. Só o adaptador de
@@ -539,7 +623,7 @@ class MongoDatabase(BaseDB):
             if migration_saved_on_read(db_name):
                 await self.update_data(id_, data, db_name=db_name, collection=collection)
 
-        return data
+        return self._open_secrets(data, id_, collection=collection, db_name=db_name)
 
     async def update_data(
         self,
@@ -557,7 +641,8 @@ class MongoDatabase(BaseDB):
         except KeyError:
             pass
 
-        await self._connect[collection][db_name].update_one({"_id": str(id_)}, {"$set": data}, upsert=True)
+        stored = self._seal_secrets(data, id_, collection=collection, db_name=db_name)
+        await self._connect[collection][db_name].update_one({"_id": str(id_)}, {"$set": stored}, upsert=True)
         if cached:  # só depois de gravar: gravação que falha não deixa dado "salvo" no cache
             self.cache[f"{collection}:{db_name}:{id_}"] = data
         else:
@@ -577,12 +662,12 @@ class MongoDatabase(BaseDB):
         cursor = self._connect[collection][db_name].find(*_find_args(filter, projection))
         if limit is not None:
             cursor = cursor.limit(limit)
-        return [d async for d in cursor]
+        return [self._open_secrets(d, d.get("_id"), collection=collection, db_name=db_name) async for d in cursor]
 
     async def iter_data(self, db_name: str, collection: str, filter: dict = None):
         """O cursor do PyMongo Async entregue um documento por vez: nada da coleção é guardado na memória."""
         async for document in self._connect[collection][db_name].find(filter or {}):
-            yield document
+            yield self._open_secrets(document, document.get("_id"), collection=collection, db_name=db_name)
 
     # Coleção de eventos (registro de uso): sem o cache de documentos. A retenção é do índice TTL em ``expire_at``.
     async def append_events(self, docs: list[dict], *, db_name: str, collection: str, expire_after: timedelta) -> None:
@@ -671,8 +756,9 @@ class MongoDatabase(BaseDB):
         return int(result.deleted_count)
 
     async def find_doc(self, id_, *, db_name: str, collection: str) -> Optional[dict]:
-        """O documento como está no banco: sem cache e sem criar o padrão (``None`` se não existe)."""
-        return await self._connect[collection][db_name].find_one({"_id": str(id_)})
+        """O documento como está no banco (com os tokens decifrados): sem cache e sem criar o padrão (``None`` se não existe)."""
+        doc = await self._connect[collection][db_name].find_one({"_id": str(id_)})
+        return self._open_secrets(doc, id_, collection=collection, db_name=db_name)
 
     async def save_doc_cas(self, id_, doc: dict, *, expected_rev: Optional[int], db_name: str, collection: str) -> bool:
         """Grava ``doc`` só se o ``rev`` guardado ainda é ``expected_rev`` (``None`` = o documento ainda não existe).
@@ -680,7 +766,9 @@ class MongoDatabase(BaseDB):
         Bater num índice único que não é o ``_id`` (nome de estação repetido no servidor) levanta ``UniqueIndexViolation``, nunca ``False``."""
         id_ = str(id_)
         table = self._connect[collection][db_name]
-        body = {k: v for k, v in doc.items() if k != "_id"}
+        body = {
+            k: v for k, v in self._seal_secrets(doc, id_, collection=collection, db_name=db_name).items() if k != "_id"
+        }
         if expected_rev is None:
             try:
                 await table.insert_one({**body, "_id": id_})
@@ -730,6 +818,32 @@ class MongoDatabase(BaseDB):
         result = await self._connect[collection][db_name].delete_one({"_id": str(id_)})
         self.cache.pop(key, None)  # de novo depois do ``await``, como em ``delete_doc_cas``
         return result
+
+    # ADR-0009: só a subida e a migração (``utils/data_secrets.py``) usam estes; leem e trocam o valor CRU, sem codec e sem cache.
+    async def raw_user_secret_page(self, after_id: Optional[str], limit: int) -> list[dict]:
+        """Até ``limit`` documentos de ``global.users`` com token (só ``_id`` e os campos de token), por ordem de ``_id`` depois de ``after_id``."""
+        has_secret: dict = {"$or": [{".".join(path): {"$type": "string", "$gt": ""}} for path in USER_SECRET_FIELDS]}
+        flt = has_secret if after_id is None else {"$and": [has_secret, {"_id": {"$gt": after_id}}]}
+        projection = {top: 1 for top in USER_SECRET_TOPS}
+        cursor = self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]].find(flt, projection).sort("_id", 1).limit(limit)
+        return [doc async for doc in cursor]
+
+    async def raw_doc(self, collection: str, db_name: str, id_: str) -> Optional[dict]:
+        return await self._connect[collection][db_name].find_one({"_id": id_})
+
+    async def replace_field_if_unchanged(self, collection: str, db_name: str, id_: str, field: str, old, new) -> bool:
+        """Troca o campo de topo ``field`` por ``new`` só se ainda é ``old`` (filtro atômico no servidor; nunca cria documento).
+
+        ``old`` é o valor como veio do banco: um subdocumento casa só com a mesma ordem de campos, e a leitura crua a preserva."""
+        result = await self._connect[collection][db_name].update_one({"_id": id_, field: old}, {"$set": {field: new}})
+        return result.modified_count == 1
+
+    async def has_encrypted_secrets(self) -> bool:
+        prefix = {"$regex": f"^{re.escape(ENCRYPTED_PREFIX)}"}
+        flt = {"$or": [{".".join(path): prefix} for path in USER_SECRET_FIELDS]}
+        if await self._connect[USERS_SCOPE[0]][USERS_SCOPE[1]].find_one(flt, {"_id": 1}) is not None:
+            return True
+        return _has_encrypted(await self.raw_doc(*YOUTUBE_SCOPE, YOUTUBE_DOC_ID), *YOUTUBE_SCOPE)
 
     async def delete_many(self, ids: Iterable[str], *, db_name: str, collection: str) -> int:
         """Apaga os documentos de ``ids`` (id ausente não é erro) e esvazia as chaves do cache; devolve quantos foram apagados."""
