@@ -369,12 +369,18 @@ def _python_supported(pyproject: str) -> bool:
         raise UpdateError("Não consegui ler o `requires-python` da versão nova; a atualização foi recusada.") from None
 
 
-async def _require_main_branch_matches_head(git: _Git, expected_head: str) -> None:
-    """Não redefine uma branch main local que tenha commits diferentes do HEAD que está sendo atualizado."""
+async def _require_main_branch_matches_head(git: _Git, expected_head: str, target_commit: str) -> None:
+    """Só move main se o commit que ela aponta já estiver contido no alvo; não abandona histórico local."""
     branch = await git("rev-parse", "--verify", "refs/heads/main")
-    if branch.returncode == 0 and branch.output.strip() != expected_head:
+    if branch.returncode != 0:
+        return
+    branch_sha = branch.output.strip()
+    if branch_sha in (expected_head, target_commit):
+        return
+    ancestor = await git("merge-base", "--is-ancestor", "--end-of-options", branch_sha, target_commit)
+    if ancestor.returncode != 0:
         raise UpdateError(
-            "A branch local main aponta para outro commit que o código em execução; atualização recusada para preservar esse histórico."
+            "A branch local main contém commits que não estão na main de SOURCE_REPO; atualização recusada para preservar esse histórico."
         )
 
 
@@ -476,7 +482,7 @@ async def plan_main_update(
     )
     target_commit = await git.sha("refs/remotes/origin/main", error="A branch main não foi encontrada em SOURCE_REPO.")
     prev_sha = await git.sha("HEAD", error="Não consegui ler o commit atual do clone.")
-    await _require_main_branch_matches_head(git, prev_sha)
+    await _require_main_branch_matches_head(git, prev_sha, target_commit)
     if target_commit == prev_sha:
         return None
 
@@ -561,7 +567,7 @@ async def configure_main_tracking(
     )
     target = await git.sha("refs/remotes/origin/main", error="A branch main não foi encontrada em SOURCE_REPO.")
     current = await git.sha("HEAD", error="Não consegui ler o commit atual do clone.")
-    await _require_main_branch_matches_head(git, current)
+    await _require_main_branch_matches_head(git, current, target)
     if target != current:
         raise UpdateError("A branch main recebeu commits novos durante a consulta; execute Atualizar novamente.")
     await _set_main_tracking(git, remote_url, current)
@@ -835,8 +841,8 @@ async def restore_checkout(
 ) -> None:
     """Volta o clone ao commit anterior de forma que uma troca interrompida no meio não deixe código misturado.
 
-    Ordem: (1) tira o ``index.lock`` órfão; (2) atualiza a branch local ``main`` para o ``prev_sha`` (seguro: o apply exige a
-    árvore rastreada limpa) e restaura modificados e apagados; (3) remove o que o alvo acrescentou
+    Ordem: (1) tira o ``index.lock`` órfão; (2) restaura o checkout anterior (na branch ``main`` quando o plano era da main,
+    ou em detached HEAD no fluxo legado) e os arquivos modificados/apagados; (3) remove o que o alvo acrescentou
     (``diff --diff-filter=A prev alvo``), pois um checkout interrompido deixa esses arquivos para trás e o carregador de
     cogs os carregaria; (4) reinstala o lock anterior. Qualquer falha, inclusive a do ``diff``, levanta ``UpdateError``.
     """
@@ -900,7 +906,7 @@ async def apply_git_update(
     )
     # Antes de gravar o pendente ou trocar a árvore: sem o uv, sem o lock seguro ou com uma main local divergente, nada muda.
     if isinstance(plan, MainGitPlan):
-        await _require_main_branch_matches_head(git, plan.prev_sha)
+        await _require_main_branch_matches_head(git, plan.prev_sha, plan.target_commit)
     _require_uv()
     await _require_constraints_in_target(git, plan.target_commit)
     write_pending(runtime_dir, applying)  # fora do try: se a escrita falhar, nenhum git roda e a árvore fica intacta
