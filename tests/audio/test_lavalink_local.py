@@ -16,10 +16,6 @@ import pytest
 from empiremuse import paths
 from empiremuse.utils.music import local_lavalink as ll
 
-OVERRIDE_ARG = "-Dspring.config.additional-location="
-OVERRIDE_CONTEUDO = "lavalink:\n  plugins: []\n"
-
-
 @pytest.fixture(autouse=True)
 def sem_rede(monkeypatch):
     def proibido(*args, **kwargs):
