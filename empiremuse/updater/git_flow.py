@@ -340,6 +340,10 @@ def fetch_remote_changelog(tag: str, *, timeout: float = 10) -> str:
 
 async def installed_version(repo_dir: Path, *, runner: Runner = run_exec) -> Version | None:
     """Versão do clone em ``repo_dir`` (tag no HEAD ou a mais próxima), ou ``None`` se não der para descobrir."""
+    try:
+        return await _current_version(_Git(Path(repo_dir), "https", runner))
+    except UpdateError:
+        return None
 
 
 async def installed_main_label(repo_dir: Path, *, runner: Runner = run_exec) -> str | None:
@@ -349,10 +353,6 @@ async def installed_main_label(repo_dir: Path, *, runner: Runner = run_exec) -> 
     except UpdateError:
         return None
     return f"main@{sha[:12]}"
-    try:
-        return await _current_version(_Git(Path(repo_dir), "https", runner))
-    except UpdateError:
-        return None
 
 
 def _python_supported(pyproject: str) -> bool:
@@ -449,7 +449,7 @@ async def plan_main_update(
         remote_url = repo_url
     else:
         web_url = sanitized_repo_url(repo_url, "")
-        if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
+        if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
             raise UpdateError("SOURCE_REPO inválido: informe a URL HTTPS de um repositório do GitHub.")
         remote_url = f"{web_url}.git"
 
@@ -491,7 +491,7 @@ async def plan_main_update(
         "log", "-5", "--format=%h %s", "--no-decorate", f"{prev_sha}..{target_commit}",
         error="Não consegui ler os commits novos da branch main.", max_output=CHANGELOG_MAX_CHARS
     )
-    summary = "\\n".join(f"• {_printable(line)}" for line in log.output.splitlines() if line.strip())
+    summary = "\n".join(f"• {_printable(line)}" for line in log.output.splitlines() if line.strip())
     return MainGitPlan(current_label, target_label, target_commit, prev_sha, summary)
 
 
@@ -852,7 +852,7 @@ def safe_failure(failure: BaseException) -> str:
 
 
 async def _revert_or_keep(
-    plan: GitPlan,
+    plan: GitPlan | MainGitPlan,
     repo_dir: Path,
     runtime_dir: Path,
     python: str,
