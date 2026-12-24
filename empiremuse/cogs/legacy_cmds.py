@@ -536,7 +536,7 @@ class Owner(commands.Cog):
     @commands.max_concurrency(1, commands.BucketType.default)
     @panel_command(
         aliases=["up", "atualizar"],
-        description="Atualizar o bot para a versão oficial mais nova.",
+        description="Atualizar o bot para o último commit da branch main em SOURCE_REPO.",
         emoji="🛠️",
         alt_name="Atualizar Bot",
     )
