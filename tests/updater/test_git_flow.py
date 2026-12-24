@@ -1338,3 +1338,47 @@ def test_main_tracking_is_configured_even_when_head_is_already_current(mundo):
     assert git(local, "branch", "--show-current") == "main"
     assert git(local, "remote", "get-url", "origin") == url(remoto)
     assert git(local, "rev-parse", "--abbrev-ref", "main@{upstream}") == "origin/main"
+
+
+
+def test_main_rollback_disables_host_pull_of_the_failed_commit(mundo, python_falso, tmp_path):
+    remoto, local = mundo
+    plan = asyncio.run(
+        plan_main_update(local, url(remoto), allow_protocol="file")
+    )
+    assert plan is not None
+    runner = runner_que_falha(plan, no_smoke=UpdateError("falha de fumaça"))
+
+    with pytest.raises(UpdateError, match="A atualização falhou"):
+        asyncio.run(
+            apply_git_update(
+                plan,
+                PEDIDO,
+                local,
+                tmp_path / "runtime",
+                python=str(python_falso),
+                runner=runner,
+                now=lambda: AGORA,
+                allow_protocol="file",
+            )
+        )
+
+    assert head(local) == plan.prev_sha
+    assert git(local, "branch", "--show-current") == "main"
+    upstream = subprocess.run(
+        ["git", "config", "--get", "branch.main.remote"],
+        cwd=local,
+        env={"PATH": os.environ["PATH"], "HOME": str(local), **AMBIENTE_GIT},
+        capture_output=True,
+        text=True,
+    )
+    assert upstream.returncode != 0
+    pull = subprocess.run(
+        ["git", "pull"],
+        cwd=local,
+        env={"PATH": os.environ["PATH"], "HOME": str(local), **AMBIENTE_GIT},
+        capture_output=True,
+        text=True,
+    )
+    assert pull.returncode != 0
+    assert head(local) == plan.prev_sha
