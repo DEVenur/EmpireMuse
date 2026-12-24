@@ -36,6 +36,7 @@ from empiremuse.updater.git_flow import (
     fetch_remote_changelog,
     git_env,
     latest_official_version,
+    latest_main_commit,
     masking_runner,
     plan_git_update,
     run_exec,
@@ -626,27 +627,38 @@ class Owner(commands.Cog):
         return text
 
     async def _describe_manual_update(self, ctx, mode: str) -> Optional[str]:
-        """Modos em que o bot não se atualiza sozinho (imagem gerenciada ou código solto): informa a versão e a ação do modo.
+        """Mostra o commit da main configurada no modo manual; o modo panel continua baseado na imagem/release."""
+        if mode != MODE_PANEL:
+            source_repo = self.bot.config.get("SOURCE_REPO", branding.SOURCE_REPO_GIT)
+            try:
+                latest_commit = await latest_main_commit(source_repo, runner=self._update_runner())
+            except UpdateError as error:
+                self.log_owner_command(ctx, "update", f"{mode} consulta-main-falhou")
+                text = (
+                    "**Não consegui consultar a branch main configurada.**\\n\\n"
+                    f"{error}\\nConfira a URL definida em SOURCE_REPO."
+                )
+                return await self._reply_update(ctx, text)
 
-        A imagem Docker não tem ``git``: no modo ``panel`` a versão vem das releases do GitHub (mesma fonte e elegibilidade
-        do fluxo Docker); no ``manual`` vem do ``ls-remote``. Sem a versão a resposta traz a ação do modo mesmo assim.
-        """
-        latest = await (
-            self._latest_release_version()
-            if mode == MODE_PANEL
-            else latest_official_version(runner=self._update_runner())
-        )
-        installed = image_version() if mode == MODE_PANEL else None
+            repo_url = sanitized_repo_url(source_repo, branding.REPO_URL)
+            self.log_owner_command(ctx, "update", f"{mode} main@{latest_commit[:12]}")
+            title = f"📌 **Último commit publicado na main: {latest_commit[:7]}**"
+            details = (
+                f"Repositório: {md_link(repo_url, repo_url, code=False)}\\n"
+                f"Commit: {md_link(latest_commit[:12], f'{repo_url}/commit/{latest_commit}', code=False)}\\n"
+                f"Branch: {md_link('main', f'{repo_url}/tree/main', code=False)}"
+            )
+            action = "Esta instalação não possui clone Git para aplicar o commit automaticamente. Para usar esse código, reimplante a aplicação pela hospedagem apontando para a branch main deste repositório."
+            return await self._reply_update(ctx, "\\n\\n".join((title, details, action)))
+
+        latest = await self._latest_release_version()
+        installed = image_version()
         self.log_owner_command(ctx, "update", f"{mode} {installed or '?'}->{latest or '?'}")
-        if mode == MODE_PANEL:
-            action = "Atualize pelo painel da hospedagem: este bot roda numa imagem gerenciada por ela."
-        else:
-            target = f"da versão {latest}" if latest else "da versão mais recente"
-            action = f"Reimplante o código {target}: este bot não tem um clone git para se atualizar sozinho."
+        action = "Atualize pelo painel da hospedagem: este bot roda numa imagem gerenciada por ela."
         if latest is None:
             text = (
-                "**Não consegui consultar a versão disponível agora.**\n\n"
-                f"{action}\n{md_link('Versões publicadas', f'{branding.REPO_URL}/releases', code=False)}"
+                "**Não consegui consultar a versão disponível agora.**\\n\\n"
+                f"{action}\\n{md_link('Versões publicadas', f'{branding.REPO_URL}/releases', code=False)}"
             )
             return await self._reply_update(ctx, text)
         if installed is not None and latest <= installed:
@@ -655,16 +667,12 @@ class Owner(commands.Cog):
                     ctx, f"✅ **Você está na versão de teste {installed}; ainda não há versão estável mais nova.**"
                 )
             return await self._reply_update(ctx, f"✅ **Você já está na versão mais recente ({installed}).**")
-        if mode == MODE_PANEL:
-            raw = await self._release_changelog(f"v{latest}")
-        else:
-            raw = await asyncio.get_running_loop().run_in_executor(None, fetch_remote_changelog, f"v{latest}")
+        raw = await self._release_changelog(f"v{latest}")
         notes = changelog_sections(raw, installed or Version(0, 0, 0), latest, MANUAL_CHANGELOG_CHARS)
         link = f"{branding.REPO_URL}/blob/v{latest}/CHANGELOG.md"
         title = f"🆕 **Versão disponível: {latest}**" + (f" (instalada: {installed})" if installed else "")
-        parts = [title, notes, f"{action}\n{md_link('CHANGELOG completo', link, code=False)}"]
-        return await self._reply_update(ctx, "\n\n".join(part for part in parts if part))
-
+        parts = [title, notes, f"{action}\\n{md_link('CHANGELOG completo', link, code=False)}"]
+        return await self._reply_update(ctx, "\\n\\n".join(part for part in parts if part))
     async def _latest_release_version(self) -> Optional[Version]:
         """Maior versão publicada nas releases do GitHub (elegíveis); ``None`` se a consulta falhar ou não houver release."""
         try:
