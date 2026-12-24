@@ -1383,3 +1383,17 @@ def test_main_rollback_disables_host_pull_of_the_failed_commit(mundo, python_fal
     )
     assert pull.returncode != 0
     assert head(local) == plan.prev_sha
+
+
+
+def test_main_plan_refuses_to_discard_unpublished_local_main_commits(mundo):
+    remoto, local = mundo
+    local_main = commit(local, {"local-only.txt": "não publicado\\n"}, "commit local não publicado")
+    git(local, "checkout", "-q", "--detach", "v2.0.0")
+
+    with pytest.raises(UpdateError, match="branch local main contém commits"):
+        asyncio.run(
+            plan_main_update(local, url(remoto), allow_protocol="file")
+        )
+
+    assert git(local, "rev-parse", "refs/heads/main") == local_main
