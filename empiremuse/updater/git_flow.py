@@ -369,6 +369,15 @@ def _python_supported(pyproject: str) -> bool:
         raise UpdateError("Não consegui ler o `requires-python` da versão nova; a atualização foi recusada.") from None
 
 
+async def _require_main_branch_matches_head(git: _Git, expected_head: str) -> None:
+    """Não redefine uma branch main local que tenha commits diferentes do HEAD que está sendo atualizado."""
+    branch = await git("rev-parse", "--verify", "refs/heads/main")
+    if branch.returncode == 0 and branch.output.strip() != expected_head:
+        raise UpdateError(
+            "A branch local main aponta para outro commit que o código em execução; atualização recusada para preservar esse histórico."
+        )
+
+
 async def _require_clean_tree(git: _Git, repo_dir: Path) -> None:
     for name in _UNFINISHED_OPERATIONS:
         if (repo_dir / ".git" / name).exists():
@@ -467,6 +476,7 @@ async def plan_main_update(
     )
     target_commit = await git.sha("refs/remotes/origin/main", error="A branch main não foi encontrada em SOURCE_REPO.")
     prev_sha = await git.sha("HEAD", error="Não consegui ler o commit atual do clone.")
+    await _require_main_branch_matches_head(git, prev_sha)
     if target_commit == prev_sha:
         return None
 
@@ -551,6 +561,7 @@ async def configure_main_tracking(
     )
     target = await git.sha("refs/remotes/origin/main", error="A branch main não foi encontrada em SOURCE_REPO.")
     current = await git.sha("HEAD", error="Não consegui ler o commit atual do clone.")
+    await _require_main_branch_matches_head(git, current)
     if target != current:
         raise UpdateError("A branch main recebeu commits novos durante a consulta; execute Atualizar novamente.")
     await _set_main_tracking(git, remote_url, current)
@@ -820,6 +831,7 @@ async def restore_checkout(
     python: str = sys.executable,
     runner: Runner = run_exec,
     allow_protocol: str = "https",
+    branch_main: bool = False,
 ) -> None:
     """Volta o clone ao commit anterior de forma que uma troca interrompida no meio não deixe código misturado.
 
@@ -833,10 +845,16 @@ async def restore_checkout(
     repo = Path(repo_dir)
     _remove_stale_index_lock(repo)
     git = _Git(repo, allow_protocol, runner)
-    await git(
-        "checkout", "--force", "-B", "main", "--end-of-options", prev_sha,
-        error="Não consegui voltar ao commit anterior."
-    )
+    if branch_main:
+        await git(
+            "checkout", "--force", "-B", "main", "--end-of-options", prev_sha,
+            error="Não consegui voltar à branch main anterior.",
+        )
+    else:
+        await git(
+            "checkout", "--force", "--detach", "--end-of-options", prev_sha,
+            error="Não consegui voltar ao commit anterior.",
+        )
     await _remove_target_additions(git, repo, await _added_paths(git, prev_sha, target_commit), target_commit)
     if await _same_install_inputs(git, prev_sha, target_commit):
         logger.info("update: lock igual nos dois commits; reinstalação dispensada na reversão")
@@ -880,7 +898,9 @@ async def apply_git_update(
         boots=0,
         status="applying",
     )
-    # Antes de gravar o pendente ou trocar a árvore: sem o uv, ou sem o build-constraints.txt no alvo, nada muda.
+    # Antes de gravar o pendente ou trocar a árvore: sem o uv, sem o lock seguro ou com uma main local divergente, nada muda.
+    if isinstance(plan, MainGitPlan):
+        await _require_main_branch_matches_head(git, plan.prev_sha)
     _require_uv()
     await _require_constraints_in_target(git, plan.target_commit)
     write_pending(runtime_dir, applying)  # fora do try: se a escrita falhar, nenhum git roda e a árvore fica intacta
@@ -931,7 +951,8 @@ async def _revert_or_keep(
     try:
         await asyncio.shield(
             restore_checkout(
-                repo_dir, plan.prev_sha, plan.target_commit, python=python, runner=runner, allow_protocol=allow_protocol
+                repo_dir, plan.prev_sha, plan.target_commit, python=python, runner=runner,
+                allow_protocol=allow_protocol, branch_main=isinstance(plan, MainGitPlan),
             )
         )
     except asyncio.CancelledError:
