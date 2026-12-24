@@ -22,7 +22,7 @@ import pytest
 from empiremuse.rules.release import Version
 from empiremuse.updater import git_flow
 from empiremuse.updater.git_flow import (
-    UpdateError, apply_git_update, git_env, plan_git_update, plan_main_update, run_exec,
+    UpdateError, apply_git_update, configure_main_tracking, git_env, plan_git_update, plan_main_update, run_exec,
 )
 from empiremuse.updater.state import PendingUpdate, UpdateRequest, parse_pending
 
@@ -1318,3 +1318,23 @@ def test_main_apply_keeps_main_tracking_source_repo_for_host_startup_pull(mundo,
     novo = commit(remoto, {"app.txt": "v2.2.0\\n"}, "v2.2.0")
     git(local, "pull", "--ff-only")
     assert head(local) == novo
+
+
+
+def test_main_tracking_is_configured_even_when_head_is_already_current(mundo):
+    remoto, local = mundo
+    atual = git(remoto, "rev-parse", "main")
+    git(local, "checkout", "-q", "--detach", atual)
+
+    plan = asyncio.run(
+        plan_main_update(local, url(remoto), allow_protocol="file")
+    )
+    assert plan is None
+
+    asyncio.run(
+        configure_main_tracking(local, url(remoto), allow_protocol="file")
+    )
+
+    assert git(local, "branch", "--show-current") == "main"
+    assert git(local, "remote", "get-url", "origin") == url(remoto)
+    assert git(local, "rev-parse", "--abbrev-ref", "main@{upstream}") == "origin/main"
