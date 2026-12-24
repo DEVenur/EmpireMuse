@@ -147,9 +147,15 @@ class SpotifyClient:
                     await self.get_access_token(force=True)
                     return await self.request(path=path, params=params, _renovado=True)
                 elif response.status == 403:
+                    endpoint = path.split("?", 1)[0]
+                    logger.warning(
+                        "Spotify: HTTP 403 no endpoint %s; verifique o nível de acesso e as permissões do aplicativo.",
+                        endpoint,
+                    )
                     raise GenericError(
-                        "**O Spotify não permitiu o acesso a este conteúdo (ele pode ser privado, restrito ou "
-                        "indisponível para bots).**"
+                        "**O Spotify recusou esta operação (HTTP 403). O token foi obtido, mas o aplicativo "
+                        "pode não ter acesso a este endpoint ou conteúdo. Confira o nível de acesso e as "
+                        "permissões do aplicativo no Spotify Developer Dashboard.**"
                     )
                 elif response.status == 404:
                     raise GenericError(
@@ -169,7 +175,17 @@ class SpotifyClient:
         return await self.request(path=f"albums/{album_id}")
 
     async def get_artist_top(self, artist_id: str):
-        return await self.request(path=f"artists/{artist_id}/top-tracks")
+        """Substitui o endpoint removido de top-tracks por uma busca filtrada pelo artista."""
+        artist = await self.request(path=f"artists/{artist_id}")
+        artist_name = str(artist.get("name") or "").strip()
+        if not artist_name:
+            raise GenericError("**Não foi possível identificar o artista informado no Spotify.**")
+
+        query_name = artist_name.replace('"', '\\"')
+        result = await self.track_search(query=f'artist:"{query_name}"', limit=10)
+        tracks = (result.get("tracks") or {}).get("items") or []
+        tracks.sort(key=lambda track: track.get("popularity", 0), reverse=True)
+        return {"tracks": tracks}
 
     async def _fetch_playlist_embed(self, playlist_id: str) -> Optional[dict]:
         """Fallback via página de embed pública do Spotify quando a Web API omite 'tracks' ou retorna 403/404."""
@@ -246,8 +262,8 @@ class SpotifyClient:
                 return embed_result
             raise
 
-        tracks_obj = result.get("tracks") if isinstance(result, dict) else None
-        if not isinstance(tracks_obj, dict) or "items" not in tracks_obj:
+        items_obj = (result.get("items") or result.get("tracks")) if isinstance(result, dict) else None
+        if not isinstance(items_obj, dict) or "items" not in items_obj:
             embed_result = await self._fetch_playlist_embed(playlist_id)
             if embed_result is not None:
                 result["tracks"] = embed_result["tracks"]
@@ -255,29 +271,47 @@ class SpotifyClient:
                     result["name"] = embed_result["name"]
                 if not result.get("images"):
                     result["images"] = embed_result["images"]
-                elif embed_result["tracks"]["items"]:
-                    for item in result["tracks"]["items"]:
-                        if item.get("track") and not item["track"].get("album", {}).get("images"):
-                            item["track"].setdefault("album", {})["images"] = result["images"]
                 return result
             raise GenericError(
-                "**O Spotify não retornou as faixas desta playlist (ela pode ser privada ou indisponível para bots).**"
+                "**O Spotify não retornou os itens desta playlist (ela pode estar privada ou indisponível para o aplicativo).**"
             )
 
-        if len(result["tracks"]["items"]) == PLAYLIST_PAGE_SIZE and self.playlist_extra_page_limit > 0:
+        def normalize_items(items):
+            normalized = []
+            for entry in items or []:
+                if not isinstance(entry, dict):
+                    continue
+                track = entry.get("item") or entry.get("track")
+                if track is None and entry.get("type") == "track":
+                    track = entry
+                if not isinstance(track, dict) or not track.get("id"):
+                    continue
+                if track.get("type") not in (None, "track"):
+                    continue
+                normalized.append({"track": track})
+            return normalized
+
+        result["tracks"] = {
+            "items": normalize_items(items_obj.get("items")),
+            "total": items_obj.get("total", len(items_obj.get("items") or [])),
+        }
+
+        if len(items_obj["items"]) == PLAYLIST_PAGE_SIZE and self.playlist_extra_page_limit > 0:
             offset = PLAYLIST_PAGE_SIZE
 
             for _ in range(self.playlist_extra_page_limit):
                 try:
                     result_extra = await self.request(
-                        path=f"playlists/{playlist_id}/tracks?offset={offset}&limit={PLAYLIST_PAGE_SIZE}"
+                        path=f"playlists/{playlist_id}/items",
+                        params={"offset": offset, "limit": PLAYLIST_PAGE_SIZE},
                     )
                 except Exception as e:
                     logger.warning("Spotify: falha ao carregar página extra da playlist (%s).", type(e).__name__)
                     break
 
-                result["tracks"]["items"].extend(result_extra["items"])
-                if not result_extra["next"]:
+                page_items = result_extra.get("items") or []
+                result["tracks"]["items"].extend(normalize_items(page_items))
+                if not result_extra.get("next"):
                     break
                 offset += PLAYLIST_PAGE_SIZE
 
@@ -380,6 +414,10 @@ class SpotifyClient:
         """Resolve links e buscas Spotify pelos plugins instalados nos nós Lavalink."""
         nodes = list(getattr(getattr(bot, "music", None), "nodes", {}).values())
         for node in nodes:
+            source_managers = getattr(getattr(node, "info", None), "get", lambda *_: None)("sourceManagers")
+            if isinstance(source_managers, (list, tuple, set)) and source_managers:
+                if "spotify" not in {str(source).lower() for source in source_managers}:
+                    continue
             try:
                 result = await node.get_tracks(identifier, track_cls=LavalinkTrack, playlist_cls=LavalinkPlaylist, requester=requester)
                 if result:
@@ -468,7 +506,7 @@ class SpotifyClient:
                                 "name": result["album"]["name"],
                                 "url": result["album"]["external_urls"]["spotify"],
                             }
-                    except AttributeError, KeyError:
+                    except (AttributeError, KeyError):
                         pass
 
                     tracks.append(t)
@@ -524,7 +562,7 @@ class SpotifyClient:
                         "name": result["album"]["name"],
                         "url": result["album"]["external_urls"]["spotify"],
                     }
-            except AttributeError, KeyError:
+            except (AttributeError, KeyError):
                 pass
 
             return [t]
@@ -547,7 +585,7 @@ class SpotifyClient:
 
             try:
                 thumb = result["tracks"][0]["album"]["images"][0]["url"]
-            except KeyError, IndexError, TypeError:
+            except (KeyError, IndexError, TypeError):
                 thumb = ""
 
             if result["tracks"] is None:
@@ -588,7 +626,7 @@ class SpotifyClient:
                 try:
                     if result["name"] != track["name"] or result["total_tracks"] > 1:
                         t.info["extra"]["album"] = {"name": result["name"], "url": result["external_urls"]["spotify"]}
-                except AttributeError, KeyError:
+                except (AttributeError, KeyError):
                     pass
 
                 return [t]
@@ -647,7 +685,7 @@ class SpotifyClient:
 
             try:
                 thumb = t["album"]["images"][0]["url"]
-            except IndexError, KeyError:
+            except (IndexError, KeyError):
                 thumb = ""
 
             trackinfo = {
@@ -679,7 +717,7 @@ class SpotifyClient:
                         "name": t["album"]["name"],
                         "url": t["album"]["external_urls"]["spotify"],
                     }
-            except AttributeError, KeyError:
+            except (AttributeError, KeyError):
                 pass
 
             if t["artists"][0]["name"]:
