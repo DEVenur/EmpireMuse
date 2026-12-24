@@ -36,6 +36,7 @@ FLOWS = ("git", "docker")
 STATUSES = ("applying", "pending", "ready", "rolled_back")
 
 _SHA1 = re.compile(r"[0-9a-f]{40}")
+_MAIN_LABEL = re.compile(r"main@[0-9a-f]{12}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _COMMON_KEYS = frozenset(
     {"v", "flow", "from_version", "to_version", "bot_id", "channel_id", "requested_by", "created_at", "boots", "status"}
@@ -62,8 +63,8 @@ class PendingUpdate:
     """
 
     flow: str
-    from_version: Version
-    to_version: Version
+    from_version: Version | str
+    to_version: Version | str
     bot_id: int
     channel_id: int
     requested_by: int
@@ -117,9 +118,17 @@ def parse_pending(data: object) -> PendingUpdate | None:
     flow = data.get("flow")
     if flow not in FLOWS or set(data) - {"restore_attempts"} != _KEYS_BY_FLOW[flow]:
         return None
-    parse_from = parse_current_version if flow == "docker" else parse_version
-    from_version = parse_from(data["from_version"]) if isinstance(data["from_version"], str) else None
-    to_version = parse_version(data["to_version"]) if isinstance(data["to_version"], str) else None
+    if flow == "docker":
+        from_version = parse_current_version(data["from_version"]) if isinstance(data["from_version"], str) else None
+        to_version = parse_version(data["to_version"]) if isinstance(data["to_version"], str) else None
+    elif flow == "git" and isinstance(data["from_version"], str) and isinstance(data["to_version"], str) and (
+        _MAIN_LABEL.fullmatch(data["from_version"]) and _MAIN_LABEL.fullmatch(data["to_version"])
+    ):
+        from_version = data["from_version"]
+        to_version = data["to_version"]
+    else:
+        from_version = parse_version(data["from_version"]) if isinstance(data["from_version"], str) else None
+        to_version = parse_version(data["to_version"]) if isinstance(data["to_version"], str) else None
     created_at = data["created_at"]
     boots = data["boots"]
     attempts = data.get("restore_attempts", 0)  # ausente = 0 (pendentes gravados antes da D11)
