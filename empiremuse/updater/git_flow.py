@@ -531,7 +531,7 @@ async def _set_main_tracking(git: _Git, remote_url: str, commit: str) -> None:
         error="Não consegui configurar o destino de push para o mesmo SOURCE_REPO.",
     )
     await git(
-        "checkout", "-B", "main", "--end-of-options", commit,
+        "checkout", "-B", "main", commit,
         error="Não consegui configurar a branch main do código instalado.",
     )
     await git(
@@ -859,7 +859,7 @@ async def restore_checkout(
     git = _Git(repo, allow_protocol, runner)
     if branch_main:
         await git(
-            "checkout", "--force", "-B", "main", "--end-of-options", prev_sha,
+            "checkout", "--force", "-B", "main", prev_sha,
             error="Não consegui voltar à branch main anterior.",
         )
         # A hospedagem pode executar git pull antes do próximo boot. Sem upstream, ela não reaplica automaticamente
