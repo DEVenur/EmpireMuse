@@ -1388,6 +1388,7 @@ def test_main_rollback_disables_host_pull_of_the_failed_commit(mundo, python_fal
 
 def test_main_plan_refuses_to_discard_unpublished_local_main_commits(mundo):
     remoto, local = mundo
+    git(local, "checkout", "-q", "main")
     local_main = commit(local, {"local-only.txt": "não publicado\\n"}, "commit local não publicado")
     git(local, "checkout", "-q", "--detach", "v2.0.0")
 
