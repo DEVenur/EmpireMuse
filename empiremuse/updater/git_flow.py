@@ -297,6 +297,7 @@ async def latest_main_commit(
             return fields[0]
     raise UpdateError("A branch main não foi encontrada no repositório definido em SOURCE_REPO.")
 
+
 async def latest_official_version(
     repo_url: str = branding.SOURCE_REPO_GIT, *, allow_protocol: str = "https", runner: Runner = run_exec
 ) -> Version | None:
