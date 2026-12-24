@@ -27,7 +27,7 @@ from empiremuse.updater.docker_flow import (
     describe_exit,
     send_helper_log,
 )
-from empiremuse.updater.git_flow import UpdateError, installed_version
+from empiremuse.updater.git_flow import UpdateError, installed_main_label, installed_version
 from empiremuse.updater.proxy_client import HelperState, ProxyClient
 from empiremuse.updater.state import (
     GAVE_UP_ATTEMPTS,
@@ -48,12 +48,14 @@ COLOR_FAIL = 0xE74C3C
 COLOR_UNKNOWN = 0xF1C40F
 COLOR_INFO = 0x95A5A6
 
-VersionDetector = Callable[[PendingUpdate], Awaitable[Version | None]]
+VersionDetector = Callable[[PendingUpdate], Awaitable[Version | str | None]]
 
 
-async def detect_running_version(pending: PendingUpdate) -> Version | None:
-    """Versão que de fato subiu: a tag do clone (fluxo git)."""
+async def detect_running_version(pending: PendingUpdate) -> Version | str | None:
+    """Versão/commit que de fato subiu: tag do clone ou SHA da main."""
     if pending.flow == "git":
+        if isinstance(pending.to_version, str) and pending.to_version.startswith("main@"):
+            return await installed_main_label(paths.PROJECT_DIR)
         return await installed_version(paths.PROJECT_DIR)
     return None
 
@@ -65,13 +67,20 @@ def _read_text(path: Path) -> str:
         return ""
 
 
-def build_notice(pending: PendingUpdate, running: Version | None, changelog: str) -> disnake.Embed:
+def build_notice(
+    pending: PendingUpdate, running: Version | str | None, changelog: str, *, repo_url: str = branding.REPO_URL
+) -> disnake.Embed:
     """Embed do resultado, decidido pela versão que de fato subiu (``running``), não só pelo estado gravado.
 
     ``running == from`` → voltou; ``running == to`` com o pendente ainda ``pending`` → sucesso; qualquer outra combinação
     (inclusive ``rolled_back`` cuja reversão não se confirmou) → resultado incerto.
     """
-    link = f"{branding.REPO_URL}/blob/v{pending.to_version}/CHANGELOG.md"
+    is_main = isinstance(pending.to_version, str) and pending.to_version.startswith("main@")
+    link = (
+        f"{repo_url}/commit/{pending.target_commit}"
+        if is_main
+        else f"{branding.REPO_URL}/blob/v{pending.to_version}/CHANGELOG.md"
+    )
     if pending.status == "rolled_back" and pending.restore_attempts >= GAVE_UP_ATTEMPTS:
         # O boot_guard desistiu depois de várias tentativas: o HEAD pode até estar na versão anterior com a árvore mista.
         text = (
@@ -90,7 +99,8 @@ def build_notice(pending: PendingUpdate, running: Version | None, changelog: str
         text = f"✅ **Atualizado de {pending.from_version} para {pending.to_version}.**"
         if changelog:
             text += f"\n\n{changelog}"
-        return disnake.Embed(description=f"{text}\n\n[Histórico completo]({link})", colour=COLOR_OK)
+        history_label = "Commit aplicado" if is_main else "Histórico completo"
+        return disnake.Embed(description=f"{text}\n\n[{history_label}]({link})", colour=COLOR_OK)
     if pending.status == "rolled_back":
         text = (
             f"❔ **A atualização para {pending.to_version} falhou e tentei voltar para a versão {pending.from_version}, "
@@ -166,10 +176,15 @@ async def deliver_update_notice(
     clear_pending(runtime_dir)  # uma única entrega, mesmo que o envio falhe
     running = await detect_version(pending)
     changelog = ""
-    if running == pending.to_version and pending.status in ("pending", "ready"):
+    if (
+        isinstance(pending.to_version, Version)
+        and running == pending.to_version
+        and pending.status in ("pending", "ready")
+    ):
         text = await asyncio.get_running_loop().run_in_executor(None, _read_text, paths.PROJECT_DIR / "CHANGELOG.md")
         changelog = changelog_sections(text, pending.from_version, pending.to_version, CHANGELOG_MAX_CHARS)
-    await _send(bot, pending, build_notice(pending, running, changelog))
+    repo_url = str(pool.config.get("SOURCE_REPO") or branding.REPO_URL).removesuffix(".git").rstrip("/")
+    await _send(bot, pending, build_notice(pending, running, changelog, repo_url=repo_url))
 
 
 async def _wait_for_helper(
