@@ -527,6 +527,10 @@ async def _set_main_tracking(git: _Git, remote_url: str, commit: str) -> None:
             error="Não consegui configurar SOURCE_REPO como origem do clone.",
         )
     await git(
+        "remote", "set-url", "--push", "origin", remote_url,
+        error="Não consegui configurar o destino de push para o mesmo SOURCE_REPO.",
+    )
+    await git(
         "checkout", "-B", "main", "--end-of-options", commit,
         error="Não consegui configurar a branch main do código instalado.",
     )
