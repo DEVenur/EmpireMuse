@@ -269,7 +269,7 @@ async def latest_main_commit(
     from empiremuse.rules.git_remote import sanitized_repo_url
 
     web_url = sanitized_repo_url(repo_url, "")
-    if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
+    if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
         raise UpdateError("SOURCE_REPO inválido: informe a URL HTTPS de um repositório do GitHub.")
     remote_url = f"{web_url}.git"
     command = git_command(
