@@ -98,7 +98,7 @@ O bot só oferece versões com GitHub Release imutável e o auxiliar puxa **por 
 
 O `update` consulta o último commit de `refs/heads/main` no repositório configurado em `SOURCE_REPO`; não depende de Releases nem de tags. A atualização só é aceita quando o commit remoto é descendente do HEAD instalado. O Git roda sem shell, com ambiente mínimo, timeout e validação da URL. Antes de trocar o código, o fluxo confere a árvore rastreada, `requires-python`, `build-constraints.txt` e conflitos com arquivos locais; depois instala as dependências com hashes e executa os testes de fumaça. Se algo falhar, volta ao commit anterior e reinstala o lock anterior. Ao aplicar, o bot **sai com o código 75**, e o supervisor o reinicia.
 
-Na aplicação, `SOURCE_REPO` passa a ser o `origin` do clone e a branch local `main` passa a acompanhar `origin/main`. Assim, um `git pull` simples executado pela hospedagem na inicialização continua buscando o mesmo fork e a mesma branch, em vez de ficar em detached HEAD ou voltar ao upstream.
+Na aplicação, `SOURCE_REPO` passa a ser o `origin` do clone e a branch local `main` passa a acompanhar `origin/main`. Isso é configurado tanto quando há um commit novo aplicado quanto quando o clone já está atualizado. Assim, um `git pull` simples executado pela hospedagem na inicialização continua buscando o mesmo fork e a mesma branch, em vez de ficar em detached HEAD ou voltar ao upstream. Em hospedagens com `AUTO_UPDATE=1`, como a Altare, o pull da inicialização passa a acompanhar o fork a partir da próxima inicialização depois dessa configuração.
 
 Sem supervisor (`INVOCATION_ID` ausente, ou seja, sem systemd), o bot avisa na confirmação que vai parar e precisa ser iniciado à mão. Exemplo de unit (ajuste usuário e caminhos):
 
