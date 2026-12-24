@@ -864,7 +864,14 @@ async def restore_checkout(
         )
         # A hospedagem pode executar git pull antes do próximo boot. Sem upstream, ela não reaplica automaticamente
         # o commit que acabou de falhar; o dono pode tentar novamente depois de corrigir/publicar outro commit.
-        await git("branch", "--unset-upstream", "main")
+        upstream = await git("config", "--get", "branch.main.remote")
+        if upstream.returncode == 0:
+            await git(
+                "branch", "--unset-upstream", "main",
+                error="Não consegui desativar o pull automático do commit que falhou.",
+            )
+        elif upstream.returncode != 1:
+            raise UpdateError("Não consegui conferir o upstream da branch main durante o rollback.")
     else:
         await git(
             "checkout", "--force", "--detach", "--end-of-options", prev_sha,
