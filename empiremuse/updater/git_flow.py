@@ -322,7 +322,7 @@ def fetch_remote_changelog(tag: str, *, timeout: float = 10) -> str:
             if not response.geturl().startswith(RAW_BASE):
                 return ""
             return response.read(MAX_CHANGELOG_BYTES).decode("utf-8", errors="replace")
-    except OSError, ValueError, http.client.HTTPException:
+    except (OSError, ValueError, http.client.HTTPException):
         return ""
 
 
@@ -344,7 +344,7 @@ def _python_supported(pyproject: str) -> bool:
             return True
         current = ".".join(str(part) for part in sys.version_info[:3])
         return SpecifierSet(requires).contains(current, prereleases=True)
-    except tomllib.TOMLDecodeError, InvalidSpecifier, TypeError, AttributeError:
+    except (tomllib.TOMLDecodeError, InvalidSpecifier, TypeError, AttributeError):
         raise UpdateError("Não consegui ler o `requires-python` da versão nova; a atualização foi recusada.") from None
 
 
