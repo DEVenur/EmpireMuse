@@ -51,9 +51,6 @@ NO_REQUEST_PAYLOAD_LOG_ARG = "-Dlogging.request.includePayload=false"
 NO_REQUEST_QUERY_LOG_ARG = "-Dlogging.request.includeQueryString=false"
 # Este logger repete em INFO o identificador de cada carregamento; as falhas seguem em ERROR.
 NO_LOADED_ID_LOG_ARG = "-Dlogging.level.lavalink.server.player.AudioLoaderRestHandler=WARN"
-PLUGINS_OVERRIDE_RELATIVE = ".lavalink/plugins-override.yml"
-PLUGINS_OVERRIDE_CONTENT = "lavalink:\n  plugins: []\n"  # constante: sem hash, é regravada se divergir
-
 
 def new_local_password() -> str:
     """Uma senha aleatória para o nó LOCAL, já no redator do log. O ``BotPool`` guarda UMA por processo, só em memória: o nó, a
@@ -261,16 +258,6 @@ def _prepare_yml(directory: str) -> None:
     download_verified(branding.LAVALINK_APPLICATION_YML_URL, path, branding.LAVALINK_APPLICATION_YML_SHA256)
 
 
-def _remove_unlisted_plugins(plugins_dir: str) -> None:
-    """Todo .jar em plugins/ é carregado pelo Lavalink: a cada preparo online, só os plugins oficiais permanecem."""
-    if not os.path.isdir(plugins_dir):
-        return
-    for entry in os.listdir(plugins_dir):
-        if entry.endswith(".jar") and entry not in branding.LAVALINK_PLUGIN_SHA256:
-            with suppress(OSError):
-                os.remove(os.path.join(plugins_dir, entry))
-
-
 def _prepare_plugins(directory: str) -> None:
     plugins_dir = os.path.join(directory, PLUGINS_DIR)
     os.makedirs(plugins_dir, exist_ok=True)
@@ -311,10 +298,31 @@ def _verify_preinstalled(path: str, sha256: str) -> None:
         )
 
 
+def _verify_preinstalled_application_yml(path: str) -> None:
+    """Exige application.yml legível, mas aceita configuração personalizada também no modo offline."""
+    name = os.path.basename(path)
+    if not os.path.isfile(path):
+        raise LavalinkDownloadError(
+            f"LAVALINK_OFFLINE=true: o arquivo {name} não foi encontrado em {os.path.dirname(path)}; "
+            "nada é baixado no modo offline."
+        )
+    try:
+        current = file_sha256(path)
+    except OSError as e:
+        raise LavalinkDownloadError(f"LAVALINK_OFFLINE=true: não foi possível ler {name}: {type(e).__name__}") from e
+
+    known_hashes = {
+        branding.LAVALINK_APPLICATION_YML_SHA256.lower(),
+        *(value.lower() for value in branding.LAVALINK_APPLICATION_YML_KNOWN_SHA256),
+    }
+    if current not in known_hashes:
+        logger.info("LAVALINK_OFFLINE=true: application.yml personalizado aceito sem substituição.")
+
+
 def _verify_preinstalled_files(directory: str, url: Optional[str], configured_sha256: Optional[str]) -> None:
-    """Modo offline: zero download e zero escrita; a pasta (talvez somente leitura) só é lida e verificada."""
+    """Modo offline: zero download e zero escrita; arquivos são apenas lidos e verificados."""
     _verify_preinstalled(os.path.join(directory, "Lavalink.jar"), _offline_jar_sha256(url, configured_sha256))
-    _verify_preinstalled(os.path.join(directory, "application.yml"), branding.LAVALINK_APPLICATION_YML_SHA256)
+    _verify_preinstalled_application_yml(os.path.join(directory, "application.yml"))
     for name, sha256 in branding.LAVALINK_PLUGIN_SHA256.items():
         _verify_preinstalled(os.path.join(directory, PLUGINS_DIR, name), sha256)
 
@@ -341,9 +349,8 @@ def prepare_lavalink_files(
     jar_path = os.path.join(directory, "Lavalink.jar")
     if not _matches(jar_path, jar_sha256):
         download_verified(url, jar_path, jar_sha256)
-    # A cada preparo, e não só quando o Lavalink.jar é renovado: um plugin que saiu da lista (ex.: o lavalink-2.6.1.jar)
-    # continua em plugins/ se o jar do servidor não mudou entre duas versões.
-    _remove_unlisted_plugins(os.path.join(directory, PLUGINS_DIR))
+    # Plugins adicionais e JARs instalados pelo usuário são preservados. O Lavalink resolve as dependências
+    # declaradas em lavalink.plugins no application.yml efetivamente carregado.
     _prepare_yml(directory)
     _prepare_plugins(directory)
 
@@ -647,42 +654,6 @@ def _install_jdk(tmp_dir: str, jdk_platform: str, arch: str) -> str:
     return _install_jdk_linux(tmp_dir, jdk_platform, arch)
 
 
-def _has_override_content(path: str) -> bool:
-    """Ausente, ilegível ou divergente => False (o arquivo é então regravado)."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read() == PLUGINS_OVERRIDE_CONTENT
-    except OSError, UnicodeDecodeError:
-        return False
-
-
-def _ensure_plugins_override() -> str:
-    """Grava (de forma atômica, só se divergir) o YAML que zera ``lavalink.plugins`` e devolve o caminho absoluto.
-
-    O Lavalink consulta o Maven a cada partida por plugin com ``dependency`` no application.yml (que tem SHA-256 fixo e
-    não pode mudar); sem rede isso é fatal. Os jars continuam vindo de ``plugins/``, verificados por SHA-256.
-    Fica sempre em RUNTIME_DIR (volume gravável), nunca em LAVALINK_HOME.
-    """
-    path = os.path.abspath(paths.RUNTIME_DIR / PLUGINS_OVERRIDE_RELATIVE)
-    if _has_override_content(path):
-        return path
-
-    temp_path = f"{path}.tmp"
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(temp_path, "w", encoding="utf-8") as f:
-            f.write(PLUGINS_OVERRIDE_CONTENT)
-        os.replace(temp_path, path)
-    except OSError as e:
-        with suppress(OSError):  # limpeza do temporário: não pode mascarar o erro original
-            os.remove(temp_path)
-        raise LavalinkDownloadError(
-            f"Não foi possível gravar {os.path.basename(path)} em {os.path.dirname(path)} (RUNTIME_DIR): "
-            f"{type(e).__name__}"
-        ) from e
-    return path
-
-
 def _logging_args(home: str) -> List[str]:
     """Com LAVALINK_HOME fora de RUNTIME_DIR (talvez somente leitura) os logs do Lavalink vão para o volume gravável.
 
@@ -707,7 +678,7 @@ def _java_command(
     """Linha de comando do Java como lista: o caminho do Java (mesmo com espaços) é sempre UM argumento.
 
     Toda opção da JVM vem antes de ``-jar Lavalink.jar``, nesta ordem: processadores, -Xmx, -Xms, GC, flags de acesso, tmpdir,
-    logging, log das requisições (sem corpo, query string nem o INFO de cada carregamento) e override.
+    logging e log das requisições (sem corpo, query string nem o INFO de cada carregamento).
     """
     args = [java_cmd]
 
@@ -737,10 +708,10 @@ def _java_command(
 
         args.append(f"-Djava.io.tmpdir={tempjar_dir}")
 
-    # URI (e não o caminho cru): o Spring separa os locais por vírgula e o espaço quebraria o caminho
-    override_arg = f"-Dspring.config.additional-location={Path(_ensure_plugins_override()).as_uri()}"
+    # Não passar spring.config.additional-location: o application.yml em home deve ser a fonte efetiva
+    # de configuração, inclusive a lista de plugins definida pelo operador.
     request_log_args = [NO_REQUEST_PAYLOAD_LOG_ARG, NO_REQUEST_QUERY_LOG_ARG, NO_LOADED_ID_LOG_ARG]
-    return [*args, *_logging_args(home), *request_log_args, override_arg, "-jar", "Lavalink.jar"]
+    return [*args, *_logging_args(home), *request_log_args, "-jar", "Lavalink.jar"]
 
 
 def run_lavalink(
