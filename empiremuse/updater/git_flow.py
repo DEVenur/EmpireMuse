@@ -259,6 +259,44 @@ async def _current_version(git: _Git) -> Version:
     raise UpdateError("Não consegui descobrir a versão atual: este clone não está em nenhuma tag `vX.Y.Z`.")
 
 
+async def latest_main_commit(
+    repo_url: str,
+    *,
+    allow_protocol: str = "https",
+    runner: Runner = run_exec,
+) -> str:
+    """SHA do último commit de main no repositório GitHub configurado, sem exigir clone local."""
+    from empiremuse.rules.git_remote import sanitized_repo_url
+
+    web_url = sanitized_repo_url(repo_url, "")
+    if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
+        raise UpdateError("SOURCE_REPO inválido: informe a URL HTTPS de um repositório do GitHub.")
+    remote_url = f"{web_url}.git"
+    command = git_command(
+        None,
+        allow_protocol,
+        "ls-remote",
+        "--heads",
+        "--end-of-options",
+        remote_url,
+        "refs/heads/main",
+    )
+    result = await runner(
+        *command,
+        cwd=None,
+        env=git_env(os.environ),
+        timeout=GIT_NETWORK_TIMEOUT,
+        max_output=MAX_CHANGELOG_BYTES,
+    )
+    if result.returncode != 0:
+        logger.warning("update: consulta da main em SOURCE_REPO falhou: %s", result.output)
+        raise UpdateError("Não consegui consultar a branch main do repositório definido em SOURCE_REPO.")
+    for line in result.output.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1] == "refs/heads/main" and _SHA1.fullmatch(fields[0]):
+            return fields[0]
+    raise UpdateError("A branch main não foi encontrada no repositório definido em SOURCE_REPO.")
+
 async def latest_official_version(
     repo_url: str = branding.SOURCE_REPO_GIT, *, allow_protocol: str = "https", runner: Runner = run_exec
 ) -> Version | None:
