@@ -80,7 +80,14 @@ def run(
         if pending.prev_sha is None or pending.target_commit is None:
             raise UpdateError("sem commit anterior")
         asyncio.run(
-            restore_checkout(Path(repo_dir), pending.prev_sha, pending.target_commit, python=python, runner=runner)
+            restore_checkout(
+                Path(repo_dir),
+                pending.prev_sha,
+                pending.target_commit,
+                python=python,
+                runner=runner,
+                branch_main=isinstance(pending.from_version, str) and pending.from_version.startswith("main@"),
+            )
         )
     except Exception as failure:
         # O pendente fica como está (applying/pending): o próximo boot tenta de novo, sem carregar um rolled_back falso.
