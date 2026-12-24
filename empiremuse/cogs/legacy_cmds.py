@@ -770,7 +770,7 @@ class Owner(commands.Cog):
             await configure_main_tracking(
                 paths.PROJECT_DIR, source_repo, runner=self._update_runner()
             )
-            return False, await self._reply_update(ctx, "✅ **Você já está na versão mais recente da main configurada.**")
+            return False, await self._reply_update(ctx, "✅ **Você já está na versão mais recente da main configurada.**\n\nA origem Git e o acompanhamento de `main` foram configurados para as próximas inicializações.")
         self.log_owner_command(ctx, "update", f"{MODE_GIT} {plan.current}->{plan.target}")
 
         channel_id = getattr(getattr(ctx, "channel", None), "id", None) or ctx.channel_id
