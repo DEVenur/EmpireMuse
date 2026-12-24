@@ -635,8 +635,8 @@ class Owner(commands.Cog):
             except UpdateError as error:
                 self.log_owner_command(ctx, "update", f"{mode} consulta-main-falhou")
                 text = (
-                    "**Não consegui consultar a branch main configurada.**\\n\\n"
-                    f"{error}\\nConfira a URL definida em SOURCE_REPO."
+                    "**Não consegui consultar a branch main configurada.**\n\n"
+                    f"{error}\nConfira a URL definida em SOURCE_REPO."
                 )
                 return await self._reply_update(ctx, text)
 
@@ -644,12 +644,12 @@ class Owner(commands.Cog):
             self.log_owner_command(ctx, "update", f"{mode} main@{latest_commit[:12]}")
             title = f"📌 **Último commit publicado na main: {latest_commit[:7]}**"
             details = (
-                f"Repositório: {md_link(repo_url, repo_url, code=False)}\\n"
-                f"Commit: {md_link(latest_commit[:12], f'{repo_url}/commit/{latest_commit}', code=False)}\\n"
+                f"Repositório: {md_link(repo_url, repo_url, code=False)}\n"
+                f"Commit: {md_link(latest_commit[:12], f'{repo_url}/commit/{latest_commit}', code=False)}\n"
                 f"Branch: {md_link('main', f'{repo_url}/tree/main', code=False)}"
             )
             action = "Esta instalação não possui clone Git para aplicar o commit automaticamente. Para usar esse código, reimplante a aplicação pela hospedagem apontando para a branch main deste repositório."
-            return await self._reply_update(ctx, "\\n\\n".join((title, details, action)))
+            return await self._reply_update(ctx, "\n\n".join((title, details, action)))
 
         latest = await self._latest_release_version()
         installed = image_version()
@@ -657,8 +657,8 @@ class Owner(commands.Cog):
         action = "Atualize pelo painel da hospedagem: este bot roda numa imagem gerenciada por ela."
         if latest is None:
             text = (
-                "**Não consegui consultar a versão disponível agora.**\\n\\n"
-                f"{action}\\n{md_link('Versões publicadas', f'{branding.REPO_URL}/releases', code=False)}"
+                "**Não consegui consultar a versão disponível agora.**\n\n"
+                f"{action}\n{md_link('Versões publicadas', f'{branding.REPO_URL}/releases', code=False)}"
             )
             return await self._reply_update(ctx, text)
         if installed is not None and latest <= installed:
@@ -671,8 +671,8 @@ class Owner(commands.Cog):
         notes = changelog_sections(raw, installed or Version(0, 0, 0), latest, MANUAL_CHANGELOG_CHARS)
         link = f"{branding.REPO_URL}/blob/v{latest}/CHANGELOG.md"
         title = f"🆕 **Versão disponível: {latest}**" + (f" (instalada: {installed})" if installed else "")
-        parts = [title, notes, f"{action}\\n{md_link('CHANGELOG completo', link, code=False)}"]
-        return await self._reply_update(ctx, "\\n\\n".join(part for part in parts if part))
+        parts = [title, notes, f"{action}\n{md_link('CHANGELOG completo', link, code=False)}"]
+        return await self._reply_update(ctx, "\n\n".join(part for part in parts if part))
     async def _latest_release_version(self) -> Optional[Version]:
         """Maior versão publicada nas releases do GitHub (elegíveis); ``None`` se a consulta falhar ou não houver release."""
         try:
