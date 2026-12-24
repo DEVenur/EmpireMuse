@@ -1310,6 +1310,7 @@ def test_main_apply_keeps_main_tracking_source_repo_for_host_startup_pull(mundo,
     assert git(local, "branch", "--show-current") == "main"
     assert git(local, "remote", "get-url", "origin") == url(remoto)
     assert git(local, "rev-parse", "--abbrev-ref", "main@{upstream}") == "origin/main"
+    assert git(local, "config", "--get", "remote.origin.fetch") == "+refs/heads/*:refs/remotes/origin/*"
     assert pending.from_version == plan.current
     assert pending.to_version == plan.target
 
