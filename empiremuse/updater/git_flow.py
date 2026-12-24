@@ -495,6 +495,63 @@ async def plan_main_update(
     return MainGitPlan(current_label, target_label, target_commit, prev_sha, summary, remote_url)
 
 
+async def _set_main_tracking(git: _Git, remote_url: str, commit: str) -> None:
+    """Fixa SOURCE_REPO como origin e deixa main apontando para o commit validado, com upstream origin/main."""
+    origin = await git("remote", "get-url", "origin")
+    if origin.returncode == 0:
+        await git(
+            "remote", "set-url", "origin", remote_url,
+            error="Não consegui configurar SOURCE_REPO como origem do clone.",
+        )
+    else:
+        await git(
+            "remote", "add", "origin", remote_url,
+            error="Não consegui configurar SOURCE_REPO como origem do clone.",
+        )
+    await git(
+        "checkout", "-B", "main", "--end-of-options", commit,
+        error="Não consegui configurar a branch main do código instalado.",
+    )
+    await git(
+        "branch", "--set-upstream-to=origin/main", "main",
+        error="Não consegui configurar a branch main para acompanhar SOURCE_REPO.",
+    )
+
+
+async def configure_main_tracking(
+    repo_dir: Path,
+    repo_url: str,
+    *,
+    allow_protocol: str = "https",
+    runner: Runner = run_exec,
+) -> None:
+    """Configura origin/main mesmo quando o HEAD já está atualizado, para o git pull da hospedagem seguir SOURCE_REPO."""
+    from empiremuse.rules.git_remote import sanitized_repo_url
+
+    if allow_protocol == "file" and repo_url.startswith("file://"):
+        remote_url = repo_url
+    else:
+        web_url = sanitized_repo_url(repo_url, "")
+        if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
+            raise UpdateError("SOURCE_REPO inválido: informe a URL HTTPS de um repositório do GitHub.")
+        remote_url = f"{web_url}.git"
+
+    repo_dir = Path(repo_dir)
+    git = _Git(repo_dir, allow_protocol, runner)
+    await _require_clean_tree(git, repo_dir)
+    await git(
+        "fetch", "--no-tags", "--end-of-options", remote_url,
+        "+refs/heads/main:refs/remotes/origin/main",
+        error="Não consegui baixar a branch main do repositório definido em SOURCE_REPO.",
+        timeout=GIT_NETWORK_TIMEOUT,
+    )
+    target = await git.sha("refs/remotes/origin/main", error="A branch main não foi encontrada em SOURCE_REPO.")
+    current = await git.sha("HEAD", error="Não consegui ler o commit atual do clone.")
+    if target != current:
+        raise UpdateError("A branch main recebeu commits novos durante a consulta; execute Atualizar novamente.")
+    await _set_main_tracking(git, remote_url, current)
+
+
 async def plan_git_update(
     repo_dir: Path,
     repo_url: str = branding.SOURCE_REPO_GIT,
@@ -825,25 +882,7 @@ async def apply_git_update(
     write_pending(runtime_dir, applying)  # fora do try: se a escrita falhar, nenhum git roda e a árvore fica intacta
     try:
         if isinstance(plan, MainGitPlan):
-            origin = await git("remote", "get-url", "origin")
-            if origin.returncode == 0:
-                await git(
-                    "remote", "set-url", "origin", plan.remote_url,
-                    error="Não consegui configurar SOURCE_REPO como origem do clone.",
-                )
-            else:
-                await git(
-                    "remote", "add", "origin", plan.remote_url,
-                    error="Não consegui configurar SOURCE_REPO como origem do clone.",
-                )
-            await git(
-                "checkout", "-B", "main", "--end-of-options", plan.target_commit,
-                error="Não consegui trocar para a branch main do código novo.",
-            )
-            await git(
-                "branch", "--set-upstream-to=origin/main", "main",
-                error="Não consegui configurar a branch main para acompanhar SOURCE_REPO.",
-            )
+            await _set_main_tracking(git, plan.remote_url, plan.target_commit)
         else:
             await git(
                 "checkout", "--detach", "--end-of-options", plan.target_commit,
