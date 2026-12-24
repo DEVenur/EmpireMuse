@@ -12,10 +12,10 @@ O modo é detectado na subida:
 | :--- | :--- | :--- |
 | `docker` | `UPDATE_PROXY_SOCKET` configurado (seção 2) | Troca a imagem do bot sozinho, pelo auxiliar do proxy |
 | `panel` | Imagem Docker sem o proxy | Mostra a versão disponível e manda atualizar pelo painel da hospedagem |
-| `git` | Clone git (`.git` na pasta do projeto) | Atualiza por tag anotada e reinicia (seção 4) |
+| `git` | Clone git (`.git` na pasta do projeto) | Atualiza para o último commit de `main` em `SOURCE_REPO`, configura `origin` e o tracking de `main`, instala dependências e reinicia (seção 4) |
 | `manual` | Código solto, sem clone | Mostra a versão disponível e manda reimplantar |
 
-Nos modos `panel` e `manual`, se a consulta da versão falhar, o bot responde "Não consegui consultar a versão disponível agora." com a ação do modo e o link das versões publicadas. Discloud, Pterodactyl e o `deploy/docker-compose.yml` base não têm o proxy: caem em `panel` ou `manual`.
+Nos modos `panel` e `manual`, se a consulta da versão falhar, o bot responde com a ação do modo e o link de referência. No modo `manual`, a referência é o último commit de `main` em `SOURCE_REPO`; no modo `panel`, continua sendo a release da imagem. Discloud, Pterodactyl e o `deploy/docker-compose.yml` base não têm o proxy: caem em `panel` ou `manual`.
 
 ---
 
@@ -96,7 +96,9 @@ O bot só oferece versões com GitHub Release imutável e o auxiliar puxa **por 
 
 ## 4. Modo Git (clone, fora do Docker)
 
-O `update` aceita só tags anotadas `vX.Y.Z` mais novas que a versão atual e contidas na `main`, do repositório oficial. Roda `git` sem shell, instala as dependências com hashes e faz um teste de importação. Se algo falhar, volta ao commit anterior e reinstala o lock anterior. Ao aplicar, o bot **sai com o código 75**, e o supervisor o reinicia.
+O `update` consulta o último commit de `refs/heads/main` no repositório configurado em `SOURCE_REPO`; não depende de Releases nem de tags. A atualização só é aceita quando o commit remoto é descendente do HEAD instalado. O Git roda sem shell, com ambiente mínimo, timeout e validação da URL. Antes de trocar o código, o fluxo confere a árvore rastreada, `requires-python`, `build-constraints.txt` e conflitos com arquivos locais; depois instala as dependências com hashes e executa os testes de fumaça. Se algo falhar, volta ao commit anterior e reinstala o lock anterior. Ao aplicar, o bot **sai com o código 75**, e o supervisor o reinicia.
+
+Na aplicação, `SOURCE_REPO` passa a ser o `origin` do clone e a branch local `main` passa a acompanhar `origin/main`. Assim, um `git pull` simples executado pela hospedagem na inicialização continua buscando o mesmo fork e a mesma branch, em vez de ficar em detached HEAD ou voltar ao upstream.
 
 Sem supervisor (`INVOCATION_ID` ausente, ou seja, sem systemd), o bot avisa na confirmação que vai parar e precisa ser iniciado à mão. Exemplo de unit (ajuste usuário e caminhos):
 
