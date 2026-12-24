@@ -101,25 +101,54 @@ class TestKI24JavaHome:
         )
 
 
-# ============================================================================ override do Spring como URI
+# ============================================================================ application.yml personalizado e plugins do operador
 
 
-class TestOverrideComoUri:
-    @pytest.fixture
-    def runtime_dificil(self, monkeypatch, tmp_path) -> Path:
-        """RUNTIME_DIR com espaço e vírgula: o Spring separa os locais por vírgula e o espaço quebra o caminho cru."""
-        return preparar_runtime(monkeypatch, tmp_path, nome="dir com espaco, e virgula")
+class TestConfiguracaoPersonalizadaDoLavalink:
+    @pytest.mark.regression
+    def test_a_linha_de_comando_nao_injeta_uma_lista_de_plugins_vazia(self, runtime):
+        command = linha_de_comando()
 
-    @staticmethod
-    def _argumento(args: list[str]) -> str:
-        return next(a for a in args if a.startswith(OVERRIDE_ARG))
+        assert not any(arg.startswith("-Dspring.config.additional-location=") for arg in command)
+        assert not (paths.RUNTIME_DIR / ".lavalink" / "plugins-override.yml").exists()
 
-    def test_o_uri_decodifica_de_volta_para_o_arquivo_que_existe(self, runtime_dificil):
-        """GUARDA: o valor decodificado aponta para o arquivo real (vale hoje com o caminho cru e tem de valer com o URI)."""
-        valor = self._argumento(linha_de_comando()).removeprefix(OVERRIDE_ARG)
+    @pytest.mark.regression
+    def test_application_yml_personalizado_e_preservado_no_preparo_online(self, runtime, monkeypatch):
+        config = paths.RUNTIME_DIR / "application.yml"
+        personalizado = 'lavalink:\n  plugins:\n    - dependency: "com.exemplo:plugin:1.0.0"\n'
+        config.write_text(personalizado, encoding="utf-8")
 
-        decodificado = Path(unquote(urlparse(valor).path))
+        def nao_baixar(*args, **kwargs):
+            raise AssertionError("o YAML personalizado não deve ser substituído")
 
-        assert urlparse(valor).scheme == "file"
-        assert decodificado == paths.RUNTIME_DIR / ".lavalink" / "plugins-override.yml"
-        assert decodificado.read_text(encoding="utf-8") == OVERRIDE_CONTEUDO
+        monkeypatch.setattr(ll, "download_verified", nao_baixar)
+        ll._prepare_yml(str(paths.RUNTIME_DIR))
+        assert config.read_text(encoding="utf-8") == personalizado
+
+    @pytest.mark.regression
+    def test_application_yml_personalizado_e_aceito_no_modo_offline(self, runtime):
+        config = paths.RUNTIME_DIR / "application.yml"
+        personalizado = 'lavalink:\n  plugins:\n    - dependency: "com.exemplo:plugin:1.0.0"\n'
+        config.write_text(personalizado, encoding="utf-8")
+
+        ll._verify_preinstalled_application_yml(str(config))
+
+        assert config.read_text(encoding="utf-8") == personalizado
+
+    @pytest.mark.regression
+    def test_jar_de_plugin_adicional_nao_e_removido(self, runtime, monkeypatch):
+        plugin_dir = paths.RUNTIME_DIR / ll.PLUGINS_DIR
+        plugin_dir.mkdir()
+        custom_jar = plugin_dir / "plugin-personalizado.jar"
+        custom_jar.write_bytes(b"plugin customizado")
+        (paths.RUNTIME_DIR / "Lavalink.jar").write_bytes(b"lavalink")
+        (paths.RUNTIME_DIR / "application.yml").write_text(
+            'lavalink:\n  plugins:\n    - dependency: "com.exemplo:plugin:1.0.0"\n',
+            encoding="utf-8",
+        )
+
+        monkeypatch.setattr(ll, "_matches", lambda path, sha: True)
+        monkeypatch.setattr(ll, "_prepare_plugins", lambda directory: None)
+        ll.prepare_lavalink_files(str(paths.RUNTIME_DIR))
+
+        assert custom_jar.read_bytes() == b"plugin customizado"
