@@ -110,6 +110,7 @@ class MainGitPlan:
     target_commit: str
     prev_sha: str
     changelog: str
+    remote_url: str
 
 
 def _base_env(base: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:
@@ -461,11 +462,11 @@ async def plan_main_update(
         "--no-tags",
         "--end-of-options",
         remote_url,
-        f"+refs/heads/main:{SOURCE_MAIN_REF}",
+        f"+refs/heads/main:refs/remotes/origin/main",
         error="Não consegui baixar a branch main do repositório definido em SOURCE_REPO.",
         timeout=GIT_NETWORK_TIMEOUT,
     )
-    target_commit = await git.sha(SOURCE_MAIN_REF, error="A branch main não foi encontrada em SOURCE_REPO.")
+    target_commit = await git.sha("refs/remotes/origin/main", error="A branch main não foi encontrada em SOURCE_REPO.")
     prev_sha = await git.sha("HEAD", error="Não consegui ler o commit atual do clone.")
     if target_commit == prev_sha:
         return None
@@ -492,7 +493,7 @@ async def plan_main_update(
         error="Não consegui ler os commits novos da branch main.", max_output=CHANGELOG_MAX_CHARS
     )
     summary = "\n".join(f"• {_printable(line)}" for line in log.output.splitlines() if line.strip())
-    return MainGitPlan(current_label, target_label, target_commit, prev_sha, summary)
+    return MainGitPlan(current_label, target_label, target_commit, prev_sha, summary, remote_url)
 
 
 async def plan_git_update(
@@ -773,7 +774,8 @@ async def restore_checkout(
     _remove_stale_index_lock(repo)
     git = _Git(repo, allow_protocol, runner)
     await git(
-        "checkout", "--force", "--detach", "--end-of-options", prev_sha, error="Não consegui voltar ao commit anterior."
+        "checkout", "--force", "-B", "main", "--end-of-options", prev_sha,
+        error="Não consegui voltar ao commit anterior."
     )
     await _remove_target_additions(git, repo, await _added_paths(git, prev_sha, target_commit), target_commit)
     if await _same_install_inputs(git, prev_sha, target_commit):
@@ -823,13 +825,31 @@ async def apply_git_update(
     await _require_constraints_in_target(git, plan.target_commit)
     write_pending(runtime_dir, applying)  # fora do try: se a escrita falhar, nenhum git roda e a árvore fica intacta
     try:
-        await git(
-            "checkout",
-            "--detach",
-            "--end-of-options",
-            plan.target_commit,
-            error="Não consegui trocar para o código novo.",
-        )
+        if isinstance(plan, MainGitPlan):
+            origin = await git("remote", "get-url", "origin")
+            if origin.returncode == 0:
+                await git(
+                    "remote", "set-url", "origin", plan.remote_url,
+                    error="Não consegui configurar SOURCE_REPO como origem do clone.",
+                )
+            else:
+                await git(
+                    "remote", "add", "origin", plan.remote_url,
+                    error="Não consegui configurar SOURCE_REPO como origem do clone.",
+                )
+            await git(
+                "checkout", "-B", "main", "--end-of-options", plan.target_commit,
+                error="Não consegui trocar para a branch main do código novo.",
+            )
+            await git(
+                "branch", "--set-upstream-to=origin/main", "main",
+                error="Não consegui configurar a branch main para acompanhar SOURCE_REPO.",
+            )
+        else:
+            await git(
+                "checkout", "--detach", "--end-of-options", plan.target_commit,
+                error="Não consegui trocar para o código novo.",
+            )
         await _install_dependencies(runner, repo_dir, python, constraints_required=True)
         await _smoke_test(runner, repo_dir, python)
         pending = dataclasses.replace(applying, status="pending")
