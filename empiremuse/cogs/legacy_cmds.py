@@ -628,7 +628,7 @@ class Owner(commands.Cog):
     async def _describe_manual_update(self, ctx, mode: str) -> Optional[str]:
         """Mostra o commit da main configurada no modo manual; o modo panel continua baseado na imagem/release."""
         if mode != MODE_PANEL:
-            source_repo = self.bot.config.get("SOURCE_REPO", branding.SOURCE_REPO_GIT)
+            source_repo = self.bot.config.get("SOURCE_REPO") or branding.SOURCE_REPO_GIT
             try:
                 latest_commit = await latest_main_commit(source_repo, runner=self._update_runner())
             except UpdateError as error:
