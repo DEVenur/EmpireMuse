@@ -91,14 +91,10 @@ class SpotifyClient:
     def __init__(
         self, client_id: Optional[str] = None, client_secret: Optional[str] = None, playlist_extra_page_limit: int = 0
     ):
-        if not client_id:
-            raise Exception("CLIENT_ID do spotify não informado.")
-
-        if not client_secret:
-            raise Exception("CLIENT_SECRET do spotify não informado.")
-
-        self.client_id = client_id
-        self.client_secret = client_secret
+        # O plugin Lavalink funciona sem credenciais da API oficial; elas habilitam o fallback.
+        self.client_id = client_id or None
+        self.client_secret = client_secret or None
+        self.api_available = bool(self.client_id and self.client_secret)
         self.base_url = "https://api.spotify.com/v1"
         self.spotify_cache = {}
         self.clock: Callable[[], float] = time.monotonic  # injetável nos testes
@@ -148,7 +144,7 @@ class SpotifyClient:
                             "**Não foi possível autenticar no Spotify: o acesso foi recusado mesmo após renovar o "
                             "token (confira SPOTIFY_CLIENT_ID e SPOTIFY_CLIENT_SECRET).**"
                         )
-                    await self.get_access_token()
+                    await self.get_access_token(force=True)
                     return await self.request(path=path, params=params, _renovado=True)
                 elif response.status == 403:
                     raise GenericError(
@@ -299,7 +295,9 @@ class SpotifyClient:
         clamped_limit = max(1, min(10, int(limit)))
         return await self.request(path="search", params={"q": query, "type": "track", "limit": clamped_limit})
 
-    async def get_access_token(self):
+    async def get_access_token(self, force: bool = False):
+        if not self.api_available:
+            raise GenericError("**A API oficial do Spotify não está configurada; configure SPOTIFY_CLIENT_ID e SPOTIFY_CLIENT_SECRET ou utilize um nó Lavalink com suporte Spotify.**")
         if self.token_refresh:
             while self.token_refresh:
                 await asyncio.sleep(1)
@@ -346,6 +344,8 @@ class SpotifyClient:
             logger.warning("Spotify: não foi possível gravar o cache do token (%s).", type(e).__name__)
 
     async def get_valid_access_token(self):
+        if not self.api_available:
+            raise GenericError("**A API oficial do Spotify não está configurada.**")
         if time.time() >= self.spotify_cache.get("expires_at", 0):
             await self.get_access_token()
 
@@ -376,6 +376,17 @@ class SpotifyClient:
         self._short_links[short] = link
         return link
 
+    async def _load_from_lavalink_plugin(self, bot: BotCore, requester: int, identifier: str):
+        """Resolve links e buscas Spotify pelos plugins instalados nos nós Lavalink."""
+        nodes = list(getattr(getattr(bot, "music", None), "nodes", {}).values())
+        for node in nodes:
+            try:
+                result = await node.get_tracks(identifier, track_cls=LavalinkTrack, playlist_cls=LavalinkPlaylist, requester=requester)
+                if result:
+                    return result
+            except Exception as exc:
+                logger.debug("Spotify: resolução Lavalink falhou no nó %s (%s).", getattr(node, "identifier", "unknown"), type(exc).__name__)
+        return None
     async def get_tracks(
         self, bot: BotCore, requester: int, query: str, search: bool = True, check_title: float = None
     ):
@@ -383,7 +394,17 @@ class SpotifyClient:
         if link is not None and link.kind not in MEDIA_KINDS:
             link = None
 
-        if link is None and not self.disabled:
+        # Prioriza SlugYZeon/LavaSrc; mantém a API oficial como fallback.
+        plugin_query = link.url if link is not None else (f"spsearch:{query}" if search and not URL_REG.match(query) else None)
+        if plugin_query:
+            plugin_result = await self._load_from_lavalink_plugin(bot, requester, plugin_query)
+            if plugin_result:
+                if link is None and check_title and isinstance(plugin_result, list):
+                    plugin_result = [track for track in plugin_result if title_matches(fuzz.token_set_ratio, (str(getattr(track, "author", "")) + " - " + str(getattr(track, "title", ""))).lower(), query.lower(), str(getattr(track, "title", "")).lower(), query.lower(), check_title)]
+                if plugin_result:
+                    return plugin_result
+
+        if link is None and not self.disabled and self.api_available:
             if URL_REG.match(query) or not search:
                 return
 
@@ -456,7 +477,7 @@ class SpotifyClient:
 
             return
 
-        if self.disabled or link is None:  # a pausa pode ter acabado desde a conferência acima
+        if self.disabled or link is None or not self.api_available:  # fallback da API indisponível
             if [n for n in bot.music.nodes.values() if "spotify" in n.info.get("sourceManagers", [])]:
                 return
 
