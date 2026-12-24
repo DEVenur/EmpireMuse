@@ -1,6 +1,6 @@
 # Atualização Automática (comando `update`)
 
-O dono atualiza o bot pelo comando `update` (prefixo ou botão "Atualizar Bot" do painel). Só o dono aciona e confirma (60 s), e só um `update` roda por vez. A confirmação mostra a versão atual e a nova, o "o que mudou" do `CHANGELOG.md` e o aviso de que o bot fica indisponível durante a troca. Quando o bot volta, ele conta o resultado no canal de origem (ou por DM, sem menções).
+O dono atualiza o bot pelo comando `update` (prefixo ou botão "Atualizar Bot" do painel). Só o dono aciona e confirma (60 s), e só um `update` roda por vez. No modo Git, a confirmação mostra os SHAs e os commits novos da `main`; no Docker, mostra a versão e as notas da release. O bot fica indisponível durante a troca e, quando volta, conta o resultado no canal de origem (ou por DM, sem menções).
 
 ---
 
