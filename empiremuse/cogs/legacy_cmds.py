@@ -33,12 +33,9 @@ from empiremuse.updater.git_flow import (
     UpdateError,
     UpdateRollbackFailed,
     apply_git_update,
-    fetch_remote_changelog,
     git_env,
-    latest_official_version,
     latest_main_commit,
     masking_runner,
-    plan_git_update,
     plan_main_update,
     run_exec,
 )
