@@ -37,6 +37,7 @@ from empiremuse.updater.git_flow import (
     latest_main_commit,
     masking_runner,
     plan_main_update,
+    configure_main_tracking,
     run_exec,
 )
 from empiremuse.updater.docker_flow import (
@@ -766,7 +767,10 @@ class Owner(commands.Cog):
         except UpdateError as error:
             raise GenericError(f"**{error}**") from error
         if plan is None:
-            return False, await self._reply_update(ctx, "✅ **Você já está na versão mais recente.**")
+            await configure_main_tracking(
+                paths.PROJECT_DIR, source_repo, runner=self._update_runner()
+            )
+            return False, await self._reply_update(ctx, "✅ **Você já está na versão mais recente da main configurada.**")
         self.log_owner_command(ctx, "update", f"{MODE_GIT} {plan.current}->{plan.target}")
 
         channel_id = getattr(getattr(ctx, "channel", None), "id", None) or ctx.channel_id
