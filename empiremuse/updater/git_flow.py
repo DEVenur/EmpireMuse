@@ -532,7 +532,7 @@ async def configure_main_tracking(
         remote_url = repo_url
     else:
         web_url = sanitized_repo_url(repo_url, "")
-        if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
+        if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
             raise UpdateError("SOURCE_REPO inválido: informe a URL HTTPS de um repositório do GitHub.")
         remote_url = f"{web_url}.git"
 
