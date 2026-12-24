@@ -760,7 +760,7 @@ class Owner(commands.Cog):
     async def _offer_git_update(self, ctx) -> tuple[bool, Optional[str]]:
         """Planeja e pede a confirmação. Devolve ``(trava_entregue, texto)``; a trava só é entregue se a janela foi enviada."""
         try:
-            source_repo = self.bot.config.get("SOURCE_REPO", branding.SOURCE_REPO_GIT)
+            source_repo = self.bot.config.get("SOURCE_REPO") or branding.SOURCE_REPO_GIT
             plan = await plan_main_update(
                 paths.PROJECT_DIR, source_repo, runner=self._update_runner()
             )
