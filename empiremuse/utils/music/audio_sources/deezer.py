@@ -11,6 +11,7 @@ from cachetools import TTLCache
 from rapidfuzz import fuzz
 
 from empiremuse.utils.music.converters import fix_characters, URL_REG
+from empiremuse.rules.title_match import title_matches
 from empiremuse.utils.music.errors import GenericError
 from empiremuse.utils.music.models import LavalinkTrack, LavalinkPlaylist
 from empiremuse.utils.music.track_encoder import encode_track
@@ -265,9 +266,14 @@ class DeezerClient:
                         f"{track.authors_string} - {track.single_title}"
                     ).lower()
 
-                    if fuzz.token_sort_ratio(
-                        url.lower(), comparison
-                    ) < check_title:
+                    if not title_matches(
+                        fuzz.token_set_ratio,
+                        comparison,
+                        url.lower(),
+                        track.single_title.lower(),
+                        url.lower(),
+                        check_title,
+                    ):
                         continue
 
                 tracks.append(track)
