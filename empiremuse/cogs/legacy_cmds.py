@@ -39,6 +39,7 @@ from empiremuse.updater.git_flow import (
     latest_main_commit,
     masking_runner,
     plan_git_update,
+    plan_main_update,
     run_exec,
 )
 from empiremuse.updater.docker_flow import (
@@ -761,7 +762,10 @@ class Owner(commands.Cog):
     async def _offer_git_update(self, ctx) -> tuple[bool, Optional[str]]:
         """Planeja e pede a confirmação. Devolve ``(trava_entregue, texto)``; a trava só é entregue se a janela foi enviada."""
         try:
-            plan = await plan_git_update(paths.PROJECT_DIR, runner=self._update_runner())
+            source_repo = self.bot.config.get("SOURCE_REPO", branding.SOURCE_REPO_GIT)
+            plan = await plan_main_update(
+                paths.PROJECT_DIR, source_repo, runner=self._update_runner()
+            )
         except UpdateError as error:
             raise GenericError(f"**{error}**") from error
         if plan is None:
