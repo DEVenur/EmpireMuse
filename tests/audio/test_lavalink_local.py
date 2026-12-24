@@ -1,17 +1,15 @@
-"""F3-2 — testes RED do Lavalink local (KI-14, KI-24 e o override do Spring como URI). Sem rede, sem Java real, sem Discord.
+"""Testes de regressão do Lavalink local (KI-14, KI-24 e configuração personalizada). Sem rede, sem Java real, sem Discord.
 
 KI-14  ``LAVALINK_CPU_CORES`` chega ao ``run_lavalink`` (o ``BotPool.start_lavalink`` não o repassava), e a linha de comando
        usa ``-Xms`` = LAVALINK_INITIAL_RAM e ``-Xmx`` = LAVALINK_RAM_LIMIT (``-Xms`` recebia o limite).
 KI-24  ``JAVA_HOME`` vira ``os.path.join(JAVA_HOME, "bin", "java")``: a concatenação de strings sem separador nunca achava o Java.
-URI    o ``-Dspring.config.additional-location`` usa o caminho como URI (``Path.as_uri()``): o Spring trata a vírgula como
-       separador de lista de locais e o espaço quebra o caminho cru; com o URI ambos funcionam.
+CUSTOM application.yml e plugins declarados pelo operador devem continuar ativos; nenhum override vazio pode substituí-los.
 
 Testes marcados GUARDA descrevem comportamento que já funciona e não pode regredir.
 """
 
 import socket
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 import pytest
 
