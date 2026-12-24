@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 EXIT_RESTART = 75
 MAIN_REF = "refs/remotes/official/main"
+SOURCE_MAIN_REF = "refs/remotes/empiremuse-source/main"
 LOCK_FILE = "requirements-lock.txt"
 BUILD_CONSTRAINTS_FILE = "build-constraints.txt"
 CHANGELOG_FILE = "CHANGELOG.md"
@@ -95,6 +96,17 @@ class GitPlan:
     current: Version
     target: Version
     tag_object_sha: str
+    target_commit: str
+    prev_sha: str
+    changelog: str
+
+
+@dataclasses.dataclass(frozen=True)
+class MainGitPlan:
+    """Atualização para o HEAD da branch main de SOURCE_REPO, identificado pelos SHAs completos."""
+
+    current: str
+    target: str
     target_commit: str
     prev_sha: str
     changelog: str
@@ -328,6 +340,15 @@ def fetch_remote_changelog(tag: str, *, timeout: float = 10) -> str:
 
 async def installed_version(repo_dir: Path, *, runner: Runner = run_exec) -> Version | None:
     """Versão do clone em ``repo_dir`` (tag no HEAD ou a mais próxima), ou ``None`` se não der para descobrir."""
+
+
+async def installed_main_label(repo_dir: Path, *, runner: Runner = run_exec) -> str | None:
+    """Identificador curto do HEAD atual, usado para confirmar o resultado de atualizações por main."""
+    try:
+        sha = await _Git(Path(repo_dir), "https", runner).sha("HEAD")
+    except UpdateError:
+        return None
+    return f"main@{sha[:12]}"
     try:
         return await _current_version(_Git(Path(repo_dir), "https", runner))
     except UpdateError:
@@ -412,6 +433,66 @@ async def _require_no_conflicting_paths(git: _Git, repo_dir: Path, prev_sha: str
         more = f" …e mais {len(conflicts) - MAX_LISTED_CONFLICTS}" if len(conflicts) > MAX_LISTED_CONFLICTS else ""
         message += f" Outros caminhos no mesmo caso: {others}{more}."
     raise UpdateError(message)
+
+
+async def plan_main_update(
+    repo_dir: Path,
+    repo_url: str,
+    *,
+    allow_protocol: str = "https",
+    runner: Runner = run_exec,
+) -> MainGitPlan | None:
+    """Planeja a atualização para o HEAD de main em SOURCE_REPO, sem tags/releases e sem alterar o checkout."""
+    from empiremuse.rules.git_remote import sanitized_repo_url
+
+    if allow_protocol == "file" and repo_url.startswith("file://"):
+        remote_url = repo_url
+    else:
+        web_url = sanitized_repo_url(repo_url, "")
+        if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", web_url):
+            raise UpdateError("SOURCE_REPO inválido: informe a URL HTTPS de um repositório do GitHub.")
+        remote_url = f"{web_url}.git"
+
+    repo_dir = Path(repo_dir)
+    git = _Git(repo_dir, allow_protocol, runner)
+    await _require_clean_tree(git, repo_dir)
+    await git(
+        "fetch",
+        "--no-tags",
+        "--end-of-options",
+        remote_url,
+        f"+refs/heads/main:{SOURCE_MAIN_REF}",
+        error="Não consegui baixar a branch main do repositório definido em SOURCE_REPO.",
+        timeout=GIT_NETWORK_TIMEOUT,
+    )
+    target_commit = await git.sha(SOURCE_MAIN_REF, error="A branch main não foi encontrada em SOURCE_REPO.")
+    prev_sha = await git.sha("HEAD", error="Não consegui ler o commit atual do clone.")
+    if target_commit == prev_sha:
+        return None
+
+    ancestor = await git("merge-base", "--is-ancestor", "--end-of-options", prev_sha, target_commit)
+    if ancestor.returncode != 0:
+        raise UpdateError(
+            "A branch main de SOURCE_REPO não é uma continuação do código instalado; atualização recusada para evitar sobrescrever divergências locais."
+        )
+
+    refused = "O commit mais recente da main não passou nas verificações; a atualização foi recusada."
+    pyproject = await git(
+        "show", "--end-of-options", f"{target_commit}:pyproject.toml", error=refused, max_output=MAX_CHANGELOG_BYTES
+    )
+    if not _python_supported(pyproject.output):
+        raise UpdateError("A branch main exige uma versão do Python maior que a deste servidor; a atualização foi recusada.")
+    await _require_constraints_in_target(git, target_commit)
+    target_label = f"main@{target_commit[:12]}"
+    current_label = f"main@{prev_sha[:12]}"
+    await _require_no_conflicting_paths(git, repo_dir, prev_sha, target_commit, target_label)
+
+    log = await git(
+        "log", "-5", "--format=%h %s", "--no-decorate", f"{prev_sha}..{target_commit}",
+        error="Não consegui ler os commits novos da branch main.", max_output=CHANGELOG_MAX_CHARS
+    )
+    summary = "\\n".join(f"• {_printable(line)}" for line in log.output.splitlines() if line.strip())
+    return MainGitPlan(current_label, target_label, target_commit, prev_sha, summary)
 
 
 async def plan_git_update(
@@ -702,7 +783,7 @@ async def restore_checkout(
 
 
 async def apply_git_update(
-    plan: GitPlan,
+    plan: GitPlan | MainGitPlan,
     request: UpdateRequest,
     repo_dir: Path,
     runtime_dir: Path,
@@ -712,7 +793,7 @@ async def apply_git_update(
     now: Callable[[], float] = time.time,
     allow_protocol: str = "https",
 ) -> PendingUpdate:
-    """Troca o código pelo commit da tag, instala o lock e testa; qualquer falha reverte e levanta ``UpdateError``.
+    """Troca o código pelo commit planejado, instala o lock e testa; qualquer falha reverte e levanta ``UpdateError``.
 
     O pendente ``applying`` (``prev_sha``, ``boots=0``) é gravado ANTES do primeiro ``checkout``: se o processo morrer ou
     a reversão falhar, a árvore meio aplicada não fica sem proteção e o ``boot_guard`` a reverte no próximo início. A
