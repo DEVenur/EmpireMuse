@@ -513,6 +513,10 @@ async def _set_main_tracking(git: _Git, remote_url: str, commit: str) -> None:
         error="Não consegui configurar a branch main do código instalado.",
     )
     await git(
+        "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*",
+        error="Não consegui configurar a busca de branches do repositório de origem.",
+    )
+    await git(
         "branch", "--set-upstream-to=origin/main", "main",
         error="Não consegui configurar a branch main para acompanhar SOURCE_REPO.",
     )
