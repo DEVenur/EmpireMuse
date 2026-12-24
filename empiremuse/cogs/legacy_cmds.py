@@ -673,6 +673,7 @@ class Owner(commands.Cog):
         title = f"🆕 **Versão disponível: {latest}**" + (f" (instalada: {installed})" if installed else "")
         parts = [title, notes, f"{action}\n{md_link('CHANGELOG completo', link, code=False)}"]
         return await self._reply_update(ctx, "\n\n".join(part for part in parts if part))
+
     async def _latest_release_version(self) -> Optional[Version]:
         """Maior versão publicada nas releases do GitHub (elegíveis); ``None`` se a consulta falhar ou não houver release."""
         try:
