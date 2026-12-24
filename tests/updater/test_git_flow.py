@@ -1284,3 +1284,36 @@ def test_main_pending_state_round_trips_commit_labels():
     assert parsed.to_version == "main@abcdef012345"
     assert parsed.prev_sha == "0" * 40
     assert parsed.target_commit == "f" * 40
+
+
+
+def test_main_apply_keeps_main_tracking_source_repo_for_host_startup_pull(mundo, python_falso, tmp_path):
+    remoto, local = mundo
+    plan = asyncio.run(
+        plan_main_update(local, url(remoto), allow_protocol="file")
+    )
+    assert plan is not None
+
+    pending = asyncio.run(
+        apply_git_update(
+            plan,
+            PEDIDO,
+            local,
+            tmp_path / "runtime",
+            python=str(python_falso),
+            now=lambda: AGORA,
+            allow_protocol="file",
+        )
+    )
+
+    assert head(local) == plan.target_commit
+    assert git(local, "branch", "--show-current") == "main"
+    assert git(local, "remote", "get-url", "origin") == url(remoto)
+    assert git(local, "rev-parse", "--abbrev-ref", "main@{upstream}") == "origin/main"
+    assert pending.from_version == plan.current
+    assert pending.to_version == plan.target
+
+    # Simula o git pull simples do comando de inicialização da hospedagem.
+    novo = commit(remoto, {"app.txt": "v2.2.0\\n"}, "v2.2.0")
+    git(local, "pull", "--ff-only")
+    assert head(local) == novo
