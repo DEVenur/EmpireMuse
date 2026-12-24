@@ -21,8 +21,10 @@ import pytest
 
 from empiremuse.rules.release import Version
 from empiremuse.updater import git_flow
-from empiremuse.updater.git_flow import UpdateError, apply_git_update, git_env, plan_git_update, run_exec
-from empiremuse.updater.state import UpdateRequest
+from empiremuse.updater.git_flow import (
+    UpdateError, apply_git_update, git_env, plan_git_update, plan_main_update, run_exec,
+)
+from empiremuse.updater.state import PendingUpdate, UpdateRequest, parse_pending
 
 pytestmark = pytest.mark.critical
 
@@ -1239,3 +1241,46 @@ def test_run_exec_masks_a_discord_shaped_token_from_no_list_and_ignores_a_secret
     resultado = asyncio.run(run_exec(sys.executable, "-c", codigo, cwd=None, env={}, timeout=60, secrets=("0", "true")))
 
     assert resultado.output.strip() == "token *** fim 0 true" and resultado.returncode == 0
+
+
+# ============================================================================ Atualização pela main de SOURCE_REPO
+
+
+def test_main_plan_targets_the_configured_main_and_not_release_tags(mundo):
+    remoto, local = mundo
+    antes = head(local)
+
+    plan = asyncio.run(
+        plan_main_update(local, url(remoto), allow_protocol="file")
+    )
+
+    assert plan is not None
+    assert plan.prev_sha == antes
+    assert plan.target_commit == git(remoto, "rev-parse", "main")
+    assert plan.current == f"main@{antes[:12]}"
+    assert plan.target == f"main@{plan.target_commit[:12]}"
+    assert plan.remote_url == url(remoto)
+    assert "v2.1.0" in plan.changelog
+
+
+def test_main_pending_state_round_trips_commit_labels():
+    pending = PendingUpdate(
+        flow="git",
+        from_version="main@0123456789ab",
+        to_version="main@abcdef012345",
+        bot_id=1,
+        channel_id=2,
+        requested_by=3,
+        created_at=1_800_000_000,
+        prev_sha="0" * 40,
+        target_commit="f" * 40,
+        status="pending",
+    )
+
+    parsed = parse_pending(pending.to_json())
+
+    assert parsed is not None
+    assert parsed.from_version == "main@0123456789ab"
+    assert parsed.to_version == "main@abcdef012345"
+    assert parsed.prev_sha == "0" * 40
+    assert parsed.target_commit == "f" * 40
