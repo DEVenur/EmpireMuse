@@ -371,10 +371,12 @@ def _python_supported(pyproject: str) -> bool:
 
 async def _require_main_branch_matches_head(git: _Git, expected_head: str, target_commit: str) -> None:
     """Só move main se o commit que ela aponta já estiver contido no alvo; não abandona histórico local."""
-    branch = await git("rev-parse", "--verify", "refs/heads/main")
-    if branch.returncode != 0:
+    exists = await git("show-ref", "--verify", "--quiet", "refs/heads/main")
+    if exists.returncode == 1:
         return
-    branch_sha = branch.output.strip()
+    if exists.returncode != 0:
+        raise UpdateError("Não consegui conferir a branch local main.")
+    branch_sha = await git.sha("refs/heads/main", error="Não consegui ler a branch local main.")
     if branch_sha in (expected_head, target_commit):
         return
     ancestor = await git("merge-base", "--is-ancestor", "--end-of-options", branch_sha, target_commit)
@@ -856,6 +858,9 @@ async def restore_checkout(
             "checkout", "--force", "-B", "main", "--end-of-options", prev_sha,
             error="Não consegui voltar à branch main anterior.",
         )
+        # A hospedagem pode executar git pull antes do próximo boot. Sem upstream, ela não reaplica automaticamente
+        # o commit que acabou de falhar; o dono pode tentar novamente depois de corrigir/publicar outro commit.
+        await git("branch", "--unset-upstream", "main")
     else:
         await git(
             "checkout", "--force", "--detach", "--end-of-options", prev_sha,
