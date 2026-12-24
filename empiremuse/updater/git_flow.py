@@ -52,7 +52,6 @@ logger = logging.getLogger(__name__)
 
 EXIT_RESTART = 75
 MAIN_REF = "refs/remotes/official/main"
-SOURCE_MAIN_REF = "refs/remotes/empiremuse-source/main"
 LOCK_FILE = "requirements-lock.txt"
 BUILD_CONSTRAINTS_FILE = "build-constraints.txt"
 CHANGELOG_FILE = "CHANGELOG.md"
@@ -763,8 +762,8 @@ async def restore_checkout(
 ) -> None:
     """Volta o clone ao commit anterior de forma que uma troca interrompida no meio não deixe código misturado.
 
-    Ordem: (1) tira o ``index.lock`` órfão; (2) ``checkout --force --detach`` do ``prev_sha`` (seguro: o apply exige a
-    árvore rastreada limpa) restaura modificados e apagados; (3) remove o que o alvo acrescentou
+    Ordem: (1) tira o ``index.lock`` órfão; (2) atualiza a branch local ``main`` para o ``prev_sha`` (seguro: o apply exige a
+    árvore rastreada limpa) e restaura modificados e apagados; (3) remove o que o alvo acrescentou
     (``diff --diff-filter=A prev alvo``), pois um checkout interrompido deixa esses arquivos para trás e o carregador de
     cogs os carregaria; (4) reinstala o lock anterior. Qualquer falha, inclusive a do ``diff``, levanta ``UpdateError``.
     """
