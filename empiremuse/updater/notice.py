@@ -178,7 +178,8 @@ async def deliver_update_notice(
     running = await detect_version(pending)
     changelog = ""
     if (
-        isinstance(pending.to_version, Version)
+        isinstance(pending.from_version, Version)
+        and isinstance(pending.to_version, Version)
         and running == pending.to_version
         and pending.status in ("pending", "ready")
     ):
@@ -267,7 +268,13 @@ async def deliver_docker_notice(
     clear_pending(runtime_dir)  # uma única entrega, mesmo que o envio falhe
     running = image_version_fn()
     changelog = ""
-    if state is not None and state.exit_code == 0 and running == pending.to_version:
+    if (
+        state is not None
+        and state.exit_code == 0
+        and isinstance(pending.from_version, Version)
+        and isinstance(pending.to_version, Version)
+        and running == pending.to_version
+    ):
         text = await asyncio.get_running_loop().run_in_executor(None, _read_text, paths.PROJECT_DIR / "CHANGELOG.md")
         changelog = changelog_sections(text, pending.from_version, pending.to_version, CHANGELOG_MAX_CHARS)
     await _send(bot, pending, build_docker_notice(pending, state, running, changelog))
