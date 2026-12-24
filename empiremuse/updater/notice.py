@@ -19,6 +19,7 @@ from typing import Any, Protocol
 import disnake
 
 from empiremuse import paths
+from empiremuse.rules.git_remote import sanitized_repo_url
 from empiremuse.rules.release import Version, changelog_sections
 from empiremuse.updater.docker_flow import (
     UNKNOWN_EXIT,
@@ -183,7 +184,7 @@ async def deliver_update_notice(
     ):
         text = await asyncio.get_running_loop().run_in_executor(None, _read_text, paths.PROJECT_DIR / "CHANGELOG.md")
         changelog = changelog_sections(text, pending.from_version, pending.to_version, CHANGELOG_MAX_CHARS)
-    repo_url = str(pool.config.get("SOURCE_REPO") or branding.REPO_URL).removesuffix(".git").rstrip("/")
+    repo_url = sanitized_repo_url(str(pool.config.get("SOURCE_REPO") or ""), branding.REPO_URL)
     await _send(bot, pending, build_notice(pending, running, changelog, repo_url=repo_url))
 
 
